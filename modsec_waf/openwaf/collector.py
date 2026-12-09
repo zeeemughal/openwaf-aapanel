@@ -28,6 +28,9 @@ CATEGORY_TAGS = [
     ("modsec_waf/ip-block", "IP block list"),
     ("modsec_waf/country", "Country block"),
     ("modsec_waf/direct-ip", "Direct IP access"),
+    ("modsec_waf/anon-tor", "Tor"),
+    ("modsec_waf/anon-vpn", "VPN"),
+    ("modsec_waf/anon-datacenter", "Datacenter"),
     ("modsec_waf/access", "Access rule"),
     ("modsec_waf/ratelimit", "Rate limit"),
     ("modsec_waf/cc", "CC attack"),
@@ -225,18 +228,27 @@ def classify(entry, cfg):
             act = "monitored"
     else:
         act = "logged"
+    pool = real
     if intercepted and not real:
         top = {"id": "", "msg": (action.get("message") or "")[:200], "tags": []}
         for m in msgs:
             if m["id"] in ("949110", "959100"):
                 top = m
     else:
+        # when the request was blocked, describe it by the rule that blocked it: a plugin rule (41xxxxx) or, for the
+        # OWASP anomaly block (949110/959100), the strongest OWASP rule - not a plugin rule that only logged (monitor)
+        blocker = next((m["id"] for m in msgs if m["match"].startswith("Access denied")), "")
+        if intercepted and blocker.startswith("41"):
+            pool = [m for m in real if m["id"] == blocker] or real
+        elif intercepted and blocker in ("949110", "959100"):
+            pool = [m for m in real if not m["id"].startswith("41")] or real
+
         def rank(m):
             return (SEVERITY_POINTS.get(m["severity"].upper(), 0), 1 if m["id"].startswith("41") else 0)
-        top = max(real, key=rank) if real else (msgs[0] if msgs else {"id": "", "msg": "", "tags": []})
+        top = max(pool, key=rank) if pool else (msgs[0] if msgs else {"id": "", "msg": "", "tags": []})
     cat = categorize([top] if top.get("tags") else []) if top.get("tags") else ""
     if not cat or cat == "Other":
-        cat = categorize(real or msgs)
+        cat = categorize(pool or msgs)
     if cat == "Other" and re.search(r"\bIP:rl[a-z0-9]+_(?:c|ban)\b", (action.get("message") or ""), re.I):
         cat = "Rate limit"   # repeat hit of a rate rule (no rule message by design)
     ids = []

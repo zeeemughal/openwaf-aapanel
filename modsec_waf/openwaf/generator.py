@@ -12,6 +12,7 @@ Rule id allocation (all inside the plugin's reserved 4100000-4199999 range):
   4102001-         URL allowlist         4103001-         scoped exclusions
   4104001-4104999  rate limiting (10 ids per rule)
   4106005-4106995  access rules (5 ids per rule)
+  4107001-4107099  anonymous networks (Tor / VPN / datacenter)
   4105000-4105900  country rules (4105001-099 exempt paths, 4105100-589 site selectors, 4105590 skip,
                    4105601-899 per-site lists, 4105900 global rule)
 """
@@ -104,6 +105,43 @@ def access_rules(cfg, sites, conf_dir, files):
                 out.append('SecRule {} "{}" "id:{},phase:1,{},{}{}"'.format(var, op, 4106000 + n * 5, tf, disruptive, last_extra if last else ",chain"))
             else:
                 out.append('    SecRule {} "{}" "{}{}"'.format(var, op, tf, last_extra if last else ",chain"))
+    return out
+
+
+ANON_MSG = {"tor": "Tor exit node", "vpn": "VPN network", "datacenter": "Datacenter / hosting network"}
+
+
+def anon_rules(cfg, sites, ctx):
+    """Tor / VPN / datacenter rules. Lists live outside the conf dir (updated daily); a category whose list file does
+    not exist yet is skipped, so Apache never references a missing file."""
+    a = cfg.get("anon") or {}
+    files = ctx.get("anon_files") or {}
+    cats = [(c, (a.get("categories") or {}).get(c, "off")) for c in ("tor", "vpn", "datacenter")]
+    cats = [(c, act) for c, act in cats if act in ("monitor", "block") and c in files]
+    if not cats:
+        return []
+    out = ["SecMarker MODSEC_WAF_ANON_BEGIN"]
+    rid = 4107000
+    exempt = [n for n in (a.get("exempt_sites") or []) if n in sites]
+    rx = site_rx([d for n in exempt for d in sites[n].get("domains", [])]) if exempt else None
+    if rx:
+        rid += 1
+        out.append('SecRule SERVER_NAME "@rx {}" "id:{},phase:1,t:none,t:lowercase,pass,nolog,skipAfter:MODSEC_WAF_ANON_END"'.format(esc(rx), rid))
+    if a.get("paths"):
+        rx = "^(?:" + "|".join(rx_escape(p) for p in a["paths"]) + ")"
+        rid += 1
+        out.append('SecRule REQUEST_FILENAME "!@rx {}" "id:{},phase:1,t:none,pass,nolog,skipAfter:MODSEC_WAF_ANON_END"'.format(esc(rx), rid))
+    for key, flag in (("crawlers", "allow_crawlers"), ("relay", "allow_relay")):
+        if a.get(flag, True) and key in files:
+            rid += 1
+            out.append('SecRule REMOTE_ADDR "@ipMatchFromFile {}" "id:{},phase:1,t:none,pass,nolog,skipAfter:MODSEC_WAF_ANON_END"'.format(files[key], rid))
+    status = int(a.get("status") or 403)
+    for i, (cat, act) in enumerate(cats, start=1):
+        action = "deny,status:{}".format(status) if act == "block" else "pass"
+        out.append(('SecRule REMOTE_ADDR "@ipMatchFromFile {f}" "id:{i},phase:1,t:none,{a},log,auditlog,msg:\'Anonymous network: {m}\','
+                    'logdata:\'%{{REMOTE_ADDR}}\',tag:\'modsec_waf\',tag:\'modsec_waf/anon-{c}\',severity:2"').format(
+            f=files[cat], i=4107050 + i, a=action, m=ANON_MSG[cat], c=cat))
+    out.append("SecMarker MODSEC_WAF_ANON_END")
     return out
 
 
@@ -333,6 +371,8 @@ def generate(cfg, sites, ctx):
                      'msg:\'{} (global rule)\',logdata:\'%{{REMOTE_ADDR}}\',tag:\'modsec_waf\',tag:\'modsec_waf/country\',severity:2"'.format(
                          "" if gmode == "block" else "!", conf_dir, deny, deny_msg[gmode]))
         p.append("SecMarker MODSEC_WAF_COUNTRY_END")
+    # 5b. anonymous networks (Tor / VPN / datacenter)
+    p += anon_rules(cfg, sites, ctx)
     # 6. rate limiting
     p += rate_rules(cfg, sites)
     # 7. protection mode + paranoia (global, then per site)

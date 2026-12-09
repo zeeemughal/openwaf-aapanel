@@ -44,3 +44,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: tools/ci/e2e.sh
+      - name: Real anonymous-network lists in Apache (load + memory)
+        run: tools/ci/anon_real.sh

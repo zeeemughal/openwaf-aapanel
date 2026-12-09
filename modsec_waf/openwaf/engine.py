@@ -6,7 +6,7 @@ import re
 import shutil
 import time
 
-from . import generator, panel, paths
+from . import anon, generator, panel, paths
 from .util import err
 
 
@@ -112,6 +112,7 @@ def context():
         "modsec_version": read_state("modsec_version"),
         "custom_rules": custom_rules,
         "geo_nets": geo_nets,
+        "anon_files": anon.available(),
     }
 
 

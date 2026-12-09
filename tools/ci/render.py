@@ -26,6 +26,9 @@ def scenario():
                         "site": "site-a.test"}],
         "sites": {"site-b.test": {"mode": "detect"}, "site-c.test": {"mode": "off"},
                   "site-d.test": {"mode": "block", "inbound_threshold": 25}},
+        # fake anonymous-network lists from tools/ci/e2e.sh (127.0.0.10 tor, .11 vpn, .12/.13 datacenter, .13 crawler)
+        "anon": {"categories": {"tor": "block", "vpn": "block", "datacenter": "monitor"}, "allow_crawlers": True,
+                 "allow_relay": True, "paths": [], "exempt_sites": [], "status": 403},
         "access_rules": [
             {"id": "a1", "name": "API lock", "enabled": True, "site": "site-a.test", "path": "/api/", "match": "prefix",
              "ips": ["127.0.0.6"], "action": "only", "status": 403},

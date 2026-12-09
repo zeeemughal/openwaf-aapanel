@@ -39,12 +39,12 @@ def _bind():
     for name in [n for n in sys.modules if n == "openwaf" or n.startswith("openwaf.")]:
         del sys.modules[name]
     import openwaf
-    from openwaf import collector, config, countries, engine, geo, panel, paths, stats, watchdog
+    from openwaf import anon, collector, config, countries, engine, geo, panel, paths, stats, watchdog
     from openwaf import validate
     from openwaf import util
     openwaf._loaded_stamp = stamp
     globals().update(VERSION=openwaf.VERSION, collector=collector, config=config, engine=engine, geo=geo, panel=panel,
-                     paths=paths, stats=stats, watchdog=watchdog, countries=countries, V=validate, CATEGORIES=config.CATEGORIES,
+                     paths=paths, stats=stats, watchdog=watchdog, countries=countries, anon=anon, V=validate, CATEGORIES=config.CATEGORIES,
                      arg=util.arg, err=util.err, norm_ip=util.norm_ip, ok=util.ok, to_bool=util.to_bool, to_int=util.to_int)
 
 
@@ -567,6 +567,47 @@ class modsec_waf_main:
                 return self._save_apply(cfg, "Access rule '{}' {}".format(r["name"], "enabled" if r["enabled"] else "disabled"))
         return err("Rule not found")
 
+    # ------------------------------------------------------------------ anonymous networks (Tor / VPN / datacenter)
+    def get_anon(self, args):
+        cfg = config.load()
+        cnt, st = anon.counts(), anon.status()
+        lists = [{"key": k, "title": s["title"], "credit": s["credit"], "entries": cnt.get(k, 0),
+                  "updated": (st.get(k) or {}).get("updated", 0)} for k, s in anon.SOURCES.items()]
+        return {"config": cfg["anon"], "lists": lists, "sites": sorted(self._sites()),
+                "updating": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/anon.py' || true").strip())}
+
+    def set_anon(self, args):
+        cfg = config.load()
+        a = dict(cfg["anon"])
+        cats = {}
+        for c in anon.CATEGORIES:
+            v = arg(args, "cat_" + c, (a.get("categories") or {}).get(c, "off"))
+            if v not in ("off", "monitor", "block"):
+                return err("Invalid action for " + c)
+            cats[c] = v
+        paths_ = [p.strip() for p in (arg(args, "anon_paths", "") or "").splitlines() if p.strip()]
+        for p in paths_:
+            if not V.PATH_SAFE_RE.match(p):
+                return err("Invalid path: " + p)
+        sites = self._sites()
+        exempt = [s for s in re.split(r"[\s,]+", arg(args, "exempt_sites", "") or "") if s]
+        if any(s not in sites for s in exempt):
+            return err("Unknown site in the exempt list")
+        a.update(categories=cats, paths=paths_, exempt_sites=exempt,
+                 allow_crawlers=to_bool(arg(args, "allow_crawlers", "1")), allow_relay=to_bool(arg(args, "allow_relay", "1")),
+                 status=to_int(arg(args, "status", a.get("status", 403)), 403, 400, 599))
+        missing = [c for c, v in cats.items() if v != "off" and not anon.counts().get(c)]
+        if missing:
+            return err("The lists are not downloaded yet ({}). Click 'Update lists' first.".format(", ".join(missing)))
+        cfg["anon"] = a
+        return self._save_apply(cfg, "Anonymous network rules saved")
+
+    def update_anon(self, args):
+        if panel.shell("pgrep -f '[m]odsec_waf/lib/anon.py' || true").strip():
+            return err("An update is already running")
+        panel.shell("nohup {} {}/lib/anon.py update > {}/anon.log 2>&1 &".format(paths.PANEL_PY, paths.PLUGIN_DIR, paths.LOG_DIR))
+        return ok("Downloading the lists in the background (about a minute)")
+
     # ------------------------------------------------------------------ exclusions
     def add_exclusion(self, args):
         rules, e = V.parse_rules(arg(args, "rules", ""))
@@ -646,7 +687,7 @@ class modsec_waf_main:
         return ok("Logs cleared")
 
     def get_text_log(self, args):
-        files = {"build": paths.LOG_DIR + "/build.log", "geo": paths.LOG_DIR + "/geo.log",
+        files = {"build": paths.LOG_DIR + "/build.log", "geo": paths.LOG_DIR + "/geo.log", "anon": paths.LOG_DIR + "/anon.log",
                  "apache": engine.apache_error_log()}
         f = files.get(arg(args, "log_name", "build"))
         if not f or not os.path.exists(f):

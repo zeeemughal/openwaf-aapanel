@@ -24,6 +24,9 @@ echo "::endgroup::"
 
 # fake country database: XA = 127.0.0.4, XB = 127.0.0.5 (loopback, so curl --interface can test them)
 mkdir -p $D/geo/cc && echo 127.0.0.4 > $D/geo/cc/XA.txt && echo 127.0.0.5 > $D/geo/cc/XB.txt
+# fake anonymous-network lists: tor .10, vpn .11, datacenter .11 .12 .13, crawler .13 (exempt)
+mkdir -p $D/anon && echo 127.0.0.10 > $D/anon/tor.txt && echo 127.0.0.11 > $D/anon/vpn.txt \
+  && printf '127.0.0.11\n127.0.0.12\n127.0.0.13\n' > $D/anon/datacenter.txt && echo 127.0.0.13 > $D/anon/crawlers.txt
 python3 "$ROOT/tools/ci/render.py"
 sudo chown www-data:www-data $D/logs $D/tmp $D/data
 
@@ -80,6 +83,10 @@ check "access: global allow wins"      200 --interface 127.0.0.3 -H 'Host: site-
 check "access: rest of site open"      200 -H 'Host: site-a.test' "http://127.0.0.1/"
 check "access: block on site that is Off" 403 --interface 127.0.0.7 -H 'Host: site-c.test' "http://127.0.0.1/"
 check "access: trusted IP skips WAF"   200 --interface 127.0.0.8 -H 'Host: site-a.test' "http://127.0.0.1/?$SQLI"
+check "anon: Tor blocked"              403 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1/"
+check "anon: VPN blocked"              403 --interface 127.0.0.11 -H 'Host: site-a.test' "http://127.0.0.1/"
+check "anon: datacenter monitor only"  200 --interface 127.0.0.12 -H 'Host: site-a.test' "http://127.0.0.1/"
+check "anon: crawler exempt"           200 --interface 127.0.0.13 -H 'Host: site-a.test' "http://127.0.0.1/"
 check "direct IP: Host is an IP"       403 --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1/"
 check "direct IP: no Host (HTTP/1.0)"  403 --interface 127.0.0.9 --http1.0 -H 'Host:' "http://127.0.0.1/"
 check "direct IP: from the server itself" 200 -H 'Host: 10.1.2.3' "http://127.0.0.1/"
@@ -103,7 +110,7 @@ db = collector.open_db()
 got = dict(db.execute("SELECT action || '/' || category, COUNT(*) FROM events GROUP BY 1").fetchall())
 print(n, "events:", got)
 need = ["blocked/SQL injection", "monitored/SQL injection", "blocked/IP block list", "blocked/Rate limit", "blocked/Country block",
-        "blocked/Access rule", "blocked/Direct IP access"]
+        "blocked/Access rule", "blocked/Direct IP access", "blocked/Tor", "blocked/VPN", "monitored/Datacenter"]
 missing = [k for k in need if k not in got]
 rate = sum(v for k, v in got.items() if k.endswith("/Rate limit"))
 if missing or rate > 3:

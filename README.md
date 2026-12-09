@@ -39,6 +39,9 @@ limiting.
 - **Access rules** – for one site and/or path: *only these IPs* (lock `/wp-admin` or `/api/` to the office),
   *block these IPs*, or *trust these IPs*. Presets for admin and API paths.
 - **IP allow / block lists** (IPv4/IPv6, CIDR) for all sites, and a **URL allowlist**.
+- **VPN & Datacenter** – block or monitor **Tor** exit nodes, **VPN** networks and **datacenter / hosting** networks (where
+  most bots run), on whole sites or only on chosen paths (e.g. login pages); optional allowances for Google/Bing crawlers
+  and Apple iCloud Private Relay. Lists update daily.
 - **Block direct IP access** (on by default) – requests to the server's IP address or without a hostname are rejected;
   that is almost always scanners.
 - **Country rules** – block or allow-only selected countries globally, and **per site with inheritance**: follow the
@@ -136,8 +139,9 @@ Monitor or Off.
 | **Low score** | Matched rules but stayed under the blocking threshold (stored only if enabled in Settings) |
 
 Attack types include the OWASP categories (SQL injection, XSS, …) and the plugin's own rules: *IP block list*,
-*Access rule*, *Direct IP access*, *Country block* and *Rate limit*. Note that only the OWASP attack rules follow
-Monitor mode; IP, access, direct-IP, country and rate rules always block.
+*Access rule*, *Direct IP access*, *Country block*, *Tor*, *VPN*, *Datacenter* and *Rate limit*. Note that only the
+OWASP attack rules follow Monitor mode; IP, access, direct-IP, country, VPN/datacenter and rate rules have their own
+actions and block when set to block.
 
 Each event shows the request line, headers and body, every matched rule with the matched data and the field that
 triggered it, and buttons to block or allow the IP or create an exclusion.
@@ -173,6 +177,21 @@ between *block* and *allow only*, a site's changes would change meaning, so they
 global rule) and flagged until you review them. Private / LAN addresses are always allowed in allow-only mode, and
 exempt paths (default `/.well-known/` for SSL renewals) are reachable from every country.
 
+## VPN & Datacenter
+
+| Type | Covers | Source |
+|---|---|---|
+| **Tor** | Tor exit nodes | Tor Project exit list |
+| **VPN** | Commercial VPN providers (includes Apple iCloud Private Relay unless allowed) | [X4BNet lists_vpn](https://github.com/X4BNet/lists_vpn) (MIT) |
+| **Datacenter** | Cloud and hosting networks — AWS, Google Cloud, Azure, OVH, Hetzner, DigitalOcean… (includes the VPN list) | X4BNet lists_vpn (MIT) |
+
+Each type is **Off / Monitor / Block**. Like country and IP rules they apply in Monitor mode too. Optional allowances
+(ticked by default): **Google and Bing crawlers** (they run in Google / Microsoft datacenters) and **Apple iCloud Private
+Relay** (normal iPhone / Safari users). Scope: whole sites, or only the paths you list (e.g. `/wp-login.php`), with sites
+you can exclude. Lists are downloaded by each server and updated daily (about 7 MB); a missing list is simply skipped.
+Detection is network-based and approximate: corporate VPNs and cloud desktops can be caught, and **residential proxies
+are not detected** (that needs a paid feed).
+
 ## Rate limiting
 
 Rules count requests per client IP in a fixed window (10 s – 10 min). A client over the limit is blocked until the
@@ -187,7 +206,7 @@ shared counters). Visitors behind one shared IP (offices, mobile carriers) count
 
 ```
 Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules: global allow list → access rules → direct-IP block → URL allowlist / sites Off
-                                    │                → IP block list → country → rate limits → site modes
+                                    │                → IP block list → country → Tor/VPN/datacenter → rate limits → site modes
                                     ├─ OWASP CRS 4 (anomaly scoring, paranoia levels 1-4)
                                     └─ JSON audit log ─▶ collector (cron, 1 min) ─▶ SQLite ─▶ dashboard / logs
 ```

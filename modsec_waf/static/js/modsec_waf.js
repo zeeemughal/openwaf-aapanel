@@ -65,7 +65,13 @@
         var d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600);
         return 'Protection in ' + (d ? d + ' d ' : '') + (d < 3 ? h + ' h' : '');
     }
-    if (!$('#mw-menu p[data-p="access"]').length) {   /* index.html is cached by the panel for a day */
+    if (!$('#mw-menu p[data-p="anon"]').length) {     /* index.html is cached by the panel for a day */
+        $('<p data-p="anon">VPN &amp; Datacenter</p>').insertAfter('#mw-menu p[data-p="country"]').on('click', function () {
+            $(this).addClass('on').siblings().removeClass('on');
+            show('anon');
+        });
+    }
+    if (!$('#mw-menu p[data-p="access"]').length) {
         $('<p data-p="access">Access Rules</p>').insertAfter('#mw-menu p[data-p="iplist"]').on('click', function () {
             $(this).addClass('on').siblings().removeClass('on');
             show('access');
@@ -114,7 +120,7 @@
         $('#mw-menu p[data-p]').removeClass('on').filter('[data-p="' + page + '"]').addClass('on');
         $body.html('<div class="mw-empty">Loading...</div>');
         var pages = { overview: overview, sites: sites, logs: logs, iplist: iplist, country: country, urlallow: urlallow,
-            cc: ccPage, rules: rules, custom: custom, settings: settings, access: accessPage };
+            cc: ccPage, rules: rules, custom: custom, settings: settings, access: accessPage, anon: anonPage };
         (pages[page] || overview)(extra);
         problemBanner();
     }
@@ -800,6 +806,67 @@
         });
     }
 
+    /* ---------------------------------------------------------------- anonymous networks */
+    function anonPage() {
+        api('get_anon', {}, function (d) {
+            var c = d.config, cats = c.categories || {}, L = {};
+            d.lists.forEach(function (x) { L[x.key] = x; });
+            var info = {
+                tor: 'Tor exit nodes - anonymous browsing; rarely real customers, often abuse.',
+                vpn: 'Commercial VPN providers (NordVPN, ExpressVPN, M247, ...). Includes Apple iCloud Private Relay unless allowed below.',
+                datacenter: 'Cloud and hosting networks (AWS, Google Cloud, Azure, OVH, Hetzner, DigitalOcean, ...) - where most bots and scanners run. Includes the VPN list.'
+            };
+            var h = '<div class="mw-title">VPN &amp; Datacenter</div>'
+                + '<div class="mw-help" style="margin-top:0">Block or monitor traffic from anonymous networks. Like country and IP rules these apply in Monitor mode too. '
+                + 'Start with <b>Monitor</b> and check <i>Attack Logs</i> (types Tor / VPN / Datacenter) before blocking.</div>'
+                + '<table class="mw-tbl" style="margin-bottom:12px"><thead><tr><th style="width:170px">Network type</th><th>What it covers</th><th style="width:110px">List</th><th style="width:140px">Action</th></tr></thead><tbody>';
+            ['tor', 'vpn', 'datacenter'].forEach(function (k) {
+                var l = L[k] || {};
+                h += '<tr><td><b>' + esc(l.title || k) + '</b></td><td class="mw-help" style="color:#555">' + info[k] + '</td>'
+                    + '<td>' + (l.entries ? num(l.entries) + ' ranges' : '<span class="mw-badge mw-b-orange">not downloaded</span>') + '</td>'
+                    + '<td><select class="mw-select mw-an-cat" data-k="' + k + '">' + [['off', 'Off'], ['monitor', 'Monitor (log only)'], ['block', 'Block']].map(function (o) {
+                        return '<option value="' + o[0] + '"' + ((cats[k] || 'off') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+                    }).join('') + '</select></td></tr>';
+            });
+            h += '</tbody></table><div class="mw-form" style="max-width:none;grid-template-columns:150px 1fr">'
+                + '<span class="l">Always allow</span><span class="r">'
+                + '<label style="display:block"><input type="checkbox" id="mw-an-crawl"' + (c.allow_crawlers !== false ? ' checked' : '') + '> Google and Bing crawlers '
+                + '<span class="mw-help">(they run in Google / Microsoft datacenters - untick only if you do not care about search engines)</span></label>'
+                + '<label style="display:block"><input type="checkbox" id="mw-an-relay"' + (c.allow_relay !== false ? ' checked' : '') + '> Apple iCloud Private Relay '
+                + '<span class="mw-help">(normal iPhone / Safari users - untick to treat them as VPN)</span></label></span>'
+                + '<span class="l">Only on these paths</span><span class="r"><textarea class="mw-text" id="mw-an-paths" rows="3" style="width:380px" placeholder="(empty = whole sites)&#10;/wp-login.php&#10;/checkout">'
+                + esc((c.paths || []).join('\n')) + '</textarea><div class="mw-help">URL prefixes, one per line. Useful to stop bots on logins and forms while leaving the rest of the site open.</div></span>'
+                + '<span class="l">Not on these sites</span><span class="r">' + (d.sites.length ? d.sites.map(function (s) {
+                    return '<label style="margin-right:14px;cursor:pointer"><input type="checkbox" class="mw-an-ex" value="' + esc(s) + '"' + ((c.exempt_sites || []).indexOf(s) >= 0 ? ' checked' : '') + '> ' + esc(s) + '</label>';
+                }).join('') : '<span class="mw-help">No websites yet</span>') + '</span>'
+                + '<span class="l">Block response</span><span class="r"><select class="mw-select" id="mw-an-st">' + [403, 429, 503].map(function (s) {
+                    return '<option' + (+c.status === s ? ' selected' : '') + '>' + s + '</option>';
+                }).join('') + '</select></span>'
+                + '<span class="l"></span><span class="r"><span class="mw-btn pri" id="mw-an-save">Save</span></span>'
+                + '<span class="l">Lists</span><span class="r">' + d.lists.map(function (l) {
+                    return esc(l.title) + ': ' + (l.entries ? num(l.entries) + (l.updated ? ' (' + new Date(l.updated * 1000).toLocaleDateString() + ')' : '') : 'not downloaded');
+                }).join(' &middot; ') + (d.updating ? ' <span class="mw-badge mw-b-orange">updating...</span>' : '')
+                + ' &nbsp;<span class="mw-btn sm" id="mw-an-upd">Update lists</span>'
+                + '<div class="mw-help">Updated daily. Sources: Tor Project exit list; <a class="mw-link" href="https://github.com/X4BNet/lists_vpn" target="_blank" rel="noopener">X4BNet lists_vpn</a> (MIT); '
+                + 'Google and Microsoft crawler ranges; Apple iCloud Private Relay egress ranges. VPN / datacenter detection is network-based and approximate; '
+                + 'residential proxies are not detected.</div></span>'
+                + '</div>';
+            $body.html(h);
+            $('#mw-an-upd').on('click', function () { api('update_anon', {}, function (r) { done(r); }); });
+            $('#mw-an-save').on('click', function () {
+                var args = { allow_crawlers: $('#mw-an-crawl').is(':checked') ? 1 : 0, allow_relay: $('#mw-an-relay').is(':checked') ? 1 : 0,
+                    anon_paths: $('#mw-an-paths').val(), status: $('#mw-an-st').val(),
+                    exempt_sites: $body.find('.mw-an-ex:checked').map(function () { return this.value; }).get().join(',') };
+                var blocking = [];
+                $body.find('.mw-an-cat').each(function () { args['cat_' + $(this).data('k')] = $(this).val(); if ($(this).val() === 'block') blocking.push($(this).data('k')); });
+                var go = function () { api('set_anon', args, function (r) { done(r, anonPage); }); };
+                if (blocking.length) confirmBox('Visitors from <b>' + esc(blocking.join(', ')) + '</b> networks will get ' + esc(args.status)
+                    + (args.anon_paths ? ' on the listed paths' : '') + '. Make sure you do not need access from such a network yourself. Continue?', go);
+                else go();
+            });
+        });
+    }
+
     /* ---------------------------------------------------------------- access rules */
     var ACCESS = {
         only: ['mw-b-orange', 'Only these IPs', 'Everyone else gets 403'],
@@ -1092,7 +1159,7 @@
                     + '<span class="mw-btn" id="mw-s-crs">Update rule set</span><span class="mw-btn" id="mw-s-mod">Rebuild ModSecurity module</span>'
                     + '<span class="mw-btn" id="mw-s-test">Test Apache config</span><span class="mw-btn" id="mw-s-regen">Regenerate config</span></div>'
                     + '<div class="mw-help">Rebuild the module after Apache is reinstalled or upgraded from the App Store.</div>'
-                    + '<div class="mw-sub">Logs</div><div class="mw-bar"><select class="mw-select" id="mw-s-log"><option value="build">Engine build</option><option value="geo">Country database</option>'
+                    + '<div class="mw-sub">Logs</div><div class="mw-bar"><select class="mw-select" id="mw-s-log"><option value="build">Engine build</option><option value="geo">Country database</option><option value="anon">VPN &amp; datacenter lists</option>'
                     + '<option value="apache">Apache error log</option></select><span class="mw-btn" id="mw-s-show">Show</span></div>'
                     + '<pre class="mw-pre" id="mw-s-out" style="display:none"></pre>';
                 $body.html(h);

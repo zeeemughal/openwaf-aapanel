@@ -3,6 +3,18 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **VPN & Datacenter:** block or monitor Tor exit nodes, VPN networks and datacenter / hosting networks (lists from the
+  Tor Project and X4BNet lists_vpn, updated daily by each server), on whole sites or only on chosen paths, with sites
+  that can be excluded. Optional allowances for Google/Bing crawlers and Apple iCloud Private Relay. Log types *Tor*,
+  *VPN*, *Datacenter*. CI loads the real lists into Apache and reports the memory cost.
+
+### Fixed
+- A blocked request is labelled by the rule that blocked it (e.g. *SQL injection*), not by a plugin rule that only
+  logged it (e.g. a monitored VPN match).
+
 ## [1.4.0] - 2026-12-09
 
 ### Added

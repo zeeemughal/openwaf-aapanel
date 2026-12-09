@@ -57,7 +57,10 @@ DEFAULTS = {
     "log_max_mb": 1024,          # hard cap for the attack log database
     "log_lowscore": False,
     "auto_rebuild": True,
-    "block_direct_ip": True,     # reject requests to the server's IP address / without a Host header (scanners)        # rebuild the module automatically after Apache is reinstalled/upgraded
+    "block_direct_ip": True,
+    # anonymous networks (see anon.py): per category off|monitor|block, optional exemptions, scope
+    "anon": {"categories": {"tor": "off", "vpn": "off", "datacenter": "off"}, "allow_crawlers": True, "allow_relay": True,
+             "paths": [], "exempt_sites": [], "status": 403},     # reject requests to the server's IP address / without a Host header (scanners)        # rebuild the module automatically after Apache is reinstalled/upgraded
 }
 
 
