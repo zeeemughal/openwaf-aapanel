@@ -17,9 +17,42 @@ COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
 RATE_WINDOWS = (10, 30, 60, 120, 300, 600)
 RATE_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 RESERVED_ID_RANGES = ((4100000, 4199999), (900000, 999999), (200000, 200002))
-FORBIDDEN_CUSTOM_RE = re.compile(
-    r"^\s*(Include|IncludeOptional|LoadModule|SecAuditLog\w*|SecDataDir|SecTmpDir|SecUploadDir|SecDebugLog\w*|SecRuleEngine)\b",
-    re.M | re.I,
+PLUGIN_ID_RANGES = ((4100000, 4199999), (200000, 200002))  # rules the plugin generates: never removed/changed by hand
+
+# Custom rules: an ALLOWLIST of plain rule directives (Apache directive names are case-insensitive). Anything else -
+# Include, LoadModule, CustomLog "|cmd", <If...> sections, engine/log settings - is refused.
+CUSTOM_DIRECTIVES = {
+    d.lower(): d
+    for d in (
+        "SecRule",
+        "SecAction",
+        "SecMarker",
+        "SecRuleRemoveById",
+        "SecRuleRemoveByTag",
+        "SecRuleRemoveByMsg",
+        "SecRuleUpdateTargetById",
+        "SecRuleUpdateTargetByTag",
+        "SecRuleUpdateActionById",
+    )
+}
+DIRECTIVE_LIKE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# actions / operators that run programs or proxy requests
+CUSTOM_FORBIDDEN_RE = re.compile(r"(?:^|[\s,\"'])(?:exec|proxy)\s*:|@inspectFile\b", re.I)
+CTL_REMOVE_RE = re.compile(
+    r"ctl\s*:\s*(ruleRemoveById|ruleRemoveTargetById|ruleRemoveByTag|ruleRemoveByMsg|ruleRemoveTargetByTag"
+    r"|ruleRemoveTargetByMsg)\s*=\s*([^;,\"']+)",
+    re.I,
+)
+PLUGIN_TAG_SAMPLES = ("modsec_waf", "modsec_waf/ip-block", "modsec_waf/ratelimit", "modsec_waf/access", "modsec_waf/country")
+PLUGIN_MSG_SAMPLES = (
+    "Rate limit exceeded [x]: more than 10 requests in 60 s",
+    "Access rule [x]: IP blocked",
+    "Country blocked (global rule)",
+    "Country not in allow list (site rule)",
+    "Direct IP access: no Host header",
+    "IP address in block list",
+    "Anonymous network: Tor exit node",
+    "Failed to parse request body.",
 )
 
 
@@ -58,19 +91,128 @@ def check_target(target):
     return None
 
 
+def apache_lines(body):
+    """Split config text into logical lines exactly like Apache's ap_cfg_getline() (httpd server/util.c).
+
+    A physical line continues when the character right before its "\\n" (or "\\r\\n") is a backslash: that backslash
+    and the line break are removed and the next physical line is appended as is. Nothing else continues a line - not a
+    backslash followed by a space or tab, not a backslash at the very end of the text. Leading and trailing whitespace
+    is then stripped. Returns [(first physical line number, text)]."""
+    out, cur, start = [], None, 1
+    phys = body.split("\n")
+    for no, line in enumerate(phys, 1):
+        has_newline = no < len(phys)
+        if cur is None:
+            cur, start = "", no
+        if has_newline:
+            core = line[:-1] if line.endswith("\r") else line
+            if core.endswith("\\"):
+                cur += core[:-1]
+                continue
+        cur += line
+        out.append((start, cur.strip(" \t\r\n\v\f")))
+        cur = None
+    return out
+
+
+def _parse_id_list(text):
+    """'942100 "4100001-4100005" 1,2' -> [(lo, hi), ...] or None if something is not an id / range."""
+    out = []
+    for tok in re.split(r"[\s,]+", text.replace('"', " ").replace("'", " ").strip()):
+        if not tok:
+            continue
+        m = re.match(r"^(\d{1,10})(?:-(\d{1,10}))?$", tok)
+        if not m:
+            return None
+        lo = int(m.group(1))
+        out.append((lo, int(m.group(2) or lo)))
+    return out
+
+
+def _touches_plugin_ids(ranges):
+    return any(lo <= p_hi and hi >= p_lo for lo, hi in ranges for p_lo, p_hi in PLUGIN_ID_RANGES)
+
+
+def _matches_any(pattern, samples):
+    """Would SecRuleRemoveByTag/ByMsg (a regular expression) hit one of the samples?"""
+    pattern = pattern.strip().strip("\"'")
+    try:
+        rx = re.compile(pattern, re.I)
+    except re.error:
+        return True  # cannot tell: refuse
+    return any(rx.search(s) for s in samples)
+
+
+def _check_custom_line(text):
+    """Error string for one logical line of custom rules, or None."""
+    directive, _, rest = text.partition(" ")
+    if "\t" in directive:
+        directive, _, more = directive.partition("\t")
+        rest = more + " " + rest
+    key = directive.lower()
+    if key not in CUSTOM_DIRECTIVES:
+        return f"'{directive[:40]}' is not allowed - only {', '.join(sorted(CUSTOM_DIRECTIVES.values()))}"
+    if CUSTOM_FORBIDDEN_RE.search(text):
+        return "exec:, proxy: and @inspectFile are not allowed in custom rules"
+    if key in ("secruleremovebyid", "secruleupdatetargetbyid", "secruleupdateactionbyid"):
+        arg = rest.strip()
+        ids = arg if key == "secruleremovebyid" else re.split(r"\s", arg, maxsplit=1)[0]
+        ranges = _parse_id_list(ids)
+        if ranges is None:
+            return f"{directive}: expected rule ids or ranges"
+        if _touches_plugin_ids(ranges):
+            return f"{directive}: the plugin's own rules (4100000-4199999, 200000-200002) cannot be removed or changed here"
+    if key in ("secruleremovebytag", "secruleupdatetargetbytag"):
+        tag = rest.strip() if key == "secruleremovebytag" else (re.match(r'\s*("[^"]*"|\S+)', rest) or [None, ""])[1]
+        if _matches_any(tag, PLUGIN_TAG_SAMPLES):
+            return f"{directive}: this would affect the plugin's own rules (tag modsec_waf)"
+    if key == "secruleremovebymsg" and _matches_any(rest, PLUGIN_MSG_SAMPLES):
+        return f"{directive}: this would affect the plugin's own rules"
+    for m in CTL_REMOVE_RE.finditer(text):
+        what, val = m.group(1).lower(), m.group(2).split(";")[0]
+        if "byid" in what or what == "ruleremovetargetbyid":
+            ranges = _parse_id_list(val)
+            if ranges is None or _touches_plugin_ids(ranges):
+                return "ctl: the plugin's own rules (4100000-4199999, 200000-200002) cannot be removed here"
+        elif "bytag" in what and _matches_any(val, PLUGIN_TAG_SAMPLES):
+            return "ctl: this would remove the plugin's own rules (tag modsec_waf)"
+        elif "bymsg" in what and _matches_any(val, PLUGIN_MSG_SAMPLES):
+            return "ctl: this would remove the plugin's own rules"
+    for m in re.finditer(r"\bid\s*:\s*'?(\d+)", text):
+        i = int(m.group(1))
+        if any(lo <= i <= hi for lo, hi in RESERVED_ID_RANGES):
+            return (
+                f"Rule id {i} is reserved (4100000-4199999 plugin, 900000-999999 CRS, 200000-200002 engine). "
+                "Use 1-99999 or 1000000-3999999."
+            )
+    return None
+
+
 def check_custom_rules(body):
+    """Custom rules: only the rule directives in CUSTOM_DIRECTIVES, parsed like Apache parses them.
+
+    Every logical line (continuations joined exactly like Apache) must be empty, a comment or an allowed directive,
+    and - so that a difference in how lines are joined can never hide a directive - no physical line may start with
+    '<' or with a bare word that is not an allowed directive (continuation lines of a rule start with an operator,
+    a quote or an action such as `phase:2,`)."""
     if len(body) > 512 * 1024:
         return "Too large"
-    for m in re.finditer(r"\bid\s*:\s*'?(\d+)", body):
-        i = int(m.group(1))
-        for lo, hi in RESERVED_ID_RANGES:
-            if lo <= i <= hi:
-                return (
-                    f"Rule id {i} is reserved (4100000-4199999 plugin, 900000-999999 CRS, 200000-200002 engine). "
-                    "Use 1-99999 or 1000000-3999999."
-                )
-    if FORBIDDEN_CUSTOM_RE.search(body):
-        return "Include/LoadModule and engine/log path directives are not allowed in custom rules"
+    bad = re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\r(?!\n)", body)
+    if bad:
+        return f"Control character {bad.group(0)!r} is not allowed"
+    for no, text in apache_lines(body):
+        if not text or text.startswith("#"):
+            continue
+        e = _check_custom_line(text)
+        if e:
+            return f"Line {no}: {e}"
+    for no, line in enumerate(body.split("\n"), 1):
+        s = line.strip(" \t\r")
+        if not s or s.startswith("#"):
+            continue
+        token = s.split()[0].strip("\"'")
+        if s.startswith("<") or (DIRECTIVE_LIKE_RE.match(token) and token.lower() not in CUSTOM_DIRECTIVES):
+            return f"Line {no}: '{token[:40]}' is not allowed (each line must be a rule directive, a comment or a continuation)"
     return None
 
 
