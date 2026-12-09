@@ -2,7 +2,7 @@
   "title": "OpenWAF",
   "name": "modsec_waf",
   "ps": "Free web application firewall for Apache (ModSecurity 2 + OWASP Core Rule Set): per-site protection, attack logs, IP/country/URL lists, rate limiting",
-  "versions": "1.3.0",
+  "versions": "1.4.0",
   "checks": "/www/server/panel/plugin/modsec_waf/modsec_waf_main.py",
   "author": "OpenWAF for aaPanel",
   "home": "https://github.com/zeeemughal/openwaf-aapanel"
