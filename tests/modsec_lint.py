@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tiny structural checker for generated ModSecurity config (the real check is `httpd -t` in CI)."""
+
 import re
 
 ID_RE = re.compile(r"\bid:(\d+)")
@@ -34,7 +35,12 @@ def lint(files):
             is_rule = s.startswith("SecRule ") or s.startswith("SecAction ")
             if expect_chain and not s.startswith("SecRule "):
                 problems.append(where + " chain not continued")
-            if is_rule and not expect_chain and re.search(r"[\",]chain[\",]", s) and re.search(r"\b(ctl|setvar|setenv|expirevar|initcol):", s):
+            if (
+                is_rule
+                and not expect_chain
+                and re.search(r"[\",]chain[\",]", s)
+                and re.search(r"\b(ctl|setvar|setenv|expirevar|initcol):", s)
+            ):
                 # ModSecurity runs these as soon as the FIRST rule of a chain matches - they belong on the last line
                 problems.append(where + " side effect (ctl/setvar/setenv/...) on a chain starter: " + s[:100])
             if is_rule:

@@ -10,6 +10,7 @@ Sources (downloaded by each server, never bundled):
 
   anon.py update    download all lists (keeps the old file when a download fails), then re-apply the config
 """
+
 import csv
 import io
 import ipaddress
@@ -26,21 +27,43 @@ ANON_DIR = paths.DATA_DIR + "/anon"
 X4B = "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/{}/{}.txt"
 
 SOURCES = {
-    "tor": {"title": "Tor exit nodes", "urls": ["https://check.torproject.org/torbulkexitlist"], "parser": "lines",
-            "credit": "Tor Project"},
-    "vpn": {"title": "VPN networks", "urls": [X4B.format("vpn", "ipv4"), X4B.format("vpn", "ipv6")], "parser": "lines",
-            "credit": "X4BNet lists_vpn (MIT)"},
-    "datacenter": {"title": "Datacenter / hosting networks", "urls": [X4B.format("datacenter", "ipv4"), X4B.format("datacenter", "ipv6")],
-                   "parser": "lines", "credit": "X4BNet lists_vpn (MIT)"},
-    "crawlers": {"title": "Google and Bing crawlers", "parser": "google_json", "credit": "Google, Microsoft",
-                 "urls": ["https://developers.google.com/search/apis/ipranges/googlebot.json",
-                          "https://www.bing.com/toolbox/bingbot.json"]},
-    "relay": {"title": "Apple iCloud Private Relay", "urls": ["https://mask-api.icloud.com/egress-ip-ranges.csv"], "parser": "first_csv_column",
-              "credit": "Apple"},
+    "tor": {
+        "title": "Tor exit nodes",
+        "urls": ["https://check.torproject.org/torbulkexitlist"],
+        "parser": "lines",
+        "credit": "Tor Project",
+    },
+    "vpn": {
+        "title": "VPN networks",
+        "urls": [X4B.format("vpn", "ipv4"), X4B.format("vpn", "ipv6")],
+        "parser": "lines",
+        "credit": "X4BNet lists_vpn (MIT)",
+    },
+    "datacenter": {
+        "title": "Datacenter / hosting networks",
+        "urls": [X4B.format("datacenter", "ipv4"), X4B.format("datacenter", "ipv6")],
+        "parser": "lines",
+        "credit": "X4BNet lists_vpn (MIT)",
+    },
+    "crawlers": {
+        "title": "Google and Bing crawlers",
+        "parser": "google_json",
+        "credit": "Google, Microsoft",
+        "urls": [
+            "https://developers.google.com/search/apis/ipranges/googlebot.json",
+            "https://www.bing.com/toolbox/bingbot.json",
+        ],
+    },
+    "relay": {
+        "title": "Apple iCloud Private Relay",
+        "urls": ["https://mask-api.icloud.com/egress-ip-ranges.csv"],
+        "parser": "first_csv_column",
+        "credit": "Apple",
+    },
 }
-CATEGORIES = ("tor", "vpn", "datacenter")          # blockable categories, checked in this order
+CATEGORIES = ("tor", "vpn", "datacenter")  # blockable categories, checked in this order
 EXEMPTIONS = ("crawlers", "relay")
-MIN_ENTRIES = {"tor": 100, "vpn": 1000, "datacenter": 5000, "crawlers": 10, "relay": 10000}   # sanity check per list
+MIN_ENTRIES = {"tor": 100, "vpn": 1000, "datacenter": 5000, "crawlers": 10, "relay": 10000}  # sanity check per list
 
 
 def log(msg):
@@ -52,8 +75,8 @@ def parse(kind, text):
     raw = []
     if kind == "lines":
         raw = [l.split("#")[0].strip() for l in text.splitlines()]
-    elif kind == "google_json":                      # {"prefixes": [{"ipv4Prefix": ...}, {"ipv6Prefix": ...}]}
-        for p in (json.loads(text).get("prefixes") or []):
+    elif kind == "google_json":  # {"prefixes": [{"ipv4Prefix": ...}, {"ipv6Prefix": ...}]}
+        for p in json.loads(text).get("prefixes") or []:
             raw.append(p.get("ipv4Prefix") or p.get("ipv6Prefix") or "")
     elif kind == "first_csv_column":
         raw = [row[0] for row in csv.reader(io.StringIO(text)) if row]
@@ -159,6 +182,7 @@ def in_use(cfg):
 def main(argv):
     if len(argv) > 1 and argv[1] == "update":
         from . import config, engine
+
         cfg = config.load()
         update()
         if in_use(cfg) and cfg.get("enabled"):

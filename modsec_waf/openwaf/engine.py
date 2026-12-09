@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Apply settings to Apache safely: generate -> swap -> `httpd -t` -> roll back on failure -> reload."""
+
 import json
 import os
 import re
@@ -104,7 +105,9 @@ def context():
         with open(custom) as f:
             custom_rules = f.read()
     return {
-        "conf_dir": paths.CONF_DIR, "data_dir": paths.DATA_DIR, "log_dir": paths.LOG_DIR,
+        "conf_dir": paths.CONF_DIR,
+        "data_dir": paths.DATA_DIR,
+        "log_dir": paths.LOG_DIR,
         "crs_rules_dir": rules_dir,
         "crs_files": set(os.listdir(rules_dir)) if os.path.isdir(rules_dir) else set(),
         "unicode_map": os.path.exists(paths.CONF_DIR + "/unicode.mapping"),

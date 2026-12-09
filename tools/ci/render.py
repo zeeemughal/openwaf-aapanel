@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """CI: render a configuration with every feature enabled into /www/server/modsec_waf/conf (Debian Apache layout)."""
+
 import os
 import subprocess
 import sys
@@ -10,46 +11,113 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from openwaf import config, engine, generator, paths  # noqa: E402
 
-SITES = {"site-a.test": {"id": 1, "domains": ["site-a.test", "www.site-a.test"]},
-         "site-b.test": {"id": 2, "domains": ["site-b.test"]},
-         "site-c.test": {"id": 3, "domains": ["site-c.test"]},
-         "site-d.test": {"id": 4, "domains": ["site-d.test"]}}
+SITES = {
+    "site-a.test": {"id": 1, "domains": ["site-a.test", "www.site-a.test"]},
+    "site-b.test": {"id": 2, "domains": ["site-b.test"]},
+    "site-c.test": {"id": 3, "domains": ["site-c.test"]},
+    "site-d.test": {"id": 4, "domains": ["site-d.test"]},
+}
 
 
 def scenario():
     cfg = config.defaults()
-    cfg.update({
-        "enabled": True, "mode": "block",
-        "ip_allow": [{"ip": "127.0.0.3"}], "ip_block": [{"ip": "127.0.0.2"}],
-        "url_allow": [{"id": "u1", "url": "/healthz", "match": "prefix", "site": ""}],
-        "exclusions": [{"id": "x1", "rules": ["tag:attack-sqli"], "target": "ARGS:q", "url": "/excl", "match": "exact",
-                        "site": "site-a.test"}],
-        "sites": {"site-b.test": {"mode": "detect"}, "site-c.test": {"mode": "off"},
-                  "site-d.test": {"mode": "block", "inbound_threshold": 25}},
-        # fake anonymous-network lists from tools/ci/e2e.sh (127.0.0.10 tor, .11 vpn, .12/.13 datacenter, .13 crawler)
-        "anon": {"categories": {"tor": "block", "vpn": "block", "datacenter": "monitor"}, "allow_crawlers": True,
-                 "allow_relay": True, "paths": [], "exempt_sites": [], "status": 403},
-        "access_rules": [
-            {"id": "a1", "name": "API lock", "enabled": True, "site": "site-a.test", "path": "/api/", "match": "prefix",
-             "ips": ["127.0.0.6"], "action": "only", "status": 403},
-            {"id": "a2", "name": "Block on off site", "enabled": True, "site": "site-c.test", "path": "", "match": "",
-             "ips": ["127.0.0.7"], "action": "block", "status": 403},
-            {"id": "a3", "name": "Trust partner", "enabled": True, "site": "site-a.test", "path": "", "match": "",
-             "ips": ["127.0.0.8"], "action": "trust", "status": 403},
-        ],
-        # fake country codes from tools/ci/e2e.sh: XA = 127.0.0.4, XB = 127.0.0.5
-        "country": {"mode": "block", "list": ["XA"], "exempt_paths": ["/.well-known/"]},
-        "country_sites": {"site-b.test": {"setting": "changes", "base_mode": "block", "add": ["XB"], "remove": ["XA"]}},
-        "rate_rules": [{"id": "ci1", "name": "CI limit", "enabled": True, "site": "", "path": "/rl/", "match": "prefix",
-                        "methods": [], "count_static": True, "limit": 10, "window": 60, "action": "block", "penalty": 0,
-                        "status": 429}],
-    })
+    cfg.update(
+        {
+            "enabled": True,
+            "mode": "block",
+            "ip_allow": [{"ip": "127.0.0.3"}],
+            "ip_block": [{"ip": "127.0.0.2"}],
+            "url_allow": [{"id": "u1", "url": "/healthz", "match": "prefix", "site": ""}],
+            "exclusions": [
+                {
+                    "id": "x1",
+                    "rules": ["tag:attack-sqli"],
+                    "target": "ARGS:q",
+                    "url": "/excl",
+                    "match": "exact",
+                    "site": "site-a.test",
+                }
+            ],
+            "sites": {
+                "site-b.test": {"mode": "detect"},
+                "site-c.test": {"mode": "off"},
+                "site-d.test": {"mode": "block", "inbound_threshold": 25},
+            },
+            # fake anonymous-network lists from tools/ci/e2e.sh (127.0.0.10 tor, .11 vpn, .12/.13 datacenter, .13 crawler)
+            "anon": {
+                "categories": {"tor": "block", "vpn": "block", "datacenter": "monitor"},
+                "allow_crawlers": True,
+                "allow_relay": True,
+                "paths": [],
+                "exempt_sites": [],
+                "status": 403,
+            },
+            "access_rules": [
+                {
+                    "id": "a1",
+                    "name": "API lock",
+                    "enabled": True,
+                    "site": "site-a.test",
+                    "path": "/api/",
+                    "match": "prefix",
+                    "ips": ["127.0.0.6"],
+                    "action": "only",
+                    "status": 403,
+                },
+                {
+                    "id": "a2",
+                    "name": "Block on off site",
+                    "enabled": True,
+                    "site": "site-c.test",
+                    "path": "",
+                    "match": "",
+                    "ips": ["127.0.0.7"],
+                    "action": "block",
+                    "status": 403,
+                },
+                {
+                    "id": "a3",
+                    "name": "Trust partner",
+                    "enabled": True,
+                    "site": "site-a.test",
+                    "path": "",
+                    "match": "",
+                    "ips": ["127.0.0.8"],
+                    "action": "trust",
+                    "status": 403,
+                },
+            ],
+            # fake country codes from tools/ci/e2e.sh: XA = 127.0.0.4, XB = 127.0.0.5
+            "country": {"mode": "block", "list": ["XA"], "exempt_paths": ["/.well-known/"]},
+            "country_sites": {"site-b.test": {"setting": "changes", "base_mode": "block", "add": ["XB"], "remove": ["XA"]}},
+            "rate_rules": [
+                {
+                    "id": "ci1",
+                    "name": "CI limit",
+                    "enabled": True,
+                    "site": "",
+                    "path": "/rl/",
+                    "match": "prefix",
+                    "methods": [],
+                    "count_static": True,
+                    "limit": 10,
+                    "window": 60,
+                    "action": "block",
+                    "penalty": 0,
+                    "status": 429,
+                }
+            ],
+        }
+    )
     return cfg
 
 
 def main():
-    modsec = subprocess.run("dpkg-query -W -f='${Version}' libapache2-mod-security2", shell=True,
-                            stdout=subprocess.PIPE).stdout.decode().split("-")[0]
+    modsec = (
+        subprocess.run("dpkg-query -W -f='${Version}' libapache2-mod-security2", shell=True, stdout=subprocess.PIPE)
+        .stdout.decode()
+        .split("-")[0]
+    )
     cfg = scenario()
     config.save(cfg)
     ctx = engine.context()

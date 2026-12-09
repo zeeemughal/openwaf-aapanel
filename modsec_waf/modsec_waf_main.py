@@ -42,17 +42,35 @@ def _bind():
     from openwaf import anon, collector, config, countries, engine, geo, panel, paths, stats, watchdog
     from openwaf import validate
     from openwaf import util
+
     openwaf._loaded_stamp = stamp
-    globals().update(VERSION=openwaf.VERSION, collector=collector, config=config, engine=engine, geo=geo, panel=panel,
-                     paths=paths, stats=stats, watchdog=watchdog, countries=countries, anon=anon, V=validate, CATEGORIES=config.CATEGORIES,
-                     arg=util.arg, err=util.err, norm_ip=util.norm_ip, ok=util.ok, to_bool=util.to_bool, to_int=util.to_int)
+    globals().update(
+        VERSION=openwaf.VERSION,
+        collector=collector,
+        config=config,
+        engine=engine,
+        geo=geo,
+        panel=panel,
+        paths=paths,
+        stats=stats,
+        watchdog=watchdog,
+        countries=countries,
+        anon=anon,
+        V=validate,
+        CATEGORIES=config.CATEGORIES,
+        arg=util.arg,
+        err=util.err,
+        norm_ip=util.norm_ip,
+        ok=util.ok,
+        to_bool=util.to_bool,
+        to_int=util.to_int,
+    )
 
 
 _bind()
 
 
 class modsec_waf_main:
-
     def __init__(self):
         _bind()
         for d in (paths.DATA_DIR, paths.CONF_DIR, paths.STATE_DIR, paths.LOG_DIR, paths.DATA_DIR + "/db", paths.GEO_DIR):
@@ -116,7 +134,9 @@ class modsec_waf_main:
     def install_engine(self, args):
         """Build mod_security2.so and/or download CRS in the background."""
         if not engine.apache_installed():
-            return err("Apache is not installed. Install Apache 2.4 from the App Store first (this version supports Apache only).")
+            return err(
+                "Apache is not installed. Install Apache 2.4 from the App Store first (this version supports Apache only)."
+            )
         if engine.build_running():
             return err("A build is already running")
         what = arg(args, "what", "all")
@@ -128,8 +148,11 @@ class modsec_waf_main:
 
     def get_build_log(self, args):
         f = paths.LOG_DIR + "/build.log"
-        return {"running": engine.build_running(), "log": panel.tail(f, 200) if os.path.exists(f) else "",
-                "status": self.get_status(None)}
+        return {
+            "running": engine.build_running(),
+            "log": panel.tail(f, 200) if os.path.exists(f) else "",
+            "status": self.get_status(None),
+        }
 
     def apply_now(self, args):
         r = engine.apply(config.load())
@@ -145,8 +168,9 @@ class modsec_waf_main:
         counts = {}
         try:
             db = collector.open_db()
-            for site, action, n in db.execute("SELECT site, action, COUNT(*) FROM events WHERE ts>=? GROUP BY site, action",
-                                              (int(time.time()) - 86400,)):
+            for site, action, n in db.execute(
+                "SELECT site, action, COUNT(*) FROM events WHERE ts>=? GROUP BY site, action", (int(time.time()) - 86400,)
+            ):
                 counts.setdefault(site, {})[action] = n
             db.close()
         except Exception:
@@ -158,12 +182,28 @@ class modsec_waf_main:
             for d in s["domains"]:
                 for k, v in counts.get(d, {}).items():
                     c[k] = c.get(k, 0) + v
-            out.append({"id": s["id"], "name": name, "domains": s["domains"], "mode": sc.get("mode", "inherit"),
-                        "paranoia": sc.get("paranoia", 0), "inbound_threshold": sc.get("inbound_threshold", 0),
-                        "monitor_until": sc.get("monitor_until", 0), "blocked_24h": c.get("blocked", 0) + c.get("server", 0),
-                        "monitored_24h": c.get("monitored", 0)})
-        return {"sites": out, "global_mode": cfg["mode"], "global_paranoia": cfg["paranoia"], "enabled": cfg["enabled"],
-                "global_threshold": cfg["inbound_threshold"], "global_monitor_until": cfg.get("monitor_until", 0), "now": int(time.time())}
+            out.append(
+                {
+                    "id": s["id"],
+                    "name": name,
+                    "domains": s["domains"],
+                    "mode": sc.get("mode", "inherit"),
+                    "paranoia": sc.get("paranoia", 0),
+                    "inbound_threshold": sc.get("inbound_threshold", 0),
+                    "monitor_until": sc.get("monitor_until", 0),
+                    "blocked_24h": c.get("blocked", 0) + c.get("server", 0),
+                    "monitored_24h": c.get("monitored", 0),
+                }
+            )
+        return {
+            "sites": out,
+            "global_mode": cfg["mode"],
+            "global_paranoia": cfg["paranoia"],
+            "enabled": cfg["enabled"],
+            "global_threshold": cfg["inbound_threshold"],
+            "global_monitor_until": cfg.get("monitor_until", 0),
+            "now": int(time.time()),
+        }
 
     MONITOR_DAYS = (0, 3, 7, 14, 30)
 
@@ -235,6 +275,7 @@ class modsec_waf_main:
         if arg(args, "categories") is not None:
             try:
                 import json
+
                 cats = json.loads(arg(args, "categories"))
                 for c in CATEGORIES:
                     if c[0] in cats:
@@ -297,12 +338,13 @@ class modsec_waf_main:
     # ------------------------------------------------------------------ country
     def get_country(self, args):
         import json
+
         cfg = config.load()
         codes, have = [], set()
         try:
             with open("/www/server/panel/BTPanel/static/js/countryCode.json") as f:
                 for c in json.load(f):
-                    if c.get("ab") and c["ab"].upper() not in have:     # aaPanel's file lists LC and VC twice
+                    if c.get("ab") and c["ab"].upper() not in have:  # aaPanel's file lists LC and VC twice
                         codes.append({"code": c["ab"].upper(), "name": c.get("country_name_en", c["ab"])})
                         have.add(c["ab"].upper())
         except Exception:
@@ -319,9 +361,19 @@ class modsec_waf_main:
         for name in sorted(sites):
             e = countries.effective(cfg, name)
             s = (cfg.get("country_sites") or {}).get(name) or {}
-            per_site.append({"name": name, "domains": sites[name]["domains"], "setting": s.get("setting", "default"),
-                             "add": s.get("add", []), "remove": s.get("remove", []), "own_mode": s.get("own_mode", "block"),
-                             "own_list": s.get("own_list", []), "effective": e, "summary": countries.describe(e, names)})
+            per_site.append(
+                {
+                    "name": name,
+                    "domains": sites[name]["domains"],
+                    "setting": s.get("setting", "default"),
+                    "add": s.get("add", []),
+                    "remove": s.get("remove", []),
+                    "own_mode": s.get("own_mode", "block"),
+                    "own_list": s.get("own_list", []),
+                    "effective": e,
+                    "summary": countries.describe(e, names),
+                }
+            )
         try:
             for fn in os.listdir(paths.CONF_DIR):
                 if fn.startswith("geo") and fn.endswith(".txt"):
@@ -330,10 +382,18 @@ class modsec_waf_main:
         except OSError:
             pass
         built_source, built_version = geo.installed()
-        return {"config": cfg["country"], "countries": codes, "geo_version": built_version, "geo_ready": ready,
-                "geo_built_source": built_source, "geo_name": geo.SOURCES.get(built_source, {}).get("name", ""),
-                "geo_running": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip()),
-                "sites": per_site, "change_base": countries.change_base(cfg), "ranges_loaded": total}
+        return {
+            "config": cfg["country"],
+            "countries": codes,
+            "geo_version": built_version,
+            "geo_ready": ready,
+            "geo_built_source": built_source,
+            "geo_name": geo.SOURCES.get(built_source, {}).get("name", ""),
+            "geo_running": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip()),
+            "sites": per_site,
+            "change_base": countries.change_base(cfg),
+            "ranges_loaded": total,
+        }
 
     def _country_codes(self, raw):
         return sorted(set(c.strip().upper() for c in re.split(r"[\s,]+", raw or "") if V.COUNTRY_RE.match(c.strip().upper())))
@@ -356,8 +416,10 @@ class modsec_waf_main:
         r = self._save_apply(cfg, "Country rules saved")
         stale = [n for n in sorted(self._sites()) if countries.effective(cfg, n)["stale"]]
         if r.get("status") and stale:
-            r["msg"] += (". Note: the per-site changes of {} were made for the other global mode and are ignored "
-                         "until you review them.".format(", ".join(stale)))
+            r["msg"] += (
+                ". Note: the per-site changes of {} were made for the other global mode and are ignored "
+                "until you review them.".format(", ".join(stale))
+            )
         return r
 
     def set_country_site(self, args):
@@ -392,8 +454,11 @@ class modsec_waf_main:
         return self._save_apply(cfg, "Country rule for {}: {}".format(site, countries.describe(countries.effective(cfg, site))))
 
     def _start_geo_update(self, force=False):
-        panel.shell("nohup {} {}/lib/geo.py update{} > {}/geo.log 2>&1 &".format(paths.PANEL_PY, paths.PLUGIN_DIR,
-                                                                                  " --force" if force else "", paths.LOG_DIR))
+        panel.shell(
+            "nohup {} {}/lib/geo.py update{} > {}/geo.log 2>&1 &".format(
+                paths.PANEL_PY, paths.PLUGIN_DIR, " --force" if force else "", paths.LOG_DIR
+            )
+        )
 
     def update_geo(self, args):
         if panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip():
@@ -414,8 +479,10 @@ class modsec_waf_main:
         if geo.installed()[0] == source:
             return ok("{} is already in use".format(geo.SOURCES[source]["name"]))
         self._start_geo_update(force=True)
-        return ok("Switching to {}: downloading in the background (1-2 minutes). Country rules keep using the current "
-                  "database until the new one is ready.".format(geo.SOURCES[source]["name"]))
+        return ok(
+            "Switching to {}: downloading in the background (1-2 minutes). Country rules keep using the current "
+            "database until the new one is ready.".format(geo.SOURCES[source]["name"])
+        )
 
     def lookup_ip(self, args):
         ip = norm_ip(arg(args, "ip", ""))
@@ -435,8 +502,16 @@ class modsec_waf_main:
         if e:
             return err(e)
         cfg = config.load()
-        cfg["url_allow"].append({"id": panel.random_id(), "url": url, "match": match, "site": site,
-                                 "note": (arg(args, "note", "") or "")[:200], "time": int(time.time())})
+        cfg["url_allow"].append(
+            {
+                "id": panel.random_id(),
+                "url": url,
+                "match": match,
+                "site": site,
+                "note": (arg(args, "note", "") or "")[:200],
+                "time": int(time.time()),
+            }
+        )
         return self._save_apply(cfg, "URL added to the allow list")
 
     def del_url_allow(self, args):
@@ -453,8 +528,14 @@ class modsec_waf_main:
             recent = stats.recently_limited(cfg["rate_rules"])
         except Exception:
             recent = []
-        return {"rules": cfg["rate_rules"], "recent": recent, "sites": sorted(self._sites()),
-                "windows": list(V.RATE_WINDOWS), "methods": list(V.RATE_METHODS), "now": int(time.time())}
+        return {
+            "rules": cfg["rate_rules"],
+            "recent": recent,
+            "sites": sorted(self._sites()),
+            "windows": list(V.RATE_WINDOWS),
+            "methods": list(V.RATE_METHODS),
+            "now": int(time.time()),
+        }
 
     def save_rate_rule(self, args):
         cfg = config.load()
@@ -486,12 +567,21 @@ class modsec_waf_main:
             return err("Invalid action")
         if to_int(arg(args, "limit", 0), 0) < 10:
             return err("The limit must be at least 10 requests")
-        rule = {"id": rid or panel.random_id(), "name": name, "enabled": to_bool(arg(args, "enabled", "1")),
-                "site": site, "path": path, "match": match, "methods": methods,
-                "count_static": to_bool(arg(args, "count_static", "0")),
-                "limit": to_int(arg(args, "limit", 600), 600, 10, 10000000), "window": window, "action": action,
-                "penalty": 0 if action == "count" else to_int(arg(args, "penalty", 0), 0, 0, 86400 * 30),
-                "status": to_int(arg(args, "status", 429), 429, 400, 599)}
+        rule = {
+            "id": rid or panel.random_id(),
+            "name": name,
+            "enabled": to_bool(arg(args, "enabled", "1")),
+            "site": site,
+            "path": path,
+            "match": match,
+            "methods": methods,
+            "count_static": to_bool(arg(args, "count_static", "0")),
+            "limit": to_int(arg(args, "limit", 600), 600, 10, 10000000),
+            "window": window,
+            "action": action,
+            "penalty": 0 if action == "count" else to_int(arg(args, "penalty", 0), 0, 0, 86400 * 30),
+            "status": to_int(arg(args, "status", 429), 429, 400, 599),
+        }
         if not re.match(r"^[A-Za-z0-9]{1,16}$", rule["id"]):
             return err("Invalid rule id")
         rules = cfg["rate_rules"]
@@ -563,11 +653,22 @@ class modsec_waf_main:
         if not ips:
             return err("Enter at least one IP address or CIDR range")
         if action == "only" and not site and not path:
-            return err("'Only these IPs' for all sites and all paths would lock everyone else out of every site. "
-                       "Limit it to a site or a path (or use the global allow list for trusted IPs).")
-        rule = {"id": rid or panel.random_id(), "name": name, "enabled": to_bool(arg(args, "enabled", "1")), "site": site,
-                "path": path, "match": match, "ips": ips, "action": action,
-                "status": to_int(arg(args, "status", 403), 403, 400, 599), "note": (arg(args, "note", "") or "")[:200]}
+            return err(
+                "'Only these IPs' for all sites and all paths would lock everyone else out of every site. "
+                "Limit it to a site or a path (or use the global allow list for trusted IPs)."
+            )
+        rule = {
+            "id": rid or panel.random_id(),
+            "name": name,
+            "enabled": to_bool(arg(args, "enabled", "1")),
+            "site": site,
+            "path": path,
+            "match": match,
+            "ips": ips,
+            "action": action,
+            "status": to_int(arg(args, "status", 403), 403, 400, 599),
+            "note": (arg(args, "note", "") or "")[:200],
+        }
         if not re.match(r"^[A-Za-z0-9]{1,16}$", rule["id"]):
             return err("Invalid rule id")
         for k, r in enumerate(rules):
@@ -600,10 +701,22 @@ class modsec_waf_main:
     def get_anon(self, args):
         cfg = config.load()
         cnt, st = anon.counts(), anon.status()
-        lists = [{"key": k, "title": s["title"], "credit": s["credit"], "entries": cnt.get(k, 0),
-                  "updated": (st.get(k) or {}).get("updated", 0)} for k, s in anon.SOURCES.items()]
-        return {"config": cfg["anon"], "lists": lists, "sites": sorted(self._sites()),
-                "updating": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/anon.py' || true").strip())}
+        lists = [
+            {
+                "key": k,
+                "title": s["title"],
+                "credit": s["credit"],
+                "entries": cnt.get(k, 0),
+                "updated": (st.get(k) or {}).get("updated", 0),
+            }
+            for k, s in anon.SOURCES.items()
+        ]
+        return {
+            "config": cfg["anon"],
+            "lists": lists,
+            "sites": sorted(self._sites()),
+            "updating": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/anon.py' || true").strip()),
+        }
 
     def set_anon(self, args):
         cfg = config.load()
@@ -622,9 +735,14 @@ class modsec_waf_main:
         exempt = [s for s in re.split(r"[\s,]+", arg(args, "exempt_sites", "") or "") if s]
         if any(s not in sites for s in exempt):
             return err("Unknown site in the exempt list")
-        a.update(categories=cats, paths=paths_, exempt_sites=exempt,
-                 allow_crawlers=to_bool(arg(args, "allow_crawlers", "1")), allow_relay=to_bool(arg(args, "allow_relay", "1")),
-                 status=to_int(arg(args, "status", a.get("status", 403)), 403, 400, 599))
+        a.update(
+            categories=cats,
+            paths=paths_,
+            exempt_sites=exempt,
+            allow_crawlers=to_bool(arg(args, "allow_crawlers", "1")),
+            allow_relay=to_bool(arg(args, "allow_relay", "1")),
+            status=to_int(arg(args, "status", a.get("status", 403)), 403, 400, 599),
+        )
         missing = [c for c, v in cats.items() if v != "off" and not anon.counts().get(c)]
         if missing:
             return err("The lists are not downloaded yet ({}). Click 'Update lists' first.".format(", ".join(missing)))
@@ -657,8 +775,18 @@ class modsec_waf_main:
         elif site and site not in sites:
             return err("Unknown site")
         cfg = config.load()
-        cfg["exclusions"].append({"id": panel.random_id(), "rules": rules, "target": target, "url": url, "match": match,
-                                  "site": site, "note": (arg(args, "note", "") or "")[:200], "time": int(time.time())})
+        cfg["exclusions"].append(
+            {
+                "id": panel.random_id(),
+                "rules": rules,
+                "target": target,
+                "url": url,
+                "match": match,
+                "site": site,
+                "note": (arg(args, "note", "") or "")[:200],
+                "time": int(time.time()),
+            }
+        )
         return self._save_apply(cfg, "Exclusion added")
 
     def del_exclusion(self, args):
@@ -716,8 +844,12 @@ class modsec_waf_main:
         return ok("Logs cleared")
 
     def get_text_log(self, args):
-        files = {"build": paths.LOG_DIR + "/build.log", "geo": paths.LOG_DIR + "/geo.log", "anon": paths.LOG_DIR + "/anon.log",
-                 "apache": engine.apache_error_log()}
+        files = {
+            "build": paths.LOG_DIR + "/build.log",
+            "geo": paths.LOG_DIR + "/geo.log",
+            "anon": paths.LOG_DIR + "/anon.log",
+            "apache": engine.apache_error_log(),
+        }
         f = files.get(arg(args, "log_name", "build"))
         if not f or not os.path.exists(f):
             return {"log": ""}

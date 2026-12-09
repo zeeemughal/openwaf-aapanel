@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The only place that talks to aaPanel's `public` module. Falls back to plain Python outside the panel."""
+
 import os
 import subprocess
 import sys
@@ -8,7 +9,7 @@ try:  # inside the panel process, or a cron script on a panel host
     if os.environ.get("OPENWAF_NO_PANEL"):
         raise ImportError("panel disabled")
     if os.path.isdir("/www/server/panel/class"):
-        os.chdir("/www/server/panel")          # aaPanel's helpers use paths relative to the panel directory
+        os.chdir("/www/server/panel")  # aaPanel's helpers use paths relative to the panel directory
         if "/www/server/panel/class" not in sys.path:
             sys.path.insert(0, "/www/server/panel/class")
     import public  # noqa: F401
@@ -36,6 +37,7 @@ def random_id(n=8):
         return public.GetRandomString(n)
     import random
     import string
+
     return "".join(random.choice(string.ascii_letters + string.digits) for _ in range(n))
 
 

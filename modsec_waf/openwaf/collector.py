@@ -4,6 +4,7 @@
 Reads the ModSecurity JSON audit log incrementally and stores one row per transaction in SQLite.
 Runs every minute from cron (lib/collector.py) and on demand when the panel shows logs.
 """
+
 import fcntl
 import json
 import os
@@ -21,7 +22,16 @@ SCHEMA_VERSION = 3
 ROTATE_BYTES = 20 * 1024 * 1024
 MAX_BODY = 64 * 1024
 SEVERITY_POINTS = {"CRITICAL": 5, "ERROR": 4, "WARNING": 3, "NOTICE": 2}
-SEVERITY_NUM = {"0": "EMERGENCY", "1": "ALERT", "2": "CRITICAL", "3": "ERROR", "4": "WARNING", "5": "NOTICE", "6": "INFO", "7": "DEBUG"}
+SEVERITY_NUM = {
+    "0": "EMERGENCY",
+    "1": "ALERT",
+    "2": "CRITICAL",
+    "3": "ERROR",
+    "4": "WARNING",
+    "5": "NOTICE",
+    "6": "INFO",
+    "7": "DEBUG",
+}
 SUMMARY_IDS = {"949110", "959100", "980170", "980099", "949111", "959101", "200002"}
 
 CATEGORY_TAGS = [
@@ -69,9 +79,11 @@ CREATE INDEX IF NOT EXISTS ev_action ON events(action, ts);
 """
 
 MSG_FIELD_RE = re.compile(r'\[(\w+) "((?:[^"\\]|\\.)*)"\]')
-TARGET_RE = re.compile(r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
-                       r"REQUEST_HEADERS_NAMES|FILES|FILES_NAMES|XML|REQUEST_BODY|REQUEST_FILENAME|REQUEST_BASENAME|QUERY_STRING)"
-                       r"(?::[A-Za-z0-9_\-\.\[\]/@]+)?)")
+TARGET_RE = re.compile(
+    r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
+    r"REQUEST_HEADERS_NAMES|FILES|FILES_NAMES|XML|REQUEST_BODY|REQUEST_FILENAME|REQUEST_BASENAME|QUERY_STRING)"
+    r"(?::[A-Za-z0-9_\-\.\[\]/@]+)?)"
+)
 
 
 def open_db(path=None):
@@ -80,7 +92,7 @@ def open_db(path=None):
     fresh = not os.path.exists(path)
     db = sqlite3.connect(path, timeout=30)
     if fresh:
-        db.execute("PRAGMA auto_vacuum=INCREMENTAL")   # must be set before the first table exists
+        db.execute("PRAGMA auto_vacuum=INCREMENTAL")  # must be set before the first table exists
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
     return db
@@ -113,7 +125,7 @@ def enforce_size(db, max_bytes):
     drop = max(rows - keep, 1)
     db.execute("DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY ts, id LIMIT ?)", (drop,))
     db.commit()
-    db.execute("PRAGMA incremental_vacuum").fetchall()   # frees one page per result row: read them all
+    db.execute("PRAGMA incremental_vacuum").fetchall()  # frees one page per result row: read them all
     db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     return drop
 
@@ -155,9 +167,18 @@ def parse_messages(messages):
         prefix = m[:first] if first > 0 else m
         sev = fields.get("severity", "")
         sev = SEVERITY_NUM.get(sev, sev)
-        out.append({"id": fields.get("id", ""), "msg": fields.get("msg", prefix[:200]), "data": fields.get("data", ""),
-                    "severity": sev, "tags": tags, "file": os.path.basename(fields.get("file", "")),
-                    "match": prefix[:500], "pl": next((t.split("/")[-1] for t in tags if t.startswith("paranoia-level/")), "")})
+        out.append(
+            {
+                "id": fields.get("id", ""),
+                "msg": fields.get("msg", prefix[:200]),
+                "data": fields.get("data", ""),
+                "severity": sev,
+                "tags": tags,
+                "file": os.path.basename(fields.get("file", "")),
+                "match": prefix[:500],
+                "pl": next((t.split("/")[-1] for t in tags if t.startswith("paranoia-level/")), ""),
+            }
+        )
     return out
 
 
@@ -245,12 +266,13 @@ def classify(entry, cfg):
 
         def rank(m):
             return (SEVERITY_POINTS.get(m["severity"].upper(), 0), 1 if m["id"].startswith("41") else 0)
+
         top = max(pool, key=rank) if pool else (msgs[0] if msgs else {"id": "", "msg": "", "tags": []})
     cat = categorize([top] if top.get("tags") else []) if top.get("tags") else ""
     if not cat or cat == "Other":
         cat = categorize(pool or msgs)
     if cat == "Other" and re.search(r"\bIP:rl[a-z0-9]+_(?:c|ban)\b", (action.get("message") or ""), re.I):
-        cat = "Rate limit"   # repeat hit of a rate rule (no rule message by design)
+        cat = "Rate limit"  # repeat hit of a rate rule (no rule message by design)
     ids = []
     for m in real:
         if m["id"] not in ids:
@@ -294,16 +316,35 @@ def store(db, entry, cfg, geo_lookup):
         body = "\n".join(x if isinstance(x, str) else json.dumps(x) for x in body)
     if isinstance(body, str) and len(body) > MAX_BODY:
         body = body[:MAX_BODY] + "\n... [truncated]"
-    detail = {"transaction": tr, "request": {"request_line": line, "headers": req.get("headers", {}), "body": body or ""},
-              "response": {"status": resp.get("status"), "headers": resp.get("headers", {})},
-              "audit_data": {k: v for k, v in (entry.get("audit_data", {}) or {}).items() if k != "stopwatch"}}
+    detail = {
+        "transaction": tr,
+        "request": {"request_line": line, "headers": req.get("headers", {}), "body": body or ""},
+        "response": {"status": resp.get("status"), "headers": resp.get("headers", {})},
+        "audit_data": {k: v for k, v in (entry.get("audit_data", {}) or {}).items() if k != "stopwatch"},
+    }
     try:
-        db.execute("INSERT OR IGNORE INTO events(uid, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, "
-                   "rule_ids, score, ua, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                   (uid or None, parse_time(tr.get("time", "")), host, ip, geo_lookup(ip), method, uri[:2000],
-                    int(resp.get("status") or 0), act, cat, rid, rmsg[:300], rids, score,
-                    header(req.get("headers"), "user-agent")[:500],
-                    zlib.compress(json.dumps(detail, ensure_ascii=False).encode("utf-8"), 6)))
+        db.execute(
+            "INSERT OR IGNORE INTO events(uid, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, "
+            "rule_ids, score, ua, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                uid or None,
+                parse_time(tr.get("time", "")),
+                host,
+                ip,
+                geo_lookup(ip),
+                method,
+                uri[:2000],
+                int(resp.get("status") or 0),
+                act,
+                cat,
+                rid,
+                rmsg[:300],
+                rids,
+                score,
+                header(req.get("headers"), "user-agent")[:500],
+                zlib.compress(json.dumps(detail, ensure_ascii=False).encode("utf-8"), 6),
+            ),
+        )
     except sqlite3.Error:
         return False
     return True
@@ -354,10 +395,13 @@ def _run(quiet):
         return 0
     try:
         from . import geo
+
         geo_lookup = geo.lookup
     except Exception:
+
         def geo_lookup(ip):
             return ""
+
     db = open_db()
     n = 0
     dec = json.JSONDecoder()
@@ -374,7 +418,7 @@ def _run(quiet):
                 if nl < 0:
                     break
                 line = buf[:nl].strip()
-                buf = buf[nl + 1:]
+                buf = buf[nl + 1 :]
                 if not line:
                     continue
                 try:
@@ -431,7 +475,7 @@ def _maintenance(st, cfg):
         db = open_db()
         if db.execute("PRAGMA auto_vacuum").fetchone()[0] == 0:
             db.execute("PRAGMA auto_vacuum=INCREMENTAL")
-            db.execute("VACUUM")   # one-off: converts an existing database so deletions free disk space
+            db.execute("VACUUM")  # one-off: converts an existing database so deletions free disk space
         db.close()
         st["schema"] = SCHEMA_VERSION
     now = int(time.time())
@@ -446,8 +490,6 @@ def _maintenance(st, cfg):
     db = open_db()
     db.execute("DELETE FROM events WHERE ts < ?", (now - days * 86400,))
     db.commit()
-    db.execute("PRAGMA incremental_vacuum").fetchall()   # frees one page per result row: read them all
+    db.execute("PRAGMA incremental_vacuum").fetchall()  # frees one page per result row: read them all
     db.close()
     st["last_cleanup"] = now
-
-

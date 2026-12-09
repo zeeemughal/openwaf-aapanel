@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """All filesystem locations. OPENWAF_DATA / OPENWAF_APACHE / OPENWAF_PLUGIN override them (tests, CI)."""
+
 import os
 
 DATA_DIR = os.environ.get("OPENWAF_DATA", "/www/server/modsec_waf")

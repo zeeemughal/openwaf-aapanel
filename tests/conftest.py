@@ -36,7 +36,15 @@ def sites():
 
 @pytest.fixture
 def ctx(tmp_path):
-    return {"conf_dir": "/www/server/modsec_waf/conf", "data_dir": "/www/server/modsec_waf",
-            "log_dir": "/www/server/modsec_waf/logs", "crs_rules_dir": "/www/server/modsec_waf/crs/current/rules",
-            "crs_files": None, "unicode_map": True, "crs_setup_version": 4310, "modsec_version": "2.9.15",
-            "custom_rules": None, "geo_nets": lambda cc: {"GB": ["2.16.0.0/13", "2a00:1450::/32"], "PK": ["39.32.0.0/11"]}.get(cc, [])}
+    return {
+        "conf_dir": "/www/server/modsec_waf/conf",
+        "data_dir": "/www/server/modsec_waf",
+        "log_dir": "/www/server/modsec_waf/logs",
+        "crs_rules_dir": "/www/server/modsec_waf/crs/current/rules",
+        "crs_files": None,
+        "unicode_map": True,
+        "crs_setup_version": 4310,
+        "modsec_version": "2.9.15",
+        "custom_rules": None,
+        "geo_nets": lambda cc: {"GB": ["2.16.0.0/13", "2a00:1450::/32"], "PK": ["39.32.0.0/11"]}.get(cc, []),
+    }

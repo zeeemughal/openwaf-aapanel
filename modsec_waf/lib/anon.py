@@ -1,6 +1,7 @@
 #!/www/server/panel/pyenv/bin/python3
 # SPDX-License-Identifier: Apache-2.0
 """Cron / panel entry point for openwaf.anon."""
+
 import os
 import sys
 

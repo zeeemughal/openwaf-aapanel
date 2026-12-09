@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Country database. The user chooses the source (cfg["geo_source"]); there is no automatic fallback between them.
 
-  dbip  "IP to Country Lite" by DB-IP (https://db-ip.com), CC BY 4.0, new version monthly.
-  user  "user-country" from ip-location-db (https://github.com/sapics/ip-location-db), public domain (PDDL),
-        rebuilt daily from BGP routing data and network operators' geofeeds (e.g. Apple iCloud Private Relay).
+dbip  "IP to Country Lite" by DB-IP (https://db-ip.com), CC BY 4.0, new version monthly.
+user  "user-country" from ip-location-db (https://github.com/sapics/ip-location-db), public domain (PDDL),
+      rebuilt daily from BGP routing data and network operators' geofeeds (e.g. Apple iCloud Private Relay).
 
-  update [--force]  download the chosen source when there is a newer version (or the source was changed),
-                    build the lookup DB and per-country CIDR lists, then re-apply the WAF config.
-                    A failed download keeps the database that is in use and records the error.
-  lookup IP
+update [--force]  download the chosen source when there is a newer version (or the source was changed),
+                  build the lookup DB and per-country CIDR lists, then re-apply the WAF config.
+                  A failed download keeps the database that is in use and records the error.
+lookup IP
 """
+
 import csv
 import gzip
 import io
@@ -29,10 +30,20 @@ STATE_DIR = paths.STATE_DIR
 URL = "https://download.db-ip.com/free/dbip-country-lite-{}.csv.gz"
 UC_URL = "https://github.com/sapics/ip-location-db/releases/download/latest/user-country-ipv{}.csv"
 SOURCES = {
-    "dbip": {"name": "DB-IP Lite", "credit": "IP Geolocation by DB-IP", "link": "https://db-ip.com", "license": "CC BY 4.0",
-             "updates": "monthly"},
-    "user": {"name": "ip-location-db user-country", "credit": "ip-location-db (user-country)",
-             "link": "https://github.com/sapics/ip-location-db", "license": "public domain (PDDL)", "updates": "daily"},
+    "dbip": {
+        "name": "DB-IP Lite",
+        "credit": "IP Geolocation by DB-IP",
+        "link": "https://db-ip.com",
+        "license": "CC BY 4.0",
+        "updates": "monthly",
+    },
+    "user": {
+        "name": "ip-location-db user-country",
+        "credit": "ip-location-db (user-country)",
+        "link": "https://github.com/sapics/ip-location-db",
+        "license": "public domain (PDDL)",
+        "updates": "daily",
+    },
 }
 
 
@@ -76,7 +87,7 @@ def download_dbip(have=""):
 
 def download_user(have=""):
     """Return (version, csv text) of ip-location-db user-country (IPv4 + IPv6); version = file date (YYYY-MM-DD)."""
-    _, modified = _get(UC_URL.format(4), method="HEAD")          # just the date: no download when nothing changed
+    _, modified = _get(UC_URL.format(4), method="HEAD")  # just the date: no download when nothing changed
     try:
         version = time.strftime("%Y-%m-%d", time.strptime(modified, "%a, %d %b %Y %H:%M:%S %Z"))
     except ValueError:
@@ -102,8 +113,10 @@ def build(ym, text, source="dbip"):
     shutil.rmtree(tmp_dir, ignore_errors=True)
     os.makedirs(tmp_dir + "/cc")
     db = sqlite3.connect(tmp_dir + "/geo.db")
-    db.executescript("CREATE TABLE v4(start INTEGER PRIMARY KEY, stop INTEGER, cc TEXT);"
-                     "CREATE TABLE v6(start TEXT PRIMARY KEY, stop TEXT, cc TEXT);")
+    db.executescript(
+        "CREATE TABLE v4(start INTEGER PRIMARY KEY, stop INTEGER, cc TEXT);"
+        "CREATE TABLE v6(start TEXT PRIMARY KEY, stop TEXT, cc TEXT);"
+    )
     files = {}
     n = 0
     rows4, rows6 = [], []
@@ -249,6 +262,7 @@ def _write_error(msg):
 def regenerate_config():
     """Re-apply the WAF config so country lists pick up the new database."""
     from . import config, engine
+
     cfg = config.load()
     if (cfg.get("country") or {}).get("mode", "off") == "off":
         return
@@ -259,6 +273,7 @@ def regenerate_config():
 def main(argv):
     if len(argv) > 1 and argv[1] == "update":
         from . import config
+
         source = config.load().get("geo_source", "dbip")
         try:
             if update(source, force="--force" in argv):

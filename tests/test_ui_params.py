@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """The panel reserves or rewrites some POST parameter names; the UI must never send them to plugin methods.
 
-  action, s, name, a        reserved by /plugin?action=a&name=..&s=..
-  path, filename, sfile, dfile  rewritten by aaPanel (\\ -> /, // -> /, xssdecode) as if they were file paths
+action, s, name, a        reserved by /plugin?action=a&name=..&s=..
+path, filename, sfile, dfile  rewritten by aaPanel (\\ -> /, // -> /, xssdecode) as if they were file paths
 """
+
 import os
 import re
 

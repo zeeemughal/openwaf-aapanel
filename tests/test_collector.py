@@ -8,7 +8,11 @@ import pytest
 
 from openwaf import collector, paths
 
-MODES = {"_modes": {"global": "block", "hosts": {"second.example.org": "detect"}}, "inbound_threshold": 5, "outbound_threshold": 4}
+MODES = {
+    "_modes": {"global": "block", "hosts": {"second.example.org": "detect"}},
+    "inbound_threshold": 5,
+    "outbound_threshold": 4,
+}
 
 
 def test_every_fixture_is_classified_as_recorded(events):
@@ -24,9 +28,14 @@ def test_server_label_requires_protection_mode(events):
 
 
 def test_rate_limit_repeat_hit_without_message_is_rate_limit():
-    entry = {"audit_data": {"messages": [], "action": {"intercepted": True, "phase": 1,
-                            "message": "Operator GT matched 20 at IP:rlabc123_c."}},
-             "request": {"headers": {"Host": "a.org"}}, "response": {"status": 429}}
+    entry = {
+        "audit_data": {
+            "messages": [],
+            "action": {"intercepted": True, "phase": 1, "message": "Operator GT matched 20 at IP:rlabc123_c."},
+        },
+        "request": {"headers": {"Host": "a.org"}},
+        "response": {"status": 429},
+    }
     act, cat = collector.classify(entry, MODES)[:2]
     assert (act, cat) == ("blocked", "Rate limit")
 
@@ -44,9 +53,12 @@ def _db(tmp_path):
 
 def test_store_skips_low_score_unless_enabled(tmp_path):
     db = _db(tmp_path)
-    entry = {"transaction": {"transaction_id": "x1", "time": "09/Dec/2026:13:29:10.688653 +0000", "remote_address": "203.0.113.5"},
-             "request": {"request_line": "GET / HTTP/1.1", "headers": {"Host": "a.org"}}, "response": {"status": 200},
-             "audit_data": {"messages": []}}
+    entry = {
+        "transaction": {"transaction_id": "x1", "time": "09/Dec/2026:13:29:10.688653 +0000", "remote_address": "203.0.113.5"},
+        "request": {"request_line": "GET / HTTP/1.1", "headers": {"Host": "a.org"}},
+        "response": {"status": 200},
+        "audit_data": {"messages": []},
+    }
     assert collector.store(db, entry, MODES, lambda ip: "") is False
     assert collector.store(db, entry, dict(MODES, log_lowscore=True), lambda ip: "") is True
 
@@ -66,21 +78,23 @@ def test_store_truncates_body_and_compresses(tmp_path, events):
 def test_enforce_size_deletes_oldest(tmp_path):
     path = tmp_path / "waf.db"
     db = collector.open_db(str(path))
-    assert db.execute("PRAGMA auto_vacuum").fetchone()[0] == 2      # new databases free space on delete
-    blob = os.urandom(4000)                                         # incompressible, ~4 KB per row
-    db.executemany("INSERT INTO events(uid, ts, site, action, detail) VALUES (?,?,?,?,?)",
-                   [("u%d" % i, 1000 + i, "a.org", "blocked", blob) for i in range(2000)])
+    assert db.execute("PRAGMA auto_vacuum").fetchone()[0] == 2  # new databases free space on delete
+    blob = os.urandom(4000)  # incompressible, ~4 KB per row
+    db.executemany(
+        "INSERT INTO events(uid, ts, site, action, detail) VALUES (?,?,?,?,?)",
+        [("u%d" % i, 1000 + i, "a.org", "blocked", blob) for i in range(2000)],
+    )
     db.commit()
     db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     size_before = path.stat().st_size
     deleted = collector.enforce_size(db, 2 * 1024 * 1024)
     assert deleted > 0
     oldest = db.execute("SELECT MIN(ts) FROM events").fetchone()[0]
-    assert oldest == 1000 + deleted                                 # the oldest rows went first
+    assert oldest == 1000 + deleted  # the oldest rows went first
     page = db.execute("PRAGMA page_size").fetchone()[0]
     used = (db.execute("PRAGMA page_count").fetchone()[0] - db.execute("PRAGMA freelist_count").fetchone()[0]) * page
     assert used <= 2 * 1024 * 1024
-    assert path.stat().st_size <= 2.2 * 1024 * 1024 < size_before          # the file itself shrinks on disk
+    assert path.stat().st_size <= 2.2 * 1024 * 1024 < size_before  # the file itself shrinks on disk
     assert collector.enforce_size(db, 2 * 1024 * 1024) == 0
 
 
@@ -97,14 +111,14 @@ def test_run_reads_audit_log_incrementally_and_rotates(monkeypatch, tmp_path, ev
     (data / "state/site_modes.json").write_text(json.dumps(MODES["_modes"]))
     log = data / "logs/audit.log"
     lines = [json.dumps(e["entry"]) for e in events]
-    log.write_text("\n".join(lines[:5]) + "\n" + lines[5][:40])                   # last line still being written
+    log.write_text("\n".join(lines[:5]) + "\n" + lines[5][:40])  # last line still being written
     assert collector.run(quiet=True) == 5
     with open(log, "a") as f:
         f.write(lines[5][40:] + "\n" + "\n".join(lines[6:]) + "\n")
     assert collector.run(quiet=True) == len(lines) - 5
-    assert collector.run(quiet=True) == 0                                         # nothing new
+    assert collector.run(quiet=True) == 0  # nothing new
     monkeypatch.setattr(collector, "ROTATE_BYTES", 10)
     with open(log, "a") as f:
         f.write("\n")
     collector.run(quiet=True)
-    assert log.stat().st_size == 0                                                # fully read -> truncated in place
+    assert log.stat().st_size == 0  # fully read -> truncated in place

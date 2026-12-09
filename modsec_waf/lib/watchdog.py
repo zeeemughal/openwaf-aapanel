@@ -1,6 +1,7 @@
 #!/www/server/panel/pyenv/bin/python3
 # SPDX-License-Identifier: Apache-2.0
 """Cron entry point for openwaf.watchdog (every minute)."""
+
 import os
 import sys
 

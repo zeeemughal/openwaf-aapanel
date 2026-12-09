@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Access rules (IP rules per site / path), Monitor-until and per-site anomaly threshold."""
+
 from openwaf import collector, config, generator, validate
 from modsec_lint import lint
 
@@ -7,8 +8,17 @@ SITES = {"mysite.com": {"domains": ["mysite.com", "www.mysite.com"]}, "shop.com"
 
 
 def rule(name, action, ips, site="", path="", match="prefix", enabled=True):
-    return {"id": name.replace(" ", ""), "name": name, "enabled": enabled, "site": site, "path": path, "match": match,
-            "ips": ips, "action": action, "status": 403}
+    return {
+        "id": name.replace(" ", ""),
+        "name": name,
+        "enabled": enabled,
+        "site": site,
+        "path": path,
+        "match": match,
+        "ips": ips,
+        "action": action,
+        "status": 403,
+    }
 
 
 def test_access_rules_generation_and_order(ctx):
@@ -28,15 +38,17 @@ def test_access_rules_generation_and_order(ctx):
     i_global_allow = pre.index("id:4100100")
     i_block, i_only, i_trust = pre.index("Shop block"), pre.index("API lock"), pre.index("id:4106015")
     i_url_allow, i_site_off = pre.index("id:4102001"), pre.index("id:4101001")
-    assert i_global_allow < i_block < i_only < i_trust < i_url_allow < i_site_off   # global trusted wins; access before URL allow / Off
+    assert (
+        i_global_allow < i_block < i_only < i_trust < i_url_allow < i_site_off
+    )  # global trusted wins; access before URL allow / Off
     assert files["access-2.txt"] == "203.0.113.10\n2001:db8::/32\n"
-    assert '"!@ipMatchFromFile /www/server/modsec_waf/conf/access-2.txt"' in pre                    # only-these-IPs = deny others
+    assert '"!@ipMatchFromFile /www/server/modsec_waf/conf/access-2.txt"' in pre  # only-these-IPs = deny others
     assert "Access rule [API lock]: IP not allowed" in pre and "Access rule [Shop block]: IP blocked" in pre
-    assert "192.0.2.9" not in "".join(files.values())                                                   # disabled rule not generated
+    assert "192.0.2.9" not in "".join(files.values())  # disabled rule not generated
     lines = pre.splitlines()
     k = [i for i, l in enumerate(lines) if "id:4106015" in l][0]
-    assert "allow,nolog" in lines[k] and "ctl:" not in lines[k]                     # disruptive on the chain starter
-    assert lines[k + 1].strip().startswith("SecRule REMOTE_ADDR") and "ctl:ruleEngine=Off" in lines[k + 1]   # side effect last
+    assert "allow,nolog" in lines[k] and "ctl:" not in lines[k]  # disruptive on the chain starter
+    assert lines[k + 1].strip().startswith("SecRule REMOTE_ADDR") and "ctl:ruleEngine=Off" in lines[k + 1]  # side effect last
 
 
 def test_access_rule_for_unknown_site_is_skipped(ctx):
@@ -55,7 +67,7 @@ def test_per_site_threshold(ctx, events):
     cfg["sites"] = {"mysite.com": {"mode": "block", "inbound_threshold": 15}}
     pre = generator.generate(cfg, SITES, ctx)["pre.conf"]
     assert "setvar:tx.inbound_anomaly_score_threshold=15" in pre
-    assert pre.index("setvar:tx.inbound_anomaly_score_threshold=15") < pre.index("id:4100002")         # monitor mode still wins
+    assert pre.index("setvar:tx.inbound_anomaly_score_threshold=15") < pre.index("id:4100002")  # monitor mode still wins
     modes = generator.site_modes(cfg, SITES)
     assert modes["thresholds"] == {"mysite.com": 15, "www.mysite.com": 15}
     # the collector uses the site's threshold: a score-10 request on that site is not "let through"
@@ -68,14 +80,22 @@ def test_per_site_threshold(ctx, events):
 
 
 def test_monitor_until_expiry():
-    cfg = config.merge({"mode": "detect", "monitor_until": 1000,
-                        "sites": {"a.com": {"mode": "detect", "monitor_until": 2000}, "b.com": {"mode": "detect"},
-                                  "c.com": {"mode": "block", "monitor_until": 500}}})
+    cfg = config.merge(
+        {
+            "mode": "detect",
+            "monitor_until": 1000,
+            "sites": {
+                "a.com": {"mode": "detect", "monitor_until": 2000},
+                "b.com": {"mode": "detect"},
+                "c.com": {"mode": "block", "monitor_until": 500},
+            },
+        }
+    )
     assert config.expire_monitors(cfg, 900) == []
     assert config.expire_monitors(cfg, 1500) == ["global"] and cfg["mode"] == "block" and cfg["monitor_until"] == 0
-    assert "monitor_until" not in cfg["sites"]["c.com"]                     # stale deadline on a non-monitor site is cleared
+    assert "monitor_until" not in cfg["sites"]["c.com"]  # stale deadline on a non-monitor site is cleared
     assert config.expire_monitors(cfg, 2500) == ["a.com"] and cfg["sites"]["a.com"]["mode"] == "block"
-    assert cfg["sites"]["b.com"]["mode"] == "detect"                         # no deadline = monitor until changed
+    assert cfg["sites"]["b.com"]["mode"] == "detect"  # no deadline = monitor until changed
 
 
 def test_direct_ip_rule_default_on_and_placement(ctx):
@@ -90,9 +110,17 @@ def test_direct_ip_rule_default_on_and_placement(ctx):
     assert pre.index("id:4100100") < pre.index("Shop block") < pre.index("id:4100122") < pre.index("id:4102001")
     assert '"@ipMatch 127.0.0.1,::1"' in pre and "Direct IP access: no Host header" in pre
     import re
+
     rx = re.search(r'REQUEST_HEADERS:Host "@rx (.+?)" "id:4100123', pre).group(1).replace("\\\\", "\\")
-    for host, hit in [("51.77.91.3", True), ("51.77.91.3:8080", True), ("[2001:db8::1]", True), ("", True),
-                      ("example.com", False), ("www.example.com:443", False), ("1.2.3.example.com", False)]:
+    for host, hit in [
+        ("51.77.91.3", True),
+        ("51.77.91.3:8080", True),
+        ("[2001:db8::1]", True),
+        ("", True),
+        ("example.com", False),
+        ("www.example.com:443", False),
+        ("1.2.3.example.com", False),
+    ]:
         assert bool(re.match(rx, host)) == hit, host
 
 

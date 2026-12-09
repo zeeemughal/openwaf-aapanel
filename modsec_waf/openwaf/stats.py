@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dashboard statistics and log queries over the events database."""
+
 import csv
 import io
 import json
@@ -10,7 +11,7 @@ import zlib
 from . import collector
 from .util import arg, to_int
 
-ATTACKS = ("blocked", "server", "monitored")            # counted in dashboard totals / charts
+ATTACKS = ("blocked", "server", "monitored")  # counted in dashboard totals / charts
 LOG_ACTIONS = ("blocked", "monitored", "server", "counted", "logged")
 
 
@@ -74,29 +75,61 @@ def overview(args, cfg, sites, db=None):
         series[a][k] = series[a].get(k, 0) + 1
 
     def top(col, n=10):
-        return [{"key": r[0] or "-", "count": r[1]} for r in
-                q("SELECT {c}, COUNT(*) c FROM events WHERE {w} AND {s} GROUP BY {c} ORDER BY c DESC LIMIT {n}".format(c=col, w=w, s=sel, n=n), pr)]
+        return [
+            {"key": r[0] or "-", "count": r[1]}
+            for r in q(
+                "SELECT {c}, COUNT(*) c FROM events WHERE {w} AND {s} GROUP BY {c} ORDER BY c DESC LIMIT {n}".format(
+                    c=col, w=w, s=sel, n=n
+                ),
+                pr,
+            )
+        ]
 
     result = {
-        "range": [start, end], "site": site, "sites": sorted(sites),
-        "totals": {"blocked": totals.get("blocked", 0) + totals.get("server", 0), "blocked_server": totals.get("server", 0),
-                   "monitored": totals.get("monitored", 0), "counted": totals.get("counted", 0),
-                   "logged": totals.get("logged", 0), "ips": uniq},
+        "range": [start, end],
+        "site": site,
+        "sites": sorted(sites),
+        "totals": {
+            "blocked": totals.get("blocked", 0) + totals.get("server", 0),
+            "blocked_server": totals.get("server", 0),
+            "monitored": totals.get("monitored", 0),
+            "counted": totals.get("counted", 0),
+            "logged": totals.get("logged", 0),
+            "ips": uniq,
+        },
         "monitor_in_use": monitor_in_use(cfg, site),
-        "chart": {"labels": buckets, "blocked": [series["blocked"].get(b, 0) for b in buckets],
-                  "monitored": [series["monitored"].get(b, 0) for b in buckets]},
+        "chart": {
+            "labels": buckets,
+            "blocked": [series["blocked"].get(b, 0) for b in buckets],
+            "monitored": [series["monitored"].get(b, 0) for b in buckets],
+        },
         "categories": top("category", 12),
-        "top_ips": [{"key": r[0], "country": r[1] or "", "count": r[2], "blocked": r[3]} for r in
-                    q("SELECT ip, MAX(country), COUNT(*) c, SUM(action='blocked') FROM events WHERE {} AND {} "
-                      "GROUP BY ip ORDER BY c DESC LIMIT 10".format(w, sel), pr)],
-        "top_rules": [{"key": r[0], "msg": r[1], "count": r[2]} for r in
-                      q("SELECT rule_id, MAX(rule_msg), COUNT(*) c FROM events WHERE {} AND {} "
-                        "GROUP BY rule_id ORDER BY c DESC LIMIT 10".format(w, sel), pr)],
+        "top_ips": [
+            {"key": r[0], "country": r[1] or "", "count": r[2], "blocked": r[3]}
+            for r in q(
+                "SELECT ip, MAX(country), COUNT(*) c, SUM(action='blocked') FROM events WHERE {} AND {} "
+                "GROUP BY ip ORDER BY c DESC LIMIT 10".format(w, sel),
+                pr,
+            )
+        ],
+        "top_rules": [
+            {"key": r[0], "msg": r[1], "count": r[2]}
+            for r in q(
+                "SELECT rule_id, MAX(rule_msg), COUNT(*) c FROM events WHERE {} AND {} "
+                "GROUP BY rule_id ORDER BY c DESC LIMIT 10".format(w, sel),
+                pr,
+            )
+        ],
         "top_urls": top("site || ' ' || uri"),
         "top_sites": top("site"),
         "top_countries": top("country"),
-        "lists": {"allow": len(cfg["ip_allow"]), "block": len(cfg["ip_block"]), "exclusions": len(cfg["exclusions"]),
-                  "country": cfg["country"]["mode"], "rate": sum(1 for r in cfg["rate_rules"] if r.get("enabled"))},
+        "lists": {
+            "allow": len(cfg["ip_allow"]),
+            "block": len(cfg["ip_block"]),
+            "exclusions": len(cfg["exclusions"]),
+            "country": cfg["country"]["mode"],
+            "rate": sum(1 for r in cfg["rate_rules"] if r.get("enabled")),
+        },
     }
     db.close()
     return result
@@ -147,11 +180,29 @@ def logs(args, sites):
     db = collector.open_db()
     count = db.execute("SELECT COUNT(*) FROM events WHERE " + where, params).fetchone()[0]
     data = []
-    for r in db.execute("SELECT id, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, score, ua "
-                        "FROM events WHERE {} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?".format(where), params + [rows, (p - 1) * rows]):
-        data.append({"id": r[0], "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[1])), "site": r[2], "ip": r[3],
-                     "country": r[4] or "", "method": r[5], "uri": r[6], "status": r[7], "action": r[8], "category": r[9],
-                     "rule_id": r[10], "rule_msg": r[11], "score": r[12], "ua": r[13]})
+    for r in db.execute(
+        "SELECT id, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, score, ua "
+        "FROM events WHERE {} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?".format(where),
+        params + [rows, (p - 1) * rows],
+    ):
+        data.append(
+            {
+                "id": r[0],
+                "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[1])),
+                "site": r[2],
+                "ip": r[3],
+                "country": r[4] or "",
+                "method": r[5],
+                "uri": r[6],
+                "status": r[7],
+                "action": r[8],
+                "category": r[9],
+                "rule_id": r[10],
+                "rule_msg": r[11],
+                "score": r[12],
+                "ua": r[13],
+            }
+        )
     cats = [r[0] for r in db.execute("SELECT DISTINCT category FROM events WHERE category IS NOT NULL ORDER BY 1")]
     db.close()
     return {"data": data, "count": count, "p": p, "rows": rows, "categories": cats, "sites": sorted(sites)}
@@ -159,8 +210,11 @@ def logs(args, sites):
 
 def detail(eid):
     db = collector.open_db()
-    r = db.execute("SELECT id, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, rule_ids, "
-                   "score, ua, uid, detail FROM events WHERE id=?", (eid,)).fetchone()
+    r = db.execute(
+        "SELECT id, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, rule_ids, "
+        "score, ua, uid, detail FROM events WHERE id=?",
+        (eid,),
+    ).fetchone()
     db.close()
     if not r:
         return None
@@ -169,12 +223,29 @@ def detail(eid):
     except Exception:
         d = {}
     ad = d.get("audit_data", {}) or {}
-    return {"id": r[0], "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[1])), "site": r[2], "ip": r[3],
-            "country": r[4], "method": r[5], "uri": r[6], "status": r[7], "action": r[8], "category": r[9],
-            "rule_id": r[10], "rule_msg": r[11], "rule_ids": r[12], "score": r[13], "ua": r[14], "unique_id": r[15],
-            "request": d.get("request", {}), "response": d.get("response", {}),
-            "messages": collector.parse_messages(ad.get("messages", []) or []),
-            "engine": ad.get("engine_mode", ""), "targets": collector.suggest_targets(d)}
+    return {
+        "id": r[0],
+        "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[1])),
+        "site": r[2],
+        "ip": r[3],
+        "country": r[4],
+        "method": r[5],
+        "uri": r[6],
+        "status": r[7],
+        "action": r[8],
+        "category": r[9],
+        "rule_id": r[10],
+        "rule_msg": r[11],
+        "rule_ids": r[12],
+        "score": r[13],
+        "ua": r[14],
+        "unique_id": r[15],
+        "request": d.get("request", {}),
+        "response": d.get("response", {}),
+        "messages": collector.parse_messages(ad.get("messages", []) or []),
+        "engine": ad.get("engine_mode", ""),
+        "targets": collector.suggest_targets(d),
+    }
 
 
 def export_csv(args, sites):
@@ -182,10 +253,29 @@ def export_csv(args, sites):
     db = collector.open_db()
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["time", "site", "ip", "country", "method", "uri", "status", "action", "category", "rule_id", "rule_msg",
-                "rule_ids", "score", "user_agent"])
-    for r in db.execute("SELECT ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, rule_ids, "
-                        "score, ua FROM events WHERE {} ORDER BY ts DESC LIMIT 100000".format(where), params):
+    w.writerow(
+        [
+            "time",
+            "site",
+            "ip",
+            "country",
+            "method",
+            "uri",
+            "status",
+            "action",
+            "category",
+            "rule_id",
+            "rule_msg",
+            "rule_ids",
+            "score",
+            "user_agent",
+        ]
+    )
+    for r in db.execute(
+        "SELECT ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, rule_ids, "
+        "score, ua FROM events WHERE {} ORDER BY ts DESC LIMIT 100000".format(where),
+        params,
+    ):
         # neutralise spreadsheet formula injection from attacker-controlled values
         cells = [("'" + c) if isinstance(c, str) and c[:1] in ("=", "+", "-", "@", "\t", "\r") else c for c in r[1:]]
         w.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[0]))] + cells)
@@ -201,12 +291,25 @@ def recently_limited(rules, now=None):
     out = []
     db = collector.open_db()
     for ip, country, msg, first, last, n, act in db.execute(
-            "SELECT ip, MAX(country), rule_msg, MIN(ts), MAX(ts), COUNT(*), MAX(action) FROM events "
-            "WHERE category='Rate limit' AND ts>=? GROUP BY ip, rule_msg ORDER BY MAX(ts) DESC LIMIT 200", (now - horizon,)):
+        "SELECT ip, MAX(country), rule_msg, MIN(ts), MAX(ts), COUNT(*), MAX(action) FROM events "
+        "WHERE category='Rate limit' AND ts>=? GROUP BY ip, rule_msg ORDER BY MAX(ts) DESC LIMIT 200",
+        (now - horizon,),
+    ):
         m = re.search(r"\[(.+?)\]", msg or "")
         rule = by_name.get(m.group(1)) if m else None
         hold = (int(rule.get("penalty") or 0) or int(rule["window"])) if rule else 60
-        out.append({"ip": ip, "country": country or "", "rule": m.group(1) if m else (msg or ""), "first": first, "last": last,
-                    "episodes": n, "action": act, "until": last + hold, "active": last + hold > now})
+        out.append(
+            {
+                "ip": ip,
+                "country": country or "",
+                "rule": m.group(1) if m else (msg or ""),
+                "first": first,
+                "last": last,
+                "episodes": n,
+                "action": act,
+                "until": last + hold,
+                "active": last + hold > now,
+            }
+        )
     db.close()
     return out

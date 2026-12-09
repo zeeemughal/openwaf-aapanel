@@ -8,18 +8,19 @@ Runs every minute from cron (lib/watchdog.py):
   * include file gone while enabled        -> re-apply the configuration
   * after a successful rebuild             -> re-apply (re-attach) and clear the problem
 """
+
 import os
 import time
 
 from . import config, engine, panel, paths
 
-REBUILD_EVERY = 1800   # seconds between automatic rebuild attempts
+REBUILD_EVERY = 1800  # seconds between automatic rebuild attempts
 
 MESSAGES = {
     "module_missing": "Apache was reinstalled and the ModSecurity module is missing - protection is OFF until it is rebuilt.",
     "apache_changed": "Apache was upgraded - the ModSecurity module is being rebuilt for the new version.",
     "detached": "Apache would not accept the old ModSecurity module after an upgrade, so the WAF was detached to keep "
-                "your sites online - protection is OFF until the module is rebuilt.",
+    "your sites online - protection is OFF until the module is rebuilt.",
     "apply_failed": "The WAF configuration could not be re-applied - open Settings and click 'Test Apache config'.",
     "apache_missing": "Apache is not installed.",
 }
@@ -72,7 +73,7 @@ def run(now=None):
             panel.write_log("Monitor period ended, switched to Protection: " + ", ".join(switched))
             st["monitor_switched"] = {"time": now, "what": switched}
         if engine.build_running() or panel_installer_running():
-            return st          # wait until aaPanel has finished (re)installing Apache before touching anything
+            return st  # wait until aaPanel has finished (re)installing Apache before touching anything
         sig_now = engine.httpd_signature()
         sig_built = engine.read_state("httpd_sig_built")
         if engine.module_installed() and not sig_built:
@@ -122,5 +123,10 @@ def run(now=None):
 def status():
     st = engine.read_json(paths.ENGINE_STATE)
     p = st.get("problem")
-    return {"problem": p, "problem_msg": MESSAGES.get(p, "") if p else "", "since": st.get("since"),
-            "last_rebuild": st.get("last_rebuild"), "recovered": st.get("recovered")}
+    return {
+        "problem": p,
+        "problem_msg": MESSAGES.get(p, "") if p else "",
+        "since": st.get("since"),
+        "last_rebuild": st.get("last_rebuild"),
+        "recovered": st.get("recovered"),
+    }
