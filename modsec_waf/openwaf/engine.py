@@ -2,13 +2,16 @@
 """Apply settings to Apache safely: generate -> swap -> `httpd -t` -> roll back on failure -> reload."""
 
 import json
+import logging
 import os
 import re
 import shutil
 import time
 
-from . import anon, generator, panel, paths
-from .util import err, secure_root_dir
+from . import anon, config, generator, panel, paths
+from .util import LockTimeout, err, secure_root_dir, write_text_atomic
+
+LOG = logging.getLogger("openwaf.engine")
 
 
 def read_state(name):
@@ -29,11 +32,7 @@ def read_json(path, default=None):
 
 
 def write_json(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=1)
-    os.rename(tmp, path)
+    write_text_atomic(path, json.dumps(data, indent=1))
 
 
 def apache_installed():
@@ -135,8 +134,73 @@ def _read(path):
         return None
 
 
-def apply(cfg, sites=None):
-    """Generate config, swap it in, test Apache, roll back on failure, reload. Returns {"status", "msg", "reloaded"}."""
+def _set_file(path, content):
+    """Write `content` atomically, or remove the file when content is None."""
+    if content is None:
+        if os.path.lexists(path):
+            os.remove(path)
+    else:
+        write_text_atomic(path, content)
+
+
+class _Swap:
+    """Swap a freshly generated conf directory (plus the Apache include file and the site-modes map) into place and
+    put everything back exactly as it was if anything fails before Apache has accepted the new configuration."""
+
+    def __init__(self, new_dir):
+        self.new_dir = new_dir
+        self.bak_dir = paths.CONF_DIR + ".bak"
+        self.include_before = _read(paths.INCLUDE_FILE)
+        self.modes_before = _read(paths.MODES_FILE)
+        self.moved_old = False
+        self.moved_new = False
+
+    def swap(self, include, modes):
+        shutil.rmtree(self.bak_dir, ignore_errors=True)
+        if os.path.exists(paths.CONF_DIR):
+            os.rename(paths.CONF_DIR, self.bak_dir)
+            self.moved_old = True
+        os.rename(self.new_dir, paths.CONF_DIR)
+        self.moved_new = True
+        _set_file(paths.INCLUDE_FILE, include)
+        write_json(paths.MODES_FILE, modes)
+
+    def rollback(self):
+        """Best effort, every step on its own: one failing step must not stop the others."""
+        errors = []
+        steps = [
+            ("conf", self._restore_conf),
+            ("include", lambda: _set_file(paths.INCLUDE_FILE, self.include_before)),
+            ("site modes", lambda: _set_file(paths.MODES_FILE, self.modes_before)),
+        ]
+        for name, step in steps:
+            try:
+                step()
+            except OSError as e:
+                errors.append(f"{name}: {e}")
+                LOG.error("rollback of %s failed: %s", name, e)
+        shutil.rmtree(self.new_dir, ignore_errors=True)
+        return errors
+
+    def _restore_conf(self):
+        if self.moved_new:
+            shutil.rmtree(paths.CONF_DIR, ignore_errors=True)
+        if self.moved_old:
+            os.rename(self.bak_dir, paths.CONF_DIR)
+
+
+def apply(cfg, sites=None, lock_timeout=None):
+    """Generate config, swap it in, test Apache, roll back on failure, reload. Returns {"status", "msg", "reloaded"}.
+
+    Serialised with every other apply and settings change (config.lock), in this and other processes."""
+    try:
+        with config.lock(config.LOCK_TIMEOUT if lock_timeout is None else lock_timeout):
+            return _apply(cfg, sites)
+    except LockTimeout:
+        return err("Another change is being applied right now - try again in a moment")
+
+
+def _apply(cfg, sites):
     if not apache_installed():
         return err("Apache is not installed")
     sites = panel.sites() if sites is None else sites
@@ -144,45 +208,38 @@ def apply(cfg, sites=None):
         os.makedirs(d, exist_ok=True)
         panel.shell(f"chown www:www {d} 2>/dev/null; chmod 750 {d}")
     secure_root_dir(paths.LOG_DIR)  # root only: Apache's root parent opens audit.log, cron/panel write the others
-    new_dir, bak_dir = paths.CONF_DIR + ".new", paths.CONF_DIR + ".bak"
+    new_dir = paths.CONF_DIR + ".new"
     shutil.rmtree(new_dir, ignore_errors=True)
     try:
         ctx = context()
         _write_files(new_dir, generator.generate(cfg, sites, ctx))
         if ctx["unicode_map"]:
             shutil.copy(paths.CONF_DIR + "/unicode.mapping", new_dir + "/unicode.mapping")
-    except Exception as e:
+        want_include = bool(cfg.get("enabled")) and module_installed() and crs_installed()
+        include = generator.include_conf(paths.MODULE_SO, paths.CONF_DIR) if want_include else None
+        modes = generator.site_modes(cfg, sites)
+    except Exception as e:  # anything in generation: nothing has been touched yet
         shutil.rmtree(new_dir, ignore_errors=True)
+        LOG.exception("config generation failed")
         return err(f"Config generation failed: {e}")
-    include_before = _read(paths.INCLUDE_FILE)
-    shutil.rmtree(bak_dir, ignore_errors=True)
-    if os.path.exists(paths.CONF_DIR):
-        os.rename(paths.CONF_DIR, bak_dir)
-    os.rename(new_dir, paths.CONF_DIR)
-    want_include = bool(cfg.get("enabled")) and module_installed() and crs_installed()
-    if want_include:
-        with open(paths.INCLUDE_FILE, "w") as f:
-            f.write(generator.include_conf(paths.MODULE_SO, paths.CONF_DIR))
-    elif os.path.exists(paths.INCLUDE_FILE):
-        os.remove(paths.INCLUDE_FILE)
-    write_json(paths.MODES_FILE, generator.site_modes(cfg, sites))
-    ok_, out = configtest()
+    swap = _Swap(new_dir)
+    try:
+        swap.swap(include, modes)
+        ok_, out = configtest()
+    except Exception as e:  # e.g. disk full, permissions: put the previous configuration back
+        LOG.exception("applying the configuration failed")
+        problems = swap.rollback()
+        return err(
+            f"Applying the configuration failed ({e}); the previous configuration was restored"
+            + (" except: " + "; ".join(problems) if problems else "")
+        )
     if not ok_:
-        shutil.rmtree(paths.CONF_DIR, ignore_errors=True)
-        if os.path.exists(bak_dir):
-            os.rename(bak_dir, paths.CONF_DIR)
-        if include_before is None:
-            if os.path.exists(paths.INCLUDE_FILE):
-                os.remove(paths.INCLUDE_FILE)
-        else:
-            with open(paths.INCLUDE_FILE, "w") as f:
-                f.write(include_before)
+        swap.rollback()
         return err("Apache configuration test failed, changes were rolled back:\n" + out[-1500:])
-    include_after = _read(paths.INCLUDE_FILE)
     reloaded = False
-    if want_include or include_before != include_after:
+    if want_include or swap.include_before != include:
         panel.reload_apache()
-        if include_before is None and include_after is not None:
+        if swap.include_before is None and include is not None:
             # ModSecurity 2 does not create its global (audit log) mutexes when it is first loaded by a graceful
             # reload ("Audit log: Global mutex was not created"); a second reload fixes that.
             time.sleep(2)

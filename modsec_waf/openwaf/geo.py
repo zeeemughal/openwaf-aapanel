@@ -261,14 +261,20 @@ def _write_error(msg):
 
 
 def regenerate_config():
-    """Re-apply the WAF config so country lists pick up the new database."""
-    from . import config, engine
+    """Re-apply the WAF config so country lists pick up the new database - when any country rule (global or per
+    site) is in use; per-site rules keep their own copy of the lists."""
+    from . import config, countries, engine, panel
 
-    cfg = config.load()
-    if (cfg.get("country") or {}).get("mode", "off") == "off":
-        return
-    r = engine.apply(cfg)
+    with config.lock():
+        cfg = config.load()
+        sites = panel.sites()
+        if countries.global_rule(cfg)[0] == "off" and not any(
+            e["mode"] != "off" for e in countries.site_overrides(cfg, sites).values()
+        ):
+            return False
+        r = engine.apply(cfg, sites)
     log("Config regenerated: {}".format(r.get("msg")))
+    return True
 
 
 def main(argv):

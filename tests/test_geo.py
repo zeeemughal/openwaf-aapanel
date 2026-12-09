@@ -90,3 +90,25 @@ def test_incomplete_download_is_rejected(clean_geo, monkeypatch):
     with pytest.raises(RuntimeError):
         geo.update("user")
     assert geo.installed() == ("", "")
+
+
+@pytest.mark.parametrize(
+    "country,country_sites,applied",
+    [
+        ({"mode": "off", "list": []}, {}, False),
+        ({"mode": "block", "list": ["CN"]}, {}, True),
+        # global rule off, but one site has its own rule: its list must be rebuilt from the new database too
+        ({"mode": "off", "list": []}, {"a.org": {"setting": "own", "own_mode": "allow", "own_list": ["GB"]}}, True),
+        ({"mode": "off", "list": []}, {"a.org": {"setting": "off"}}, False),
+    ],
+)
+def test_database_update_reapplies_when_any_country_rule_is_active(monkeypatch, country, country_sites, applied):
+    from openwaf import engine, panel
+
+    calls = []
+    cfg = dict(config.defaults(), country=dict(country, exempt_paths=[]), country_sites=country_sites)
+    monkeypatch.setattr(config, "load", lambda: cfg)
+    monkeypatch.setattr(panel, "sites", lambda: {"a.org": {"domains": ["a.org"]}, "b.org": {"domains": ["b.org"]}})
+    monkeypatch.setattr(engine, "apply", lambda c, s=None: calls.append(c) or {"status": True, "msg": "ok"})
+    assert geo.regenerate_config() is applied
+    assert len(calls) == int(applied)

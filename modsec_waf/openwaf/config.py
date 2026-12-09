@@ -7,7 +7,7 @@ import json
 import os
 
 from . import paths
-from .util import to_int
+from .util import FileLock, to_int
 from .validate import RATE_WINDOWS
 
 # (key, title, description, CRS 4 rule files)
@@ -133,6 +133,15 @@ DEFAULTS = {
         "status": 403,
     },
 }
+
+
+LOCK_TIMEOUT = 90  # seconds the panel waits for another change / apply to finish
+
+
+def lock(timeout=LOCK_TIMEOUT):
+    """Hold this around every read-modify-write of the settings and every apply (panel, watchdog, geo/anon updates):
+    `with config.lock(): cfg = config.load(); ...; config.save(cfg); engine.apply(cfg)`. Re-entrant."""
+    return FileLock.get(paths.LOCK_FILE).hold(timeout)
 
 
 def defaults():

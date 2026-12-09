@@ -12,6 +12,7 @@
 #  * POST parameter names `action`, `s`, `name`, `a` are reserved by the panel.
 #  * Everything Apache's `www` user must read/write lives under /www/server/modsec_waf, because the panel
 #    chmods the plugin directory to 600 on import.
+import functools
 import os
 import re
 import sys
@@ -70,6 +71,21 @@ def _bind():
 _bind()
 
 
+def _locked(method):
+    """Run a settings-changing panel method under config.lock(): its config.load() ... config.save() ... apply()
+    cannot interleave with the watchdog, the geo/anon updates or another panel request."""
+
+    @functools.wraps(method)
+    def wrapper(self, args):
+        try:
+            with config.lock():
+                return method(self, args)
+        except util.LockTimeout:
+            return err("Another change is being applied right now - try again in a moment")
+
+    return wrapper
+
+
 class modsec_waf_main:
     def __init__(self):
         _bind()
@@ -82,6 +98,7 @@ class modsec_waf_main:
         return panel.sites()
 
     def _save_apply(self, cfg, msg):
+        """Save + apply; on failure the previous settings are saved and applied again. Callers hold config.lock()."""
         old = config.load()
         config.save(cfg)
         r = engine.apply(cfg)
@@ -155,6 +172,7 @@ class modsec_waf_main:
             "status": self.get_status(None),
         }
 
+    @_locked
     def apply_now(self, args):
         r = engine.apply(config.load())
         return ok("Configuration regenerated and Apache reloaded") if r["status"] else r
@@ -220,6 +238,7 @@ class modsec_waf_main:
             return None
         return int(time.time()) + days * 86400 if days else 0
 
+    @_locked
     def set_site(self, args):
         site = arg(args, "site_name", "")
         if site not in self._sites():
@@ -253,6 +272,7 @@ class modsec_waf_main:
         cfg["custom_rules"] = open(custom).read() if os.path.exists(custom) else ""
         return cfg
 
+    @_locked
     def set_global(self, args):
         cfg = config.load()
         mode = arg(args, "mode", cfg["mode"])
@@ -289,6 +309,7 @@ class modsec_waf_main:
                 return err("Invalid categories")
         return self._save_apply(cfg, "Global settings saved")
 
+    @_locked
     def set_enabled(self, args):
         cfg = config.load()
         want = to_bool(arg(args, "enabled", "0"))
@@ -302,6 +323,7 @@ class modsec_waf_main:
         cfg = config.load()
         return {"allow": cfg["ip_allow"], "block": cfg["ip_block"]}
 
+    @_locked
     def add_ip(self, args):
         lst = arg(args, "list_type", "block")
         if lst not in ("allow", "block"):
@@ -329,6 +351,7 @@ class modsec_waf_main:
             r["msg"] += " (ignored invalid: {})".format(", ".join(bad[:10]))
         return r
 
+    @_locked
     def del_ip(self, args):
         lst = arg(args, "list_type", "block")
         if lst not in ("allow", "block"):
@@ -403,6 +426,7 @@ class modsec_waf_main:
     def _country_codes(self, raw):
         return sorted(set(c.strip().upper() for c in re.split(r"[\s,]+", raw or "") if V.COUNTRY_RE.match(c.strip().upper())))
 
+    @_locked
     def set_country(self, args):
         cfg = config.load()
         mode = arg(args, "mode", "off")
@@ -427,6 +451,7 @@ class modsec_waf_main:
             )
         return r
 
+    @_locked
     def set_country_site(self, args):
         site = arg(args, "site_name", "")
         if site not in self._sites():
@@ -468,6 +493,7 @@ class modsec_waf_main:
         name = geo.SOURCES.get(config.load().get("geo_source", "dbip"), {}).get("name", "country database")
         return ok(f"Downloading {name} in the background (1-2 minutes)")
 
+    @_locked
     def set_geo_source(self, args):
         source = arg(args, "geo_source", "")
         if source not in geo.SOURCES:
@@ -495,6 +521,7 @@ class modsec_waf_main:
     def get_url_allow(self, args):
         return {"list": config.load()["url_allow"], "sites": sorted(self._sites())}
 
+    @_locked
     def add_url_allow(self, args):
         url = (arg(args, "url", "") or "").strip()
         match = arg(args, "match", "prefix")
@@ -515,6 +542,7 @@ class modsec_waf_main:
         )
         return self._save_apply(cfg, "URL added to the allow list")
 
+    @_locked
     def del_url_allow(self, args):
         uid = arg(args, "item_id", "")
         cfg = config.load()
@@ -538,6 +566,7 @@ class modsec_waf_main:
             "now": int(time.time()),
         }
 
+    @_locked
     def save_rate_rule(self, args):
         cfg = config.load()
         rid = (arg(args, "rule_id", "") or "").strip()
@@ -596,12 +625,14 @@ class modsec_waf_main:
             rules.append(rule)
         return self._save_apply(cfg, f"Rate rule '{name}' saved")
 
+    @_locked
     def del_rate_rule(self, args):
         rid = arg(args, "rule_id", "")
         cfg = config.load()
         cfg["rate_rules"] = [r for r in cfg["rate_rules"] if r["id"] != rid]
         return self._save_apply(cfg, "Rate rule removed")
 
+    @_locked
     def toggle_rate_rule(self, args):
         rid = arg(args, "rule_id", "")
         cfg = config.load()
@@ -625,6 +656,7 @@ class modsec_waf_main:
         cfg = config.load()
         return {"rules": cfg.get("access_rules", []), "sites": sorted(self._sites())}
 
+    @_locked
     def save_access_rule(self, args):
         cfg = config.load()
         rules = list(cfg.get("access_rules") or [])
@@ -683,12 +715,14 @@ class modsec_waf_main:
         cfg["access_rules"] = rules
         return self._save_apply(cfg, f"Access rule '{name}' saved")
 
+    @_locked
     def del_access_rule(self, args):
         rid = arg(args, "rule_id", "")
         cfg = config.load()
         cfg["access_rules"] = [r for r in cfg.get("access_rules", []) if r["id"] != rid]
         return self._save_apply(cfg, "Access rule removed")
 
+    @_locked
     def toggle_access_rule(self, args):
         rid = arg(args, "rule_id", "")
         cfg = config.load()
@@ -719,6 +753,7 @@ class modsec_waf_main:
             "updating": panel.script_running("anon.py"),
         }
 
+    @_locked
     def set_anon(self, args):
         cfg = config.load()
         a = dict(cfg["anon"])
@@ -757,6 +792,7 @@ class modsec_waf_main:
         return ok("Downloading the lists in the background (about a minute)")
 
     # ------------------------------------------------------------------ exclusions
+    @_locked
     def add_exclusion(self, args):
         rules, e = V.parse_rules(arg(args, "rules", ""))
         if e:
@@ -790,6 +826,7 @@ class modsec_waf_main:
         )
         return self._save_apply(cfg, "Exclusion added")
 
+    @_locked
     def del_exclusion(self, args):
         uid = arg(args, "item_id", "")
         cfg = config.load()
@@ -797,6 +834,7 @@ class modsec_waf_main:
         return self._save_apply(cfg, "Exclusion removed")
 
     # ------------------------------------------------------------------ custom rules
+    @_locked
     def save_custom_rules(self, args):
         body = arg(args, "rules", "") or ""
         e = V.check_custom_rules(body)

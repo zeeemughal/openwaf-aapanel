@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Small helpers shared by the plugin (pure Python)."""
 
+import contextlib
 import errno
+import fcntl
 import ipaddress
 import os
 import re
 import stat
+import tempfile
+import threading
+import time
 
 
 def ok(msg="Success", **extra):
@@ -135,3 +140,92 @@ def secure_root_dir(path, mode=0o750):
                 os.unlink(p)
             elif as_root:
                 os.lchown(p, 0, 0)
+
+
+def write_text_atomic(path, text, mode=None):
+    """Write a file atomically (temp file in the same directory + rename): readers never see half a file."""
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix="." + os.path.basename(path) + ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644 if mode is None else mode)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+# ---------------------------------------------------------------- locking
+
+
+class LockTimeout(Exception):
+    pass
+
+
+class FileLock:
+    """Exclusive lock between processes (flock) that the same thread may take again (re-entrant).
+
+    flock() on a second descriptor of the same file blocks even inside one process, so nested use (e.g. a panel
+    method that holds the lock and calls engine.apply(), which takes it too) is counted instead. Waiting never
+    blocks inside flock(): it polls with LOCK_NB until the timeout, so a stuck holder cannot hang the panel."""
+
+    _registry = {}
+    _registry_guard = threading.Lock()
+
+    def __init__(self, path):
+        self.path = path
+        self._rlock = threading.RLock()
+        self._depth = 0
+        self._fd = None
+
+    @classmethod
+    def get(cls, path):
+        with cls._registry_guard:
+            if path not in cls._registry:
+                cls._registry[path] = cls(path)
+            return cls._registry[path]
+
+    def acquire(self, timeout=60.0):
+        deadline = time.monotonic() + max(timeout, 0)
+        got = self._rlock.acquire(timeout=timeout) if timeout > 0 else self._rlock.acquire(blocking=False)
+        if not got:
+            raise LockTimeout(self.path)
+        try:
+            if self._depth == 0:
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except OSError as e:
+                        if e.errno not in (errno.EAGAIN, errno.EACCES) or time.monotonic() >= deadline:
+                            os.close(fd)
+                            raise LockTimeout(self.path) from e
+                        time.sleep(0.05)
+                self._fd = fd
+            self._depth += 1
+        except BaseException:
+            self._rlock.release()
+            raise
+
+    def release(self):
+        self._depth -= 1
+        if self._depth == 0:
+            fd, self._fd = self._fd, None
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        self._rlock.release()
+
+    @contextlib.contextmanager
+    def hold(self, timeout=60.0):
+        self.acquire(timeout)
+        try:
+            yield self
+        finally:
+            self.release()

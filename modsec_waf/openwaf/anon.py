@@ -187,11 +187,12 @@ def main(argv):
     if len(argv) > 1 and argv[1] == "update":
         from . import config, engine
 
-        cfg = config.load()
         update()
-        if in_use(cfg) and cfg.get("enabled"):
-            r = engine.apply(cfg)
-            log("Config re-applied: {}".format(r.get("msg")))
+        with config.lock():  # load + apply under the lock: never re-apply settings that the panel just replaced
+            cfg = config.load()
+            if in_use(cfg) and cfg.get("enabled"):
+                r = engine.apply(cfg)
+                log(f"Config re-applied: {r.get('msg')}")
         log("Done")
         return 0
     print(__doc__)

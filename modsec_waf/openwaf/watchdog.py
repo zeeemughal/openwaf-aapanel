@@ -13,6 +13,7 @@ import os
 import time
 
 from . import config, engine, panel, paths
+from .util import LockTimeout
 
 REBUILD_EVERY = 1800  # seconds between automatic rebuild attempts
 
@@ -56,6 +57,15 @@ def _set(st, problem, now):
 
 
 def run(now=None):
+    """One watchdog pass. Skipped (returns None) while the panel or an update is changing / applying settings."""
+    try:
+        with config.lock(timeout=0):
+            return _run(now)
+    except LockTimeout:
+        return None
+
+
+def _run(now=None):
     now = now or int(time.time())
     st = engine.read_json(paths.ENGINE_STATE)
     cfg = config.load()

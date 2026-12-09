@@ -22,6 +22,7 @@ GEO_LOG = LOG_DIR + "/geo.log"
 ANON_LOG = LOG_DIR + "/anon.log"
 MODES_FILE = STATE_DIR + "/site_modes.json"
 ENGINE_STATE = STATE_DIR + "/engine.json"
+LOCK_FILE = STATE_DIR + "/openwaf.lock"  # settings read-modify-write + apply (config.lock)
 
 MODULE_SO = APACHE + "/modules/mod_security2.so"
 HTTPD = APACHE + "/bin/httpd"
