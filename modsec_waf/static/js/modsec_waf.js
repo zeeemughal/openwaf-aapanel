@@ -60,10 +60,10 @@
         }).join('');
     }
     function select(attrs, items, cur, bare) { return '<select ' + attrs + '>' + options(items, cur, bare) + '</select>'; }
-    /* radio buttons, one <label> each. items: [value, label HTML] pairs */
-    function radio(name, items, cur, labelAttrs) {
+    /* radio buttons, one <label> each. items: [value, label HTML] pairs; labelCls: class of the labels */
+    function radio(name, items, cur, labelCls) {
         return items.map(function (o) {
-            return '<label' + (labelAttrs ? ' ' + labelAttrs : '') + '><input type="radio" name="' + name + '" value="' + esc(o[0]) + '"'
+            return '<label' + (labelCls ? ' class="' + labelCls + '"' : '') + '><input type="radio" name="' + name + '" value="' + esc(o[0]) + '"'
                 + (String(o[0]) === String(cur) ? ' checked' : '') + '> ' + o[1] + '</label>';
         }).join('');
     }
@@ -133,12 +133,52 @@
             + 'color:#666;font-size:11px;font-weight:bold;text-align:center;cursor:help;margin-left:4px;vertical-align:middle;user-select:none}'
             + '.mw-q:hover,.mw-q:focus{background:#20a53a;color:#fff;outline:none}</style>');
         $(document).on('mouseenter focus click', '.mw-q', function () {
-            layer.tips('<div style="white-space:normal;word-break:normal;line-height:1.5">' + $(this).attr('data-tip') + '</div>', this,
+            layer.tips('<div class="mw-tip">' + $(this).attr('data-tip') + '</div>', this,
                 { tips: [1, '#333'], time: 0, area: ['360px', 'auto'] });
         }).on('mouseleave blur', '.mw-q', function () { layer.closeAll('tips'); });
     }
+    /* Utility classes for the plugin's markup. index.html (and its <style>) is cached by the panel for a day, so CSS
+       added after 1.5.1 is injected here, once per panel page. The rules are !important because they replaced inline
+       style attributes, which win over every stylesheet rule; !important keeps exactly that precedence. */
+    var UTIL_CSS = {
+        /* dialogs and forms */
+        'mw-dlg': 'padding:16px 20px;font-size:12px', 'mw-dlg-cs': 'padding:14px 20px;font-size:12px',
+        'mw-dlg-ev': 'padding:14px 18px;font-size:12px', 'mw-form-wide': 'max-width:none',
+        'mw-form-110': 'grid-template-columns:110px 1fr', 'mw-form-120': 'grid-template-columns:120px 1fr',
+        'mw-form-130': 'grid-template-columns:130px 1fr', 'mw-form-140': 'grid-template-columns:140px 1fr',
+        'mw-form-150': 'grid-template-columns:150px 1fr', 'mw-form-170': 'grid-template-columns:170px 1fr',
+        'mw-cols-2-1': 'grid-template-columns:2fr 1fr', 'mw-cols-3': 'grid-template-columns:1fr 1fr 1fr',
+        'mw-choice': 'margin-right:14px;cursor:pointer', 'mw-choice16': 'margin-right:16px;cursor:pointer',
+        'mw-choice10': 'margin-right:10px;cursor:pointer', 'mw-ip-add': 'display:flex;gap:10px;align-items:flex-start;margin-bottom:12px',
+        'mw-pk-grid': 'max-height:150px;grid-template-columns:repeat(3,1fr);margin-top:4px', 'mw-build-log': 'max-height:420px',
+        'mw-tip': 'white-space:normal;word-break:normal;line-height:1.5',
+        /* text */
+        'mw-c555': 'color:#555', 'mw-muted': 'color:#999', 'mw-match-data': 'color:#666;margin-top:2px',
+        'mw-err-text': 'color:#d9363e', 'mw-fail-text': 'color:#c00', 'mw-pending-text': 'color:#c80',
+        'mw-warn-text': 'color:#c77700', 'mw-ok-text': 'color:#20a53a', 'mw-v-small': 'font-size:13px;font-weight:normal',
+        'mw-v-note': 'font-size:11px;font-weight:normal;color:#999', 'mw-title-link': 'font-size:12px;font-weight:normal',
+        'mw-lh17': 'line-height:1.7', 'mw-wb-normal': 'word-break:normal', 'mw-wb-all': 'word-break:break-all',
+        'mw-wrap-word': 'overflow-wrap:break-word',
+        /* layout */
+        'mw-block': 'display:block', 'mw-inline-flex': 'display:inline-flex', 'mw-grow': 'flex:1', 'mw-gap8': 'height:8px',
+        'mw-pointer': 'cursor:pointer', 'mw-wfull': 'width:100%', 'mw-minw220': 'min-width:220px',
+        'mw-m0': 'margin:0', 'mw-mt0': 'margin-top:0', 'mw-mt4': 'margin-top:4px', 'mw-mt-4n': 'margin-top:-4px', 'mw-m-2-0-0': 'margin:2px 0 0', 'mw-mt6': 'margin-top:6px',
+        'mw-mt8': 'margin-top:8px', 'mw-mt10': 'margin-top:10px', 'mw-mt12': 'margin-top:12px', 'mw-mt14': 'margin-top:14px',
+        'mw-ml8': 'margin-left:8px', 'mw-mr14': 'margin-right:14px', 'mw-mb3': 'margin-bottom:3px', 'mw-mb4': 'margin-bottom:4px',
+        'mw-m-0-0-10': 'margin:0 0 10px', 'mw-mb12': 'margin-bottom:12px', 'mw-my8': 'margin:8px 0', 'mw-m-8-0-4': 'margin:8px 0 4px',
+        'mw-m-8-0-6': 'margin:8px 0 6px', 'mw-m-10-0-4': 'margin:10px 0 4px', 'mw-m-12-0-0': 'margin:12px 0 0'
+    };
+    /* Inline styles that remain are state (display toggled by the code) or data-driven (table column widths). */
+    /* fixed widths of inputs, selects and table columns: mw-w<px> */
+    [30, 40, 48, 52, 60, 62, 70, 80, 90, 100, 108, 110, 112, 115, 120, 125, 138, 140, 150, 160, 170, 180, 190, 200, 220, 260, 300, 330, 380]
+        .forEach(function (px) { UTIL_CSS['mw-w' + px] = 'width:' + px + 'px'; });
+    if (!$('#mw-style-v2').length) {
+        $('head').append('<style id="mw-style-v2">' + Object.keys(UTIL_CSS).map(function (c) {
+            return '.' + c + '{' + UTIL_CSS[c].split(';').join('!important;') + '!important}';
+        }).join('\n') + '</style>');
+    }
     function confirmBox(msg, yes, no) {
-        layer.confirm('<div style="word-break:normal;overflow-wrap:break-word">' + msg + '</div>', { title: 'Confirm', icon: 3, btn: ['Confirm', 'Cancel'],
+        layer.confirm('<div class="mw-wb-normal mw-wrap-word">' + msg + '</div>', { title: 'Confirm', icon: 3, btn: ['Confirm', 'Cancel'],
             cancel: function () { if (no) no(); } }, function (i) { layer.close(i); yes(); }, function () { if (no) no(); });
     }
     function rangeBar(cur, id) {
@@ -206,7 +246,7 @@
             + '<b>OWASP Core Rule Set</b>. This takes 1-3 minutes and does not affect your websites until you switch the WAF on.</div>';
         h += '<div class="mw-bar"><span class="mw-btn pri" id="mw-install"' + (st.building ? ' style="display:none"' : '') + '>Install now</span>'
             + '<span id="mw-build-state" class="mw-help"></span></div>';
-        h += '<pre class="mw-pre" id="mw-build-log" style="max-height:420px">' + (st.building ? 'Starting...' : 'Not started') + '</pre>';
+        h += '<pre class="mw-pre mw-build-log" id="mw-build-log">' + (st.building ? 'Starting...' : 'Not started') + '</pre>';
         $body.html(h);
         $('#mw-install').on('click', function () {
             api('install_engine', { what: 'all' }, function (r) { done(r); $('#mw-install').hide(); poll(); });
@@ -232,7 +272,7 @@
         if (st.building) poll();
         else if (st.build && st.build.module && st.build.module.status === 'failed') {
             api('get_build_log', {}, function (r) { $('#mw-build-log').text(r.log || ''); }, { silent: true });
-            $('#mw-build-state').html('<span style="color:#d9363e">Last build failed: ' + esc(st.build.module.msg) + '</span>');
+            $('#mw-build-state').html('<span class="mw-err-text">Last build failed: ' + esc(st.build.module.msg) + '</span>');
         }
     }
 
@@ -255,22 +295,22 @@
                 + '<span class="mw-badge mw-b-gray">OWASP CRS ' + esc(st.crs_version) + '</span>'
                 + (st.enabled && !st.module_loaded ? '<span class="mw-badge mw-b-red">Module not loaded by Apache</span>' : '')
                 + '</div><div class="mw-bar">'
-                + '<select class="mw-select" id="mw-ov-site" title="Show statistics for one site" style="min-width:220px">'
+                + '<select class="mw-select mw-minw220" id="mw-ov-site" title="Show statistics for one site">'
                 + siteOptions(d.sites, d.site) + '</select>'
                 + rangeBar(state.range, 'mw-range') + '</div>';
             var t = d.totals;
             h += '<div class="mw-cards">'
-                + card('Blocked', num(t.blocked) + (t.blocked_server ? '<span style="font-size:11px;font-weight:normal;color:#999"> incl. ' + num(t.blocked_server) + ' by web server</span>' : ''), 'red')
+                + card('Blocked', num(t.blocked) + (t.blocked_server ? '<span class="mw-v-note"> incl. ' + num(t.blocked_server) + ' by web server</span>' : ''), 'red')
                 + (d.monitor_in_use || t.monitored
                     ? card('Let through (monitor mode)', num(t.monitored), 'orange')
-                    : card('Let through', '<span style="font-size:13px;font-weight:normal;color:#20a53a">none - ' + (d.site ? 'this site is' : 'every site is') + ' in Protection mode</span>', ''))
+                    : card('Let through', '<span class="mw-v-small mw-ok-text">none - ' + (d.site ? 'this site is' : 'every site is') + ' in Protection mode</span>', ''))
                 + card('Attacking IPs', num(t.ips), '')
-                + card('Lists', '<span style="font-size:13px;font-weight:normal">' + d.lists.block + ' blocked IPs &middot; ' + d.lists.allow
+                + card('Lists', '<span class="mw-v-small">' + d.lists.block + ' blocked IPs &middot; ' + d.lists.allow
                     + ' allowed &middot; ' + d.lists.exclusions + ' exclusions<br>Country: ' + esc(d.lists.country) + ' &middot; Rate rules: ' + (d.lists.rate || 0) + ' active</span>', '')
                 + '</div>';
-            h += '<div class="mw-grid2" style="grid-template-columns:2fr 1fr"><div class="mw-box"><h4>Attacks over time</h4><div class="mw-chart" id="mw-ch-time"></div></div>'
+            h += '<div class="mw-grid2 mw-cols-2-1"><div class="mw-box"><h4>Attacks over time</h4><div class="mw-chart" id="mw-ch-time"></div></div>'
                 + '<div class="mw-box"><h4>Attack types</h4><div class="mw-chart" id="mw-ch-cat"></div></div></div>';
-            h += '<div class="mw-grid2" style="margin-top:12px">'
+            h += '<div class="mw-grid2 mw-mt12">'
                 + box('Top attacking IPs', tbl(['IP', 'Country', 'Hits', ''], d.top_ips.map(function (x) {
                     return ['<span class="mw-link" data-logip="' + esc(x.key) + '">' + esc(x.key) + '</span>', esc(x.country || '-'), num(x.count),
                         '<span class="mw-btn sm dan" data-blockip="' + esc(x.key) + '">Block</span>'];
@@ -282,7 +322,7 @@
                     return ['<span class="mw-ell" title="' + esc(x.key) + '">' + esc(x.key) + '</span>', num(x.count)];
                 }), [null, '60px']))
                 + box(d.site ? 'Domains / countries' : 'Top sites / countries', tbl([d.site ? 'Domain' : 'Site', 'Hits'], d.top_sites.map(function (x) { return [esc(x.key), num(x.count)]; }), [null, '60px'])
-                    + '<div style="height:8px"></div>' + tbl(['Country', 'Hits'], d.top_countries.map(function (x) { return [esc(x.key), num(x.count)]; }), [null, '60px']))
+                    + '<div class="mw-gap8"></div>' + tbl(['Country', 'Hits'], d.top_countries.map(function (x) { return [esc(x.key), num(x.count)]; }), [null, '60px']))
                 + '</div>';
             $body.html(h);
             bindCommon();
@@ -358,17 +398,17 @@
             var shortMode = { block: 'Protection', detect: 'Monitor', off: 'Off' };
             var open = true;
             try { open = localStorage.getItem('openwaf_sites_help') !== 'closed'; } catch (e) {}
-            var h = '<div class="mw-title">Sites <span class="mw-link" id="mw-s-help-t" style="font-size:12px;font-weight:normal">'
+            var h = '<div class="mw-title">Sites <span class="mw-link mw-title-link" id="mw-s-help-t">'
                 + (open ? 'Hide explanation' : 'What do these settings mean?') + '</span></div>';
             h += '<div id="mw-s-help" style="display:' + (open ? 'block' : 'none') + '">'
-                + '<div class="mw-grid2" style="grid-template-columns:1fr 1fr 1fr;margin-bottom:12px">'
-                + '<div class="mw-box"><h4>Mode - what happens to an attack</h4><div class="mw-help" style="margin:0;color:#555">'
+                + '<div class="mw-grid2 mw-cols-3 mw-mb12">'
+                + '<div class="mw-box"><h4>Mode - what happens to an attack</h4><div class="mw-help mw-m0 mw-c555">'
                 + '<b>Protection</b> - blocked (HTTP 403) and logged.<br>'
                 + '<b>Monitor</b> - logged as <i>Let through</i>, but it reaches the site. Use it on a new site to find false alarms first; '
                 + 'pick <i>for 7 days</i> and it switches to Protection by itself.<br>'
                 + '<b>Off</b> - the WAF ignores the site completely: no inspection, no logs, IP and country lists do not apply.<br>'
                 + '<b>Default</b> - follow the global mode (now: <b>' + modeLabel(d.global_mode) + '</b>), set under Rules &amp; Exclusions.</div></div>'
-                + '<div class="mw-box"><h4>Paranoia - how strict the attack rules are</h4><div class="mw-help" style="margin:0;color:#555">'
+                + '<div class="mw-box"><h4>Paranoia - how strict the attack rules are</h4><div class="mw-help mw-m0 mw-c555">'
                 + '<b>1</b> - recommended. Catches common attacks (SQL injection, XSS, path traversal, scanners) with very few false alarms.<br>'
                 + '<b>2</b> - more rules for less obvious attacks; some tuning usually needed.<br>'
                 + '<b>3</b> - strict, for sensitive applications; expect false alarms.<br>'
@@ -376,16 +416,16 @@
                 + 'Higher levels <i>add</i> rules, so raise one step at a time and watch the logs.<br>'
                 + '<b>Threshold</b> - score at which a request is blocked (each matching rule adds points). A higher value is more tolerant: '
                 + 'a gentler fix for a noisy site than Monitor or Off. Default is ' + d.global_threshold + '.</div></div>'
-                + '<div class="mw-box"><h4>New sites and what is per site</h4><div class="mw-help" style="margin:0;color:#555">'
+                + '<div class="mw-box"><h4>New sites and what is per site</h4><div class="mw-help mw-m0 mw-c555">'
                 + '<b>New sites are protected immediately</b> with the default mode and paranoia (now: <b>' + modeLabel(d.global_mode) + ', level ' + d.global_paranoia + '</b>) - nothing to do here.<br>'
                 + '<b>Per site:</b> mode, paranoia and threshold (this page); country rules (Country &rarr; Per-site rules); access rules, '
                 + 'rate rules and exclusions can be limited to one site.<br>'
                 + '<b>All sites:</b> the IP lists, URL allowlist and rule categories.</div></div>'
                 + '</div></div>';
             if (!d.enabled) h += '<div class="mw-alert warn">The WAF is switched off globally (Settings); nothing is inspected until it is on.</div>';
-            h += '<table class="mw-tbl"><thead><tr><th>Site</th><th style="width:190px">Mode</th><th style="width:125px">Paranoia</th>'
-                + '<th style="width:125px" title="Anomaly score at which a request is blocked">Threshold</th>'
-                + '<th style="width:80px">Blocked 24h</th><th style="width:80px" title="Attacks that reached the site because it is in Monitor mode">Let through</th><th style="width:60px"></th></tr></thead><tbody>';
+            h += '<table class="mw-tbl"><thead><tr><th>Site</th><th class="mw-w190">Mode</th><th class="mw-w125">Paranoia</th>'
+                + '<th class="mw-w125" title="Anomaly score at which a request is blocked">Threshold</th>'
+                + '<th class="mw-w80">Blocked 24h</th><th class="mw-w80" title="Attacks that reached the site because it is in Monitor mode">Let through</th><th class="mw-w60"></th></tr></thead><tbody>';
             if (!d.sites.length) h += '<tr><td colspan="7" class="mw-empty">No websites yet</td></tr>';
             d.sites.forEach(function (s) {
                 var eff = s.mode === 'inherit' ? d.global_mode : s.mode;
@@ -393,21 +433,21 @@
                 h += '<tr data-site="' + esc(s.name) + '"><td><b>' + esc(s.name) + '</b> '
                     + '<span class="mw-badge ' + ({ block: 'mw-b-green', detect: 'mw-b-orange', off: 'mw-b-gray' }[eff] || 'mw-b-gray') + '">' + (d.enabled ? shortMode[eff] : 'WAF off')
                     + (d.enabled && eff === 'detect' && until ? ' &middot; ' + untilText(until) : '') + '</span>'
-                    + '<div class="mw-help" style="margin:2px 0 0">' + esc(s.domains.join(', ')) + '</div></td>'
-                    + '<td>' + select('class="mw-select mw-s-mode" style="width:190px"', ['inherit', 'block', 'detect', 'off'].map(function (m) {
+                    + '<div class="mw-help mw-m-2-0-0">' + esc(s.domains.join(', ')) + '</div></td>'
+                    + '<td>' + select('class="mw-select mw-s-mode mw-w190"', ['inherit', 'block', 'detect', 'off'].map(function (m) {
                         return [m, m === 'inherit' ? 'Default: ' + shortMode[d.global_mode] : shortMode[m]];
                     }), s.mode)
-                    + '<div class="mw-s-mon" style="margin-top:4px;display:' + (s.mode === 'detect' ? 'block' : 'none') + '">'
+                    + '<div class="mw-s-mon mw-mt4" style="display:' + (s.mode === 'detect' ? 'block' : 'none') + '">'
                     + monitorSelect('mw-s-mdays', s.mode === 'detect' ? s.monitor_until : 0) + '</div></td>'
-                    + '<td><select class="mw-select mw-s-pl" style="width:115px"><option value="0">Default: level ' + d.global_paranoia + '</option>'
+                    + '<td><select class="mw-select mw-s-pl mw-w115"><option value="0">Default: level ' + d.global_paranoia + '</option>'
                     + options(PARANOIA_LEVELS, s.paranoia) + '</select></td>'
-                    + '<td><select class="mw-select mw-s-thr" style="width:115px"><option value="0">Default: ' + d.global_threshold + '</option>'
+                    + '<td><select class="mw-select mw-s-thr mw-w115"><option value="0">Default: ' + d.global_threshold + '</option>'
                     + options([3, 5, 7, 10, 15, 20, 30, 50].map(function (v) { return [v, v]; }), s.inbound_threshold) + '</select></td>'
                     + '<td>' + (s.blocked_24h ? '<span class="mw-link" data-sitelog="' + esc(s.name) + '">' + num(s.blocked_24h) + '</span>' : '0') + '</td>'
                     + '<td>' + num(s.monitored_24h) + '</td>'
                     + '<td><span class="mw-btn sm pri mw-s-save">Save</span></td></tr>';
             });
-            h += '</tbody></table><div class="mw-help" style="margin-top:10px">Per-site request limits: create a rule limited to the site under '
+            h += '</tbody></table><div class="mw-help mw-mt10">Per-site request limits: create a rule limited to the site under '
                 + '<span class="mw-link" id="mw-s-rate">Rate Limiting</span>. Domains added to a site in aaPanel are picked up automatically within a minute.</div>';
             $body.html(h);
             $('#mw-s-help-t').on('click', function () {
@@ -445,11 +485,11 @@
                 ['all', 'Everything']], f.log_action || 'attacks')
             + '<select class="mw-select" id="mw-f-site"><option value="">All sites</option></select>'
             + '<select class="mw-select" id="mw-f-cat"><option value="">All types</option></select>'
-            + '<input class="mw-input" id="mw-f-ip" placeholder="IP" style="width:120px" value="' + esc(f.ip || '') + '">'
-            + '<input class="mw-input" id="mw-f-rule" placeholder="Rule ID" style="width:80px" value="' + esc(f.rule_id || '') + '">'
-            + '<input class="mw-input" id="mw-f-kw" placeholder="URL / message / UA" style="width:150px" value="' + esc(f.keyword || '') + '">'
+            + '<input class="mw-input mw-w120" id="mw-f-ip" placeholder="IP" value="' + esc(f.ip || '') + '">'
+            + '<input class="mw-input mw-w80" id="mw-f-rule" placeholder="Rule ID" value="' + esc(f.rule_id || '') + '">'
+            + '<input class="mw-input mw-w150" id="mw-f-kw" placeholder="URL / message / UA" value="' + esc(f.keyword || '') + '">'
             + '<span class="mw-btn pri" id="mw-f-go">Search</span><span class="mw-btn" id="mw-f-reset">Reset</span>'
-            + '<span style="flex:1"></span><span class="mw-btn" id="mw-f-export">Export CSV</span><span class="mw-btn dan" id="mw-f-clear">Clear logs</span>'
+            + '<span class="mw-grow"></span><span class="mw-btn" id="mw-f-export">Export CSV</span><span class="mw-btn dan" id="mw-f-clear">Clear logs</span>'
             + '</div><div id="mw-log-tbl"><div class="mw-empty">Loading...</div></div>';
         $body.html(h);
         $('#mw-f-range').on('change', function () { $('#mw-f-dates').toggle($(this).val() === 'custom'); });
@@ -491,20 +531,20 @@
                 $('#mw-f-site').html(siteOptions(d.sites, sel) + (sel && d.sites.indexOf(sel) < 0 ? options([sel], sel) : ''));
                 $('#mw-f-cat').html('<option value="">All types</option>' + options(d.categories, state.logs.category || ''));
             }
-            var h = '<table class="mw-tbl"><thead><tr><th style="width:120px">Time</th><th style="width:108px">Site</th><th style="width:138px">Client IP</th>'
-                + '<th>Request</th><th style="width:112px">Type</th><th style="width:62px">Rule</th><th style="width:40px">Score</th><th style="width:112px">Result</th><th style="width:48px"></th></tr></thead><tbody>';
+            var h = '<table class="mw-tbl"><thead><tr><th class="mw-w120">Time</th><th class="mw-w108">Site</th><th class="mw-w138">Client IP</th>'
+                + '<th>Request</th><th class="mw-w112">Type</th><th class="mw-w62">Rule</th><th class="mw-w40">Score</th><th class="mw-w112">Result</th><th class="mw-w48"></th></tr></thead><tbody>';
             if (!d.data.length) h += '<tr><td colspan="9" class="mw-empty">No matching events</td></tr>';
             d.data.forEach(function (x) {
                 h += '<tr><td class="nw">' + esc(x.time) + '</td><td><span class="mw-ell" title="' + esc(x.site) + '">' + esc(x.site) + '</span></td>'
                     + '<td class="nw">' + flag(x.country) + '<span class="mw-link" data-fip="' + esc(x.ip) + '">' + esc(x.ip) + '</span></td>'
                     + '<td><span class="mw-ell" title="' + esc(x.method + ' ' + x.uri) + '"><b>' + esc(x.method) + '</b> ' + esc(x.uri) + '</span>'
-                    + '<span class="mw-ell" style="color:#999" title="' + esc(x.rule_msg) + '">' + esc(x.rule_msg) + '</span></td>'
+                    + '<span class="mw-ell mw-muted" title="' + esc(x.rule_msg) + '">' + esc(x.rule_msg) + '</span></td>'
                     + '<td>' + esc(x.category) + '</td><td>' + esc(x.rule_id) + '</td><td>' + esc(x.score) + '</td><td>' + badgeAction(x.action) + '</td>'
                     + '<td><span class="mw-link" data-detail="' + x.id + '">Details</span></td></tr>';
             });
             h += '</tbody></table>';
             var pages = Math.max(1, Math.ceil(d.count / d.rows));
-            h += '<div class="mw-pager"><span class="mw-help" style="margin:0">' + num(d.count) + ' events &middot; page ' + d.p + ' / ' + pages + '</span>'
+            h += '<div class="mw-pager"><span class="mw-help mw-m0">' + num(d.count) + ' events &middot; page ' + d.p + ' / ' + pages + '</span>'
                 + '<span class="mw-btn sm" data-pg="1">First</span><span class="mw-btn sm" data-pg="' + Math.max(1, d.p - 1) + '">Prev</span>'
                 + '<span class="mw-btn sm" data-pg="' + Math.min(pages, d.p + 1) + '">Next</span><span class="mw-btn sm" data-pg="' + pages + '">Last</span>'
                 + select('class="mw-select" id="mw-rows"', [20, 50, 100], d.rows, true) + '</div>';
@@ -519,22 +559,22 @@
     function logDetail(id) {
         api('get_log_detail', { log_id: id }, function (d) {
             var req = d.request || {};
-            var h = '<div style="padding:14px 18px;font-size:12px">'
+            var h = '<div class="mw-dlg-ev">'
                 + '<div class="mw-kv">'
                 + '<span class="k">Time</span><span>' + esc(d.time) + '</span>'
                 + '<span class="k">Result</span><span>' + badgeAction(d.action) + ' &nbsp;HTTP ' + esc(d.status) + ' &nbsp;anomaly score ' + esc(d.score)
-                + '<div class="mw-help" style="margin:2px 0 0">' + esc((ACTIONS[d.action] || ACTIONS.logged)[2]) + '</div></span>'
+                + '<div class="mw-help mw-m-2-0-0">' + esc((ACTIONS[d.action] || ACTIONS.logged)[2]) + '</div></span>'
                 + '<span class="k">Client</span><span>' + flag(d.country) + esc(d.ip) + ' &nbsp;<span class="mw-btn sm dan" id="mw-d-block">Block IP</span> <span class="mw-btn sm" id="mw-d-allow">Allow IP</span></span>'
                 + '<span class="k">Site</span><span>' + esc(d.site) + '</span>'
-                + '<span class="k">Request</span><span style="word-break:break-all">' + esc(req.request_line || (d.method + ' ' + d.uri)) + '</span>'
+                + '<span class="k">Request</span><span class="mw-wb-all">' + esc(req.request_line || (d.method + ' ' + d.uri)) + '</span>'
                 + '<span class="k">Type</span><span>' + esc(d.category) + '</span>'
                 + '<span class="k">Unique ID</span><span>' + esc(d.unique_id) + '</span>'
                 + '</div>'
-                + '<div class="mw-sub" style="margin-top:6px">Matched rules <span class="mw-btn sm pri" id="mw-d-excl" style="margin-left:8px">This is a false positive - create exclusion</span></div>'
+                + '<div class="mw-sub mw-mt6">Matched rules <span class="mw-btn sm pri mw-ml8" id="mw-d-excl">This is a false positive - create exclusion</span></div>'
                 + tbl(['ID', 'Severity', 'Message / matched data'], (d.messages || []).map(function (m) {
                     return [esc(m.id), esc(m.severity) + (m.pl ? '<br><span class="mw-help">PL' + esc(m.pl) + '</span>' : ''),
-                        '<b>' + esc(m.msg) + '</b>' + (m.data ? '<div style="color:#666;margin-top:2px">' + esc(m.data) + '</div>' : '')
-                        + '<div class="mw-help" style="margin:2px 0 0">' + esc(m.file) + '</div>'];
+                        '<b>' + esc(m.msg) + '</b>' + (m.data ? '<div class="mw-match-data">' + esc(m.data) + '</div>' : '')
+                        + '<div class="mw-help mw-m-2-0-0">' + esc(m.file) + '</div>'];
                 }), ['70px', '80px', null])
                 + '<div class="mw-sub">Request headers</div>'
                 + tbl(['Header', 'Value'], Object.keys(req.headers || {}).map(function (k) { return [esc(k), esc(req.headers[k])]; }), ['160px', null])
@@ -556,18 +596,18 @@
         });
         var path = (ev.uri || '').split('?')[0];
         var targets = ev.targets || [];
-        var h = '<div style="padding:16px 20px;font-size:12px"><div class="mw-form" style="grid-template-columns:120px 1fr">'
-            + formRow('Rules', '<input class="mw-input" id="mw-x-rules" style="width:100%" value="' + esc(ruleIds.join(', ')) + '">'
+        var h = '<div class="mw-dlg"><div class="mw-form mw-form-120">'
+            + formRow('Rules', '<input class="mw-input mw-wfull" id="mw-x-rules" value="' + esc(ruleIds.join(', ')) + '">'
                 + '<div class="mw-help">Rule IDs, ranges (942100-942999) or tags (tag:attack-sqli), comma separated.</div>')
-            + formRow('Only for field', '<input class="mw-input" id="mw-x-target" style="width:100%" list="mw-x-tlist" value="'
+            + formRow('Only for field', '<input class="mw-input mw-wfull" id="mw-x-target" list="mw-x-tlist" value="'
                 + esc(targets[0] || '') + '" placeholder="(empty = whole request)">'
                 + '<datalist id="mw-x-tlist">' + targets.map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist>'
                 + '<div class="mw-help">e.g. ARGS:comment, REQUEST_COOKIES:session. Narrowest and safest: exclude only the field that triggered.</div>')
             + formRow('Scope', select('class="mw-select" id="mw-x-scope"', (path ? [['exact', 'This URL only: ' + path], ['prefix', 'URLs starting with...']] : [])
                 .concat([['regex', 'URLs matching regex...'], ['site', 'Whole site'], ['global', 'Everywhere (all sites)']]), path ? '' : 'global'))
-            + formRow('URL', '<input class="mw-input" id="mw-x-url" style="width:100%" value="' + esc(path) + '">')
+            + formRow('URL', '<input class="mw-input mw-wfull" id="mw-x-url" value="' + esc(path) + '">')
             + formRow('Site', '<select class="mw-select" id="mw-x-site"><option value="">All sites</option></select>')
-            + formRow('Note', '<input class="mw-input" id="mw-x-note" style="width:100%" value="'
+            + formRow('Note', '<input class="mw-input mw-wfull" id="mw-x-note" value="'
                 + (ev.id ? 'false positive from event #' + esc(ev.id) : '') + '">')
             + '</div></div>';
         var idx = layer.open({ type: 1, title: 'Create exclusion', area: ['640px', 'auto'], content: h, btn: ['Save', 'Cancel'],
@@ -610,17 +650,17 @@
                 + '<span data-t="allow"' + (tab === 'allow' ? ' class="on"' : '') + '>Allow list (' + d.allow.length + ')</span></div>'
                 + '<div class="mw-help">' + (tab === 'block' ? 'Requests from these addresses are always rejected (HTTP 403), in Monitor mode too.'
                     : 'Requests from these addresses <b>bypass the WAF completely</b> (no inspection, no logging). Use only for trusted addresses such as your office.') + '</div>'
-                + '<div style="display:flex;gap:10px;align-items:flex-start;margin-bottom:12px">'
-                + '<textarea class="mw-text" id="mw-ip-new" rows="3" style="width:300px" placeholder="IPv4/IPv6 or CIDR, one per line&#10;203.0.113.5&#10;198.51.100.0/24"></textarea>'
-                + '<div><input class="mw-input" id="mw-ip-note" placeholder="Note (optional)" style="width:220px"><br><span class="mw-btn pri" id="mw-ip-add" style="margin-top:6px">Add</span></div>'
-                + '<span style="flex:1"></span><input class="mw-input" id="mw-ip-q" placeholder="Search" style="width:160px"></div>'
-                + '<table class="mw-tbl"><thead><tr><th style="width:30px"><input type="checkbox" id="mw-ip-all"></th><th>Address</th><th>Note</th><th style="width:150px">Added</th><th style="width:70px"></th></tr></thead><tbody>';
+                + '<div class="mw-ip-add">'
+                + '<textarea class="mw-text mw-w300" id="mw-ip-new" rows="3" placeholder="IPv4/IPv6 or CIDR, one per line&#10;203.0.113.5&#10;198.51.100.0/24"></textarea>'
+                + '<div><input class="mw-input mw-w220" id="mw-ip-note" placeholder="Note (optional)"><br><span class="mw-btn pri mw-mt6" id="mw-ip-add">Add</span></div>'
+                + '<span class="mw-grow"></span><input class="mw-input mw-w160" id="mw-ip-q" placeholder="Search"></div>'
+                + '<table class="mw-tbl"><thead><tr><th class="mw-w30"><input type="checkbox" id="mw-ip-all"></th><th>Address</th><th>Note</th><th class="mw-w150">Added</th><th class="mw-w70"></th></tr></thead><tbody>';
             if (!list.length) h += '<tr><td colspan="5" class="mw-empty">The list is empty</td></tr>';
             list.slice().reverse().forEach(function (x) {
                 h += '<tr data-ip="' + esc(x.ip) + '"><td><input type="checkbox" class="mw-ip-chk"></td><td>' + esc(x.ip) + '</td><td>' + esc(x.note) + '</td>'
                     + '<td>' + (x.time ? new Date(x.time * 1000).toLocaleString() : '') + '</td><td><span class="mw-btn sm dan mw-ip-del">Remove</span></td></tr>';
             });
-            h += '</tbody></table><div class="mw-bar" style="margin-top:8px"><span class="mw-btn dan" id="mw-ip-delsel">Remove selected</span></div>';
+            h += '</tbody></table><div class="mw-bar mw-mt8"><span class="mw-btn dan" id="mw-ip-delsel">Remove selected</span></div>';
             $body.html(h);
             $body.find('.mw-tabs span').on('click', function () { iplist($(this).data('t')); });
             $('#mw-ip-add').on('click', function () {
@@ -666,33 +706,33 @@
                 bindCountrySites(d);
                 return;
             }
-            h += '<div class="mw-help" style="margin-top:0">Applies to every site, unless a site has its own setting under <i>Per-site rules</i>.</div>';
+            h += '<div class="mw-help mw-mt0">Applies to every site, unless a site has its own setting under <i>Per-site rules</i>.</div>';
             if (!d.geo_ready) h += '<div class="mw-alert warn">The country database has not been downloaded yet. <span class="mw-btn sm pri" id="mw-geo-upd2">Download now</span></div>';
-            h += '<div class="mw-form" style="max-width:none;grid-template-columns:140px 1fr">'
+            h += '<div class="mw-form mw-form-wide mw-form-140">'
                 + formRow('Mode', radio('mw-cmode', [['off', 'Off'], ['block', 'Block the selected countries'], ['allow', 'Allow ONLY the selected countries']], c.mode,
-                    'style="margin-right:16px;cursor:pointer"')
+                    'mw-choice16')
                     + '<div class="mw-help">Private and LAN addresses are always allowed. In allow-only mode make sure your own country is selected, '
                     + 'otherwise you may lock yourself out of your sites (the panel itself is not affected).</div>')
-                + formRow('Countries', '<input class="mw-input" id="mw-cc-q" placeholder="Search country" style="width:220px"> '
+                + formRow('Countries', '<input class="mw-input mw-w220" id="mw-cc-q" placeholder="Search country"> '
                     + '<span class="mw-btn sm" id="mw-cc-none">Clear selection</span><div class="mw-chips" id="mw-cc-chips"></div>'
                     + '<div class="mw-cc-grid">' + d.countries.map(function (x) {
                         return '<label title="' + esc(x.name) + '"><input type="checkbox" class="mw-cc" value="' + esc(x.code) + '"'
                             + (sel[x.code] ? ' checked' : '') + '> ' + esc(x.code) + ' &middot; ' + esc(x.name) + '</label>';
                     }).join('') + '</div>')
-                + formRow('Exempt paths', '<textarea class="mw-text" id="mw-cc-ex" rows="3" style="width:380px">' + esc((c.exempt_paths || []).join('\n'))
+                + formRow('Exempt paths', '<textarea class="mw-text mw-w380" id="mw-cc-ex" rows="3">' + esc((c.exempt_paths || []).join('\n'))
                     + '</textarea><div class="mw-help">URL prefixes that are reachable from every country (keep /.well-known/ for SSL certificate renewals).</div>')
                 + formRow('', '<span class="mw-btn pri" id="mw-cc-save">Save</span>')
                 + formRow('Database', (d.geo_ready ? esc(d.geo_name || '') + ' ' + esc(d.geo_version) : 'not downloaded')
                     + (d.geo_running ? ' <span class="mw-badge mw-b-orange">updating...</span>' : '')
                     + ' <span class="mw-help">(choose the database in <a class="mw-link" id="mw-geo-set">Settings</a>)</span>')
-                + formRow('Look up an IP', '<input class="mw-input" id="mw-geo-ip" placeholder="IP address" style="width:180px">'
+                + formRow('Look up an IP', '<input class="mw-input mw-w180" id="mw-geo-ip" placeholder="IP address">'
                     + ' <span class="mw-btn sm" id="mw-geo-look">Look up</span> <span id="mw-geo-res"></span>')
                 + '</div>';
             $body.html(h);
             $body.find('.mw-tabs span').on('click', function () { country($(this).data('ct')); });
             function chips() {
                 var s = $body.find('.mw-cc:checked').map(function () { return this.value; }).get();
-                $('#mw-cc-chips').html(s.length ? s.map(function (x) { return '<span class="mw-badge mw-b-blue">' + esc(x) + '</span>'; }).join('') : '<span class="mw-help" style="margin:0">None selected</span>');
+                $('#mw-cc-chips').html(s.length ? s.map(function (x) { return '<span class="mw-badge mw-b-blue">' + esc(x) + '</span>'; }).join('') : '<span class="mw-help mw-m0">None selected</span>');
             }
             chips();
             $body.find('.mw-cc').on('change', chips);
@@ -722,31 +762,31 @@
     var CSET = { 'default': 'Default', changes: 'Default + changes', own: 'Own rule', off: 'No country rule' };
     function countrySitesHtml(d) {
         var g = d.config, gOn = (g.mode === 'block' || g.mode === 'allow') && (g.list || []).length;
-        var h = '<div class="mw-help" style="margin-top:0">Sites without their own setting follow the global rule. '
+        var h = '<div class="mw-help mw-mt0">Sites without their own setting follow the global rule. '
             + '<span class="mw-link" id="mw-cs-help-t">What do the settings mean?</span></div>'
-            + '<div class="mw-help" id="mw-cs-help" style="display:none;margin-top:-4px">'
+            + '<div class="mw-help mw-mt-4n" id="mw-cs-help" style="display:none">'
             + '<b>Default</b> - the global rule. &nbsp; <b>Default + changes</b> - the global rule plus countries you add or remove for this site; '
             + 'later changes to the global rule still apply. &nbsp; <b>Own rule</b> - the site\'s own list, ignores the global rule. &nbsp; '
             + '<b>No country rule</b> - no country check for this site (the rest of the WAF still protects it).</div>';
-        h += '<table class="mw-tbl"><thead><tr><th>Site</th><th style="width:260px">Setting</th><th style="width:70px"></th></tr></thead><tbody>';
+        h += '<table class="mw-tbl"><thead><tr><th>Site</th><th class="mw-w260">Setting</th><th class="mw-w70"></th></tr></thead><tbody>';
         if (!d.sites.length) h += '<tr><td colspan="3" class="mw-empty">No websites yet</td></tr>';
         d.sites.forEach(function (s) {
-            h += '<tr data-cs="' + esc(s.name) + '"><td><b>' + esc(s.name) + '</b><div class="mw-help" style="margin:2px 0 0">' + esc(s.domains.join(', ')) + '</div></td>'
+            h += '<tr data-cs="' + esc(s.name) + '"><td><b>' + esc(s.name) + '</b><div class="mw-help mw-m-2-0-0">' + esc(s.domains.join(', ')) + '</div></td>'
                 + '<td>' + esc(CSET[s.setting] || s.setting)
-                + (s.effective.stale ? '<div class="mw-help" style="margin:2px 0 0;color:#c77700">Changes ignored (made for the other global mode) - edit to review</div>' : '')
+                + (s.effective.stale ? '<div class="mw-help mw-m-2-0-0 mw-warn-text">Changes ignored (made for the other global mode) - edit to review</div>' : '')
                 + '</td><td><span class="mw-btn sm mw-cs-edit">Edit</span></td></tr>';
         });
         h += '</tbody></table>';
-        if (d.ranges_loaded > 300000) h += '<div class="mw-alert warn" style="margin-top:8px">' + num(d.ranges_loaded) + ' IP ranges are loaded for country rules. '
+        if (d.ranges_loaded > 300000) h += '<div class="mw-alert warn mw-mt8">' + num(d.ranges_loaded) + ' IP ranges are loaded for country rules. '
             + 'Every Apache process keeps them in memory; sites with the same final list share one copy, so prefer identical lists where you can.</div>';
         return h;
     }
     function countryPicker(id, countries, selected) {
         var sel = {};
         (selected || []).forEach(function (x) { sel[x] = 1; });
-        return '<div class="mw-picker" id="' + id + '"><input class="mw-input mw-pk-q" placeholder="Search country" style="width:200px"> '
-            + '<span class="mw-pk-chips mw-chips" style="display:inline-flex"></span>'
-            + '<div class="mw-cc-grid" style="max-height:150px;grid-template-columns:repeat(3,1fr);margin-top:4px">' + countries.map(function (x) {
+        return '<div class="mw-picker" id="' + id + '"><input class="mw-input mw-pk-q mw-w200" placeholder="Search country"> '
+            + '<span class="mw-pk-chips mw-chips mw-inline-flex"></span>'
+            + '<div class="mw-cc-grid mw-pk-grid">' + countries.map(function (x) {
                 return '<label title="' + esc(x.name) + '"><input type="checkbox" value="' + esc(x.code) + '"' + (sel[x.code] ? ' checked' : '') + '> '
                     + esc(x.code) + ' &middot; ' + esc(x.name) + '</label>';
             }).join('') + '</div></div>';
@@ -756,7 +796,7 @@
         var $p = $('#' + id);
         function chips() {
             var v = pickerVal(id);
-            $p.find('.mw-pk-chips').html(v.length ? v.map(function (x) { return '<span class="mw-badge mw-b-blue">' + esc(x) + '</span>'; }).join('') : '<span class="mw-help" style="margin:0">none</span>');
+            $p.find('.mw-pk-chips').html(v.length ? v.map(function (x) { return '<span class="mw-badge mw-b-blue">' + esc(x) + '</span>'; }).join('') : '<span class="mw-help mw-m0">none</span>');
             if (onChange) onChange();
         }
         $p.find('input[type=checkbox]').on('change', chips);
@@ -777,20 +817,20 @@
         var base = d.change_base, verb = base === 'allow' ? 'allow' : 'block';
         var keep = s.setting === 'changes' && !s.effective.stale;
         var ownMode = s.own_mode === 'allow' ? 'allow' : 'block';
-        var h = '<div style="padding:14px 20px;font-size:12px">'
-            + '<div class="mw-help" style="margin-top:0">Global rule: <b>' + (gOn ? (g.mode === 'block' ? 'blocks ' : 'allows only ') + esc(g.list.join(', ')) : 'off') + '</b></div>'
-            + '<div style="margin:8px 0">' + radio('mw-csr', ['default', 'changes', 'own', 'off'].map(function (k) { return [k, CSET[k]]; }), s.setting,
-                'style="margin-right:14px;cursor:pointer"') + '</div>'
-            + '<div class="mw-cs-sec" data-for="changes"><div class="mw-sub" style="margin:8px 0 4px">Also ' + verb + ' on this site</div>'
+        var h = '<div class="mw-dlg-cs">'
+            + '<div class="mw-help mw-mt0">Global rule: <b>' + (gOn ? (g.mode === 'block' ? 'blocks ' : 'allows only ') + esc(g.list.join(', ')) : 'off') + '</b></div>'
+            + '<div class="mw-my8">' + radio('mw-csr', ['default', 'changes', 'own', 'off'].map(function (k) { return [k, CSET[k]]; }), s.setting,
+                'mw-choice') + '</div>'
+            + '<div class="mw-cs-sec" data-for="changes"><div class="mw-sub mw-m-8-0-4">Also ' + verb + ' on this site</div>'
             + countryPicker('mw-cs-add', d.countries, keep ? s.add : [])
-            + (gOn ? '<div class="mw-sub" style="margin:10px 0 4px">Do not ' + verb + ' on this site <span class="mw-help">(exceptions from the global list)</span></div>'
+            + (gOn ? '<div class="mw-sub mw-m-10-0-4">Do not ' + verb + ' on this site <span class="mw-help">(exceptions from the global list)</span></div>'
                 + countryPicker('mw-cs-rem', d.countries.filter(function (x) { return g.list.indexOf(x.code) >= 0; }), keep ? s.remove : []) : '')
             + '</div>'
-            + '<div class="mw-cs-sec" data-for="own"><div style="margin:8px 0 6px">'
-            + radio('mw-cs-om', [['block', 'Block the selected countries']], ownMode, 'style="margin-right:14px"')
+            + '<div class="mw-cs-sec" data-for="own"><div class="mw-m-8-0-6">'
+            + radio('mw-cs-om', [['block', 'Block the selected countries']], ownMode, 'mw-mr14')
             + radio('mw-cs-om', [['allow', 'Allow ONLY the selected countries']], ownMode) + '</div>'
             + countryPicker('mw-cs-own', d.countries, s.setting === 'own' ? s.own_list : []) + '</div>'
-            + '<div class="mw-alert info" style="margin:12px 0 0"><b>Result for ' + esc(s.name) + ':</b> <span id="mw-cs-prev"></span></div>'
+            + '<div class="mw-alert info mw-m-12-0-0"><b>Result for ' + esc(s.name) + ':</b> <span id="mw-cs-prev"></span></div>'
             + '</div>';
         var idx = layer.open({ type: 1, title: 'Country rule - ' + esc(s.name), area: ['760px', 'auto'], content: h, btn: ['Save', 'Cancel'],
             yes: function () {
@@ -826,7 +866,7 @@
                 + 'Prefer a rule exclusion (Rules &amp; Exclusions) when only one rule or field causes a false positive.</div>'
                 + '<div class="mw-bar"><select class="mw-select" id="mw-u-site">' + siteOptions(d.sites) + '</select>'
                 + select('class="mw-select" id="mw-u-match"', MATCH_TYPES)
-                + '<input class="mw-input" id="mw-u-url" placeholder="/path/to/page.php" style="width:260px"><input class="mw-input" id="mw-u-note" placeholder="Note" style="width:180px">'
+                + '<input class="mw-input mw-w260" id="mw-u-url" placeholder="/path/to/page.php"><input class="mw-input mw-w180" id="mw-u-note" placeholder="Note">'
                 + '<span class="mw-btn pri" id="mw-u-add">Add</span></div>'
                 + tbl(['Site', 'Match', 'URL', 'Note', ''], d.list.map(function (x) {
                     return [esc(x.site || 'All sites'), esc(x.match), esc(x.url), esc(x.note), '<span class="mw-btn sm dan" data-del="' + esc(x.id) + '">Remove</span>'];
@@ -854,8 +894,8 @@
             + ' &nbsp;In use: <b>' + cur + '</b>'
             + (d.geo_running ? ' <span class="mw-badge mw-b-orange">updating...</span>' : '')
             + ' &nbsp;<span class="mw-btn sm" id="mw-geo-upd">' + (d.geo_ready && !pending ? 'Update now' : 'Download') + '</span>'
-            + (pending && !d.geo_running ? '<div class="mw-help" style="color:#c80">The selected database is not built yet - the one in use stays until the download succeeds.</div>' : '')
-            + (d.geo_error ? '<div class="mw-help" style="color:#c00">Last update failed: ' + esc(d.geo_error) + '</div>' : '')
+            + (pending && !d.geo_running ? '<div class="mw-help mw-pending-text">The selected database is not built yet - the one in use stays until the download succeeds.</div>' : '')
+            + (d.geo_error ? '<div class="mw-help mw-fail-text">Last update failed: ' + esc(d.geo_error) + '</div>' : '')
             + tip('<b>user-country</b> is rebuilt daily from internet routing data and the locations networks publish themselves '
                 + '(e.g. Apple iCloud Private Relay), so it is usually more accurate for mobile, relay and cloud networks. <b>DB-IP Lite</b> is updated monthly. '
                 + 'Checked daily; a new version is downloaded only when there is one. A failed download keeps the database in use.')
@@ -868,7 +908,7 @@
         var got = d.lists.filter(function (l) { return l.entries; }), last = 0;
         got.forEach(function (l) { last = Math.max(last, l.updated || 0); });
         if (d.updating) {
-            return '<div id="mw-an-bar" style="margin:0 0 10px"><span class="mw-badge mw-b-orange">downloading...</span> '
+            return '<div id="mw-an-bar" class="mw-m-0-0-10"><span class="mw-badge mw-b-orange">downloading...</span> '
                 + 'Downloading the network lists - this page refreshes when they are ready.</div>';
         }
         if (!got.length) {
@@ -876,7 +916,7 @@
                 + '<span class="mw-btn sm pri" id="mw-an-upd">Download now</span></div>';
         }
         var missing = d.lists.length - got.length;
-        return '<div id="mw-an-bar" style="margin:0 0 10px">Lists updated <b>' + (last ? new Date(last * 1000).toLocaleDateString() : '-') + '</b>'
+        return '<div id="mw-an-bar" class="mw-m-0-0-10">Lists updated <b>' + (last ? new Date(last * 1000).toLocaleDateString() : '-') + '</b>'
             + (missing ? ' <span class="mw-badge mw-b-orange">' + missing + ' missing</span>' : '')
             + ' &nbsp;<span class="mw-btn sm" id="mw-an-upd">Update now</span>'
             + tip('Updated automatically every day. VPN and datacenter detection is network-based and approximate: corporate VPNs and cloud desktops can be '
@@ -893,35 +933,35 @@
                 datacenter: 'Cloud and hosting networks (AWS, Google Cloud, Azure, OVH, Hetzner, DigitalOcean, ...) - where most bots and scanners run. Includes the VPN list.'
             };
             var h = '<div class="mw-title">VPN &amp; Datacenter</div>'
-                + '<div class="mw-help" style="margin-top:0">Block or monitor traffic from anonymous networks. Like country and IP rules these apply in Monitor mode too. '
+                + '<div class="mw-help mw-mt0">Block or monitor traffic from anonymous networks. Like country and IP rules these apply in Monitor mode too. '
                 + 'Start with <b>Monitor</b> and check <i>Attack Logs</i> (types Tor / VPN / Datacenter) before blocking.</div>'
                 + anonListsBar(d)
-                + '<table class="mw-tbl" style="margin-bottom:12px"><thead><tr><th style="width:170px">Network type</th><th>What it covers</th><th style="width:110px">List</th><th style="width:140px">Action</th></tr></thead><tbody>';
+                + '<table class="mw-tbl mw-mb12"><thead><tr><th class="mw-w170">Network type</th><th>What it covers</th><th class="mw-w110">List</th><th class="mw-w140">Action</th></tr></thead><tbody>';
             ['tor', 'vpn', 'datacenter'].forEach(function (k) {
                 var l = L[k] || {};
-                h += '<tr><td style="word-break:normal"><b>' + esc(l.title || k) + '</b></td><td class="mw-help" style="color:#555;word-break:normal">' + info[k] + '</td>'
+                h += '<tr><td class="mw-wb-normal"><b>' + esc(l.title || k) + '</b></td><td class="mw-help mw-c555 mw-wb-normal">' + info[k] + '</td>'
                     + '<td>' + (l.entries ? num(l.entries) + ' ranges' : '<span class="mw-badge mw-b-orange">not downloaded</span>') + '</td>'
                     + '<td>' + select('class="mw-select mw-an-cat" data-k="' + k + '"', [['off', 'Off'], ['monitor', 'Monitor (log only)'], ['block', 'Block']],
                         cats[k] || 'off') + '</td></tr>';
             });
-            h += '</tbody></table><div class="mw-form" style="max-width:none;grid-template-columns:150px 1fr">'
+            h += '</tbody></table><div class="mw-form mw-form-wide mw-form-150">'
                 + formRow('Always allow',
-                    '<label style="display:block"><input type="checkbox" id="mw-an-crawl"' + (c.allow_crawlers !== false ? ' checked' : '') + '> Google and Bing crawlers '
+                    '<label class="mw-block"><input type="checkbox" id="mw-an-crawl"' + (c.allow_crawlers !== false ? ' checked' : '') + '> Google and Bing crawlers '
                     + '<span class="mw-help">(they run in Google / Microsoft datacenters - untick only if you do not care about search engines)</span></label>'
-                    + '<label style="display:block"><input type="checkbox" id="mw-an-relay"' + (c.allow_relay !== false ? ' checked' : '') + '> Apple iCloud Private Relay '
+                    + '<label class="mw-block"><input type="checkbox" id="mw-an-relay"' + (c.allow_relay !== false ? ' checked' : '') + '> Apple iCloud Private Relay '
                     + '<span class="mw-help">(normal iPhone / Safari users - untick to treat them as VPN)</span></label>')
-                + formRow('Only on these paths', '<textarea class="mw-text" id="mw-an-paths" rows="3" style="width:380px" '
+                + formRow('Only on these paths', '<textarea class="mw-text mw-w380" id="mw-an-paths" rows="3" '
                     + 'placeholder="(empty = whole sites)&#10;/wp-login.php&#10;/checkout">' + esc((c.paths || []).join('\n')) + '</textarea>'
                     + '<div class="mw-help">URL prefixes, one per line. Useful to stop bots on logins and forms while leaving the rest of the site open.</div>')
                 + formRow('Not on these sites', d.sites.length ? d.sites.map(function (s) {
-                    return '<label style="margin-right:14px;cursor:pointer"><input type="checkbox" class="mw-an-ex" value="' + esc(s) + '"'
+                    return '<label class="mw-choice"><input type="checkbox" class="mw-an-ex" value="' + esc(s) + '"'
                         + ((c.exempt_sites || []).indexOf(s) >= 0 ? ' checked' : '') + '> ' + esc(s) + '</label>';
                 }).join('') : '<span class="mw-help">No websites yet</span>')
                 + formRow('Block response', select('class="mw-select" id="mw-an-st"', [403, 429, 503], c.status, true))
                 + formRow('', '<span class="mw-btn pri" id="mw-an-save">Save</span>')
                 + '</div>';
             $body.html(h);
-            $body.append('<div class="mw-help" style="margin-top:14px">Sources: <a class="mw-link" href="https://www.torproject.org" target="_blank" rel="noopener">Tor Project</a> &middot; <a class="mw-link" href="https://github.com/X4BNet/lists_vpn" target="_blank" rel="noopener">X4BNet lists_vpn</a> (MIT) &middot; <a class="mw-link" href="https://developers.google.com/search/apis/ipranges/googlebot.json" target="_blank" rel="noopener">Google</a> &middot; <a class="mw-link" href="https://www.bing.com/toolbox/bingbot.json" target="_blank" rel="noopener">Bing</a> &middot; <a class="mw-link" href="https://developer.apple.com/support/prepare-your-network-for-icloud-private-relay" target="_blank" rel="noopener">Apple iCloud Private Relay</a></div>');
+            $body.append('<div class="mw-help mw-mt14">Sources: <a class="mw-link" href="https://www.torproject.org" target="_blank" rel="noopener">Tor Project</a> &middot; <a class="mw-link" href="https://github.com/X4BNet/lists_vpn" target="_blank" rel="noopener">X4BNet lists_vpn</a> (MIT) &middot; <a class="mw-link" href="https://developers.google.com/search/apis/ipranges/googlebot.json" target="_blank" rel="noopener">Google</a> &middot; <a class="mw-link" href="https://www.bing.com/toolbox/bingbot.json" target="_blank" rel="noopener">Bing</a> &middot; <a class="mw-link" href="https://developer.apple.com/support/prepare-your-network-for-icloud-private-relay" target="_blank" rel="noopener">Apple iCloud Private Relay</a></div>');
             $body.find('#mw-an-upd').on('click', function () { api('update_anon', {}, function (r) { done(r, anonPage); }); });
             if (d.updating) setTimeout(function () { if ($body.find('#mw-an-bar').length) anonPage(); }, POLL_MS * 2);   /* refresh until the download is done */
             $('#mw-an-save').on('click', function () {
@@ -947,20 +987,20 @@
     function accessPage() {
         api('get_access_rules', {}, function (d) {
             var h = '<div class="mw-title">Access Rules</div>'
-                + '<div class="mw-help" style="margin-top:0">Allow or block IP addresses for one site or path, e.g. <i>only the office may open /wp-admin</i> '
+                + '<div class="mw-help mw-mt0">Allow or block IP addresses for one site or path, e.g. <i>only the office may open /wp-admin</i> '
                 + 'or <i>/api/ only from the partner\'s servers</i>. Access rules apply even when the site is Off or the path is on the URL allowlist; '
                 + 'IPs on the global allow list (IP Lists) are always trusted. Order: Block, then Only these IPs, then Trust.</div>'
                 + '<div class="mw-bar"><span class="mw-btn pri" id="mw-ar-add">Add rule</span><span class="mw-btn" id="mw-ar-admin">Lock an admin path</span>'
                 + '<span class="mw-btn" id="mw-ar-api">Lock an API path</span></div>'
-                + '<table class="mw-tbl"><thead><tr><th style="width:52px">On</th><th style="width:170px">Name</th><th>Applies to</th><th style="width:150px">Action</th>'
-                + '<th style="width:200px">IPs</th><th style="width:110px"></th></tr></thead><tbody>';
+                + '<table class="mw-tbl"><thead><tr><th class="mw-w52">On</th><th class="mw-w170">Name</th><th>Applies to</th><th class="mw-w150">Action</th>'
+                + '<th class="mw-w200">IPs</th><th class="mw-w110"></th></tr></thead><tbody>';
             if (!d.rules.length) h += '<tr><td colspan="6" class="mw-empty">No access rules</td></tr>';
             d.rules.forEach(function (r) {
                 var a = ACCESS[r.action] || ACCESS.block;
                 var scope = (r.site ? esc(r.site) : 'All sites') + ' &middot; ' + (r.path ? ({ exact: '= ', regex: '~ ' }[r.match] || 'starts with ') + esc(r.path) : 'all paths');
                 var ips = r.ips.slice(0, 3).join(', ') + (r.ips.length > 3 ? ' +' + (r.ips.length - 3) + ' more' : '');
                 h += '<tr data-ar="' + esc(r.id) + '"><td>' + sw(r.enabled, 'mw-ar-sw-' + esc(r.id)) + '</td><td><b>' + esc(r.name) + '</b>'
-                    + (r.note ? '<div class="mw-help" style="margin:2px 0 0">' + esc(r.note) + '</div>' : '') + '</td><td>' + scope + '</td>'
+                    + (r.note ? '<div class="mw-help mw-m-2-0-0">' + esc(r.note) + '</div>' : '') + '</td><td>' + scope + '</td>'
                     + '<td><span class="mw-badge ' + a[0] + '" title="' + esc(a[2]) + '">' + a[1] + '</span></td><td><span class="mw-ell" title="' + esc(r.ips.join(', ')) + '">' + esc(ips) + '</span></td>'
                     + '<td><span class="mw-btn sm mw-ar-edit">Edit</span> <span class="mw-btn sm dan mw-ar-del">Delete</span></td></tr>';
             });
@@ -988,18 +1028,18 @@
     function accessForm(r, d, isNew) {
         var edit = r && !isNew;
         r = r || { name: '', site: '', path: '', match: 'prefix', action: 'only', ips: [], note: '' };
-        var h = '<div style="padding:16px 20px;font-size:12px"><div class="mw-form" style="grid-template-columns:110px 1fr">'
-            + formRow('Name', '<input class="mw-input" id="mw-af-name" style="width:260px" value="' + esc(r.name) + '">')
+        var h = '<div class="mw-dlg"><div class="mw-form mw-form-110">'
+            + formRow('Name', '<input class="mw-input mw-w260" id="mw-af-name" value="' + esc(r.name) + '">')
             + formRow('Action', radio('mw-af-act', ['only', 'block', 'trust'].map(function (k) {
                 return [k, '<b>' + ACCESS[k][1] + '</b> <span class="mw-help">- ' + ACCESS[k][2] + '</span>'];
-            }), r.action, 'style="display:block;margin-bottom:3px;cursor:pointer"'))
+            }), r.action, 'mw-block mw-mb3 mw-pointer'))
             + formRow('Site', '<select class="mw-select" id="mw-af-site">' + siteOptions(d.sites, r.site) + '</select>')
             + formRow('Path', select('class="mw-select" id="mw-af-match"', MATCH_TYPES, r.match || 'prefix')
-                + ' <input class="mw-input" id="mw-af-path" style="width:330px" placeholder="(empty = the whole site)" value="' + esc(r.path) + '">')
+                + ' <input class="mw-input mw-w330" id="mw-af-path" placeholder="(empty = the whole site)" value="' + esc(r.path) + '">')
             + formRow('IP addresses', '<textarea class="mw-text" id="mw-af-ips" rows="5" '
                 + 'placeholder="One per line - IPv4, IPv6 or CIDR, e.g. 203.0.113.10 or 198.51.100.0/24">' + esc(r.ips.join('\n')) + '</textarea>')
-            + formRow('Note', '<input class="mw-input" id="mw-af-note" style="width:100%" value="' + esc(r.note || '') + '">')
-            + '</div><div class="mw-alert warn" id="mw-af-warn" style="margin:12px 0 0;display:none">Make sure your own IP is in the list, '
+            + formRow('Note', '<input class="mw-input mw-wfull" id="mw-af-note" value="' + esc(r.note || '') + '">')
+            + '</div><div class="mw-alert warn mw-m-12-0-0" id="mw-af-warn" style="display:none">Make sure your own IP is in the list, '
             + 'or you will lock yourself out of this site/path (the aaPanel panel itself is not affected).</div></div>';
         var idx = layer.open({ type: 1, title: edit ? 'Edit access rule' : 'Add access rule', area: ['700px', '600px'], content: h, btn: ['Save', 'Cancel'],
             yes: function () {
@@ -1023,22 +1063,22 @@
     function ccPage() {
         api('get_rate_rules', {}, function (d) {
             var h = '<div class="mw-title">Rate Limiting</div>'
-                + '<div class="mw-alert info" style="line-height:1.7">Each rule counts requests <b>per client IP</b> in a time window. '
+                + '<div class="mw-alert info mw-lh17">Each rule counts requests <b>per client IP</b> in a time window. '
                 + 'By default a client that goes over the limit is blocked <b>only until the window ends</b>, then it is allowed again automatically '
                 + '(the same behaviour as AWS WAF rate-based rules). Add a <b>ban</b> only for brute-force targets such as login pages. '
                 + 'Use <b>Count</b> to try a rule safely: it logs clients that would be limited without blocking them. '
-                + '<br><span class="mw-help" style="margin:0">Counting is approximate (fixed windows; a few % over the limit can pass under heavy parallel load). '
+                + '<br><span class="mw-help mw-m0">Counting is approximate (fixed windows; a few % over the limit can pass under heavy parallel load). '
                 + 'Visitors behind one shared IP (office, mobile carrier, CDN) count as one client.</span></div>'
                 + '<div class="mw-bar"><span class="mw-btn pri" id="mw-rl-add">Add rule</span><span class="mw-btn" id="mw-rl-login">Add login protection</span>'
-                + '<span class="mw-btn" id="mw-rl-api">Add API limit</span><span style="flex:1"></span>'
+                + '<span class="mw-btn" id="mw-rl-api">Add API limit</span><span class="mw-grow"></span>'
                 + '<span class="mw-btn" id="mw-rl-reset">Reset all counters</span><span class="mw-btn" id="mw-rl-logs">View rate-limit events</span></div>';
-            h += '<table class="mw-tbl"><thead><tr><th style="width:52px">On</th><th style="width:170px">Name</th><th>Applies to</th><th style="width:120px">Limit</th>'
-                + '<th style="width:80px">Action</th><th style="width:150px">When exceeded</th><th style="width:110px"></th></tr></thead><tbody>';
+            h += '<table class="mw-tbl"><thead><tr><th class="mw-w52">On</th><th class="mw-w170">Name</th><th>Applies to</th><th class="mw-w120">Limit</th>'
+                + '<th class="mw-w80">Action</th><th class="mw-w150">When exceeded</th><th class="mw-w110"></th></tr></thead><tbody>';
             if (!d.rules.length) h += '<tr><td colspan="7" class="mw-empty">No rules - click "Add rule"</td></tr>';
             d.rules.forEach(function (r) {
                 var scope = [r.site ? esc(r.site) : 'All sites', r.methods.length ? esc(r.methods.join('/')) : 'any method',
                     r.path ? ({ exact: '= ', regex: '~ ' }[r.match] || 'starts with ') + esc(r.path) : 'all paths'].join(' &middot; ')
-                    + (r.count_static ? '' : '<div class="mw-help" style="margin:0">static files not counted</div>');
+                    + (r.count_static ? '' : '<div class="mw-help mw-m0">static files not counted</div>');
                 h += '<tr data-rid="' + esc(r.id) + '"><td>' + sw(r.enabled, 'mw-rl-sw-' + esc(r.id)) + '</td><td><b>' + esc(r.name) + '</b></td><td>' + scope + '</td>'
                     + '<td>' + num(r.limit) + ' / ' + fmtSecs(r.window) + '</td>'
                     + '<td>' + (r.action === 'block' ? '<span class="mw-badge mw-b-red">Block ' + esc(r.status) + '</span>' : '<span class="mw-badge mw-b-orange">Count</span>') + '</td>'
@@ -1089,24 +1129,24 @@
         r = r || { name: '', enabled: true, site: '', path: '', match: 'prefix', methods: [], count_static: false, limit: 600, window: 60, action: 'block', penalty: 0, status: 429 };
         var banMin = +r.penalty ? Math.round(r.penalty / 60) : 15;
         var act = r.action === 'count' ? 'count' : 'block', pen = +r.penalty ? '1' : '0';
-        var h = '<div style="padding:16px 20px;font-size:12px"><div class="mw-form" style="grid-template-columns:130px 1fr">'
-            + formRow('Name', '<input class="mw-input" id="mw-rf-name" style="width:260px" value="' + esc(r.name) + '">')
+        var h = '<div class="mw-dlg"><div class="mw-form mw-form-130">'
+            + formRow('Name', '<input class="mw-input mw-w260" id="mw-rf-name" value="' + esc(r.name) + '">')
             + formRow('Site', '<select class="mw-select" id="mw-rf-site">' + siteOptions(d.sites, r.site) + '</select>')
             + formRow('Path', select('class="mw-select" id="mw-rf-match"', MATCH_TYPES, r.match || 'prefix')
-                + ' <input class="mw-input" id="mw-rf-path" style="width:300px" placeholder="(empty = all paths)" value="' + esc(r.path) + '">')
+                + ' <input class="mw-input mw-w300" id="mw-rf-path" placeholder="(empty = all paths)" value="' + esc(r.path) + '">')
             + formRow('Methods', d.methods.map(function (m) {
-                return '<label style="margin-right:10px;cursor:pointer"><input type="checkbox" class="mw-rf-m" value="' + m + '"'
+                return '<label class="mw-choice10"><input type="checkbox" class="mw-rf-m" value="' + m + '"'
                     + (r.methods.indexOf(m) >= 0 ? ' checked' : '') + '> ' + m + '</label>';
             }).join('') + '<div class="mw-help">None selected = any method.</div>')
-            + formRow('Limit', '<input class="mw-input" id="mw-rf-limit" type="number" min="10" style="width:100px" value="' + esc(r.limit) + '">'
+            + formRow('Limit', '<input class="mw-input mw-w100" id="mw-rf-limit" type="number" min="10" value="' + esc(r.limit) + '">'
                 + ' requests per ' + select('class="mw-select" id="mw-rf-window"', d.windows.map(function (w) { return [w, fmtSecs(w)]; }), r.window)
                 + ' per client IP')
             + formRow('Static files', '<label><input type="checkbox" id="mw-rf-static"' + (r.count_static ? ' checked' : '') + '>'
                 + ' Count images, CSS, JS, fonts and media too</label>')
-            + formRow('Action', radio('mw-rf-act', [['block', 'Block']], act, 'style="margin-right:14px"')
+            + formRow('Action', radio('mw-rf-act', [['block', 'Block']], act, 'mw-mr14')
                 + radio('mw-rf-act', [['count', 'Count only (log, do not block)']], act))
-            + formRow('When exceeded', radio('mw-rf-pen', [['0', 'Block until the window ends (recommended)']], pen, 'style="display:block;margin-bottom:4px"')
-                + radio('mw-rf-pen', [['1', 'Ban the client for <input class="mw-input" id="mw-rf-ban" type="number" min="1" style="width:70px" value="'
+            + formRow('When exceeded', radio('mw-rf-pen', [['0', 'Block until the window ends (recommended)']], pen, 'mw-block mw-mb4')
+                + radio('mw-rf-pen', [['1', 'Ban the client for <input class="mw-input mw-w70" id="mw-rf-ban" type="number" min="1" value="'
                     + banMin + '"> minutes']], pen), 'mw-rf-b')
             + formRow('Response code', select('class="mw-select" id="mw-rf-status"', [429, 403, 503], r.status, true)
                 + ' <span class="mw-help">429 includes a Retry-After header.</span>', 'mw-rf-b')
@@ -1134,7 +1174,7 @@
             var plDesc = { 1: 'Recommended. Very few false positives.', 2: 'More rules (e.g. extra SQL/XSS checks). Some tuning usually needed.',
                 3: 'Strict. Expect false positives; for sensitive applications.', 4: 'Paranoid. Many false positives; needs extensive tuning.' };
             var h = '<div class="mw-title">Rules &amp; Exclusions</div>'
-                + '<div class="mw-sub" style="margin-top:0">Detection settings</div>'
+                + '<div class="mw-sub mw-mt0">Detection settings</div>'
                 + '<div class="mw-form">'
                 + formRow('Mode', select('class="mw-select" id="mw-r-mode"', [['detect', 'Monitor only (log, do not block)'],
                     ['block', 'Protection (block attacks)']], cfg.mode)
@@ -1142,13 +1182,13 @@
                     + '<div class="mw-help">Monitor logs attacks without blocking; choose how long before it switches to Protection by itself.</div>')
                 + formRow('Paranoia level', select('class="mw-select" id="mw-r-pl"', PARANOIA_LEVELS, cfg.paranoia)
                     + ' <span class="mw-help" id="mw-r-pldesc">' + plDesc[cfg.paranoia] + '</span>')
-                + formRow('Anomaly threshold', 'inbound <input class="mw-input" id="mw-r-in" type="number" min="1" style="width:70px" value="'
+                + formRow('Anomaly threshold', 'inbound <input class="mw-input mw-w70" id="mw-r-in" type="number" min="1" value="'
                     + cfg.inbound_threshold + '">'
-                    + ' &nbsp; outbound <input class="mw-input" id="mw-r-out" type="number" min="1" style="width:70px" value="' + cfg.outbound_threshold + '">'
+                    + ' &nbsp; outbound <input class="mw-input mw-w70" id="mw-r-out" type="number" min="1" value="' + cfg.outbound_threshold + '">'
                     + '<div class="mw-help">Each matching rule adds points (critical 5, error 4, warning 3, notice 2). '
                     + 'A request is blocked when it reaches the threshold. Default 5 / 4.</div>')
                 + formRow('Block response code', select('class="mw-select" id="mw-r-deny"', [403, 406, 400, 404, 444, 503], cfg.deny_status, true))
-                + formRow('Max request body', '<input class="mw-input" id="mw-r-body" type="number" min="1" style="width:80px" value="'
+                + formRow('Max request body', '<input class="mw-input mw-w80" id="mw-r-body" type="number" min="1" value="'
                     + cfg.body_limit_mb + '"> MB'
                     + '<div class="mw-help">Larger bodies are inspected partially (only the first part), never rejected.</div>')
                 + formRow('Inspect responses', '<label><input type="checkbox" id="mw-r-resp"' + (cfg.response_inspection ? ' checked' : '') + '>'
@@ -1157,8 +1197,8 @@
                 + '<div class="mw-sub">Rule categories</div><div class="mw-cat">' + cfg.category_info.map(function (c) {
                     return '<label><input type="checkbox" class="mw-r-cat" value="' + esc(c.key) + '"' + (cfg.categories[c.key] ? ' checked' : '') + '><span><b>' + esc(c.title) + '</b><small>' + esc(c.desc) + '</small></span></label>';
                 }).join('') + '</div>'
-                + '<div class="mw-bar" style="margin-top:12px"><span class="mw-btn pri" id="mw-r-save">Save detection settings</span></div>'
-                + '<div class="mw-sub">Exclusions (false positive fixes) <span class="mw-btn sm pri" id="mw-x-add" style="margin-left:8px">Add exclusion</span></div>'
+                + '<div class="mw-bar mw-mt12"><span class="mw-btn pri" id="mw-r-save">Save detection settings</span></div>'
+                + '<div class="mw-sub">Exclusions (false positive fixes) <span class="mw-btn sm pri mw-ml8" id="mw-x-add">Add exclusion</span></div>'
                 + '<div class="mw-help">Turn off specific rules, optionally only for one field (parameter, cookie, header), one URL or one site. '
                 + 'Tip: open an event in Attack Logs and click <i>create exclusion</i> to fill this in automatically.</div>'
                 + tbl(['Rules', 'Field', 'Where', 'Note', ''], cfg.exclusions.map(function (x) {
@@ -1193,7 +1233,7 @@
                 + '<div class="mw-help">Your own ModSecurity rules, loaded after the Core Rule Set. Use rule ids 1-99999 or 1000000-3999999. '
                 + 'The configuration is tested with <code>httpd -t</code> before it is applied; if the test fails nothing changes.</div>'
                 + '<textarea class="mw-text" id="mw-cust" rows="24" spellcheck="false">' + esc(cfg.custom_rules || sample) + '</textarea>'
-                + '<div class="mw-bar" style="margin-top:10px"><span class="mw-btn pri" id="mw-cust-save">Test &amp; save</span>'
+                + '<div class="mw-bar mw-mt10"><span class="mw-btn pri" id="mw-cust-save">Test &amp; save</span>'
                 + '<a class="mw-link" href="https://github.com/owasp-modsecurity/ModSecurity/wiki/Reference-Manual-(v2.x)" target="_blank" rel="noopener">ModSecurity reference manual</a></div>';
             $body.html(h);
             $('#mw-cust-save').on('click', function () { api('save_custom_rules', { rules: $('#mw-cust').val() }, function (r) { done(r); }); });
@@ -1206,15 +1246,15 @@
             api('get_status', {}, function (st) {
                 var h = '<div class="mw-title">Settings</div><div class="mw-form">'
                     + formRow('WAF', sw(st.enabled, 'mw-s-en') + ' <span class="mw-help">Master switch. Off = Apache does not load the WAF configuration.</span>')
-                    + formRow('Keep logs for', '<input class="mw-input" id="mw-s-days" type="number" min="1" max="365" value="' + cfg.log_days
-                        + '" style="width:80px"> days')
+                    + formRow('Keep logs for', '<input class="mw-input mw-w80" id="mw-s-days" type="number" min="1" max="365" value="' + cfg.log_days
+                        + '"> days')
                     + formRow('Direct IP access', '<label><input type="checkbox" id="mw-s-dip"' + (cfg.block_direct_ip !== false ? ' checked' : '') + '> '
                         + 'Block requests to the server\'s IP address or without a hostname (403)</label>'
                         + tip('Visitors use your domains; requests to http://&lt;server IP&gt;/ are almost always scanners. '
                             + 'Always enforced (also in Monitor mode). '
                             + 'Not affected: requests from the server itself, IPs on the allow list and /.well-known/.'))
-                    + formRow('Max log size', '<input class="mw-input" id="mw-s-maxmb" type="number" min="50" value="' + (cfg.log_max_mb || 1024)
-                        + '" style="width:90px"> MB <span class="mw-help">currently ' + (st.db_size / 1048576).toFixed(1)
+                    + formRow('Max log size', '<input class="mw-input mw-w90" id="mw-s-maxmb" type="number" min="50" value="' + (cfg.log_max_mb || 1024)
+                        + '"> MB <span class="mw-help">currently ' + (st.db_size / 1048576).toFixed(1)
                         + ' MB - the oldest events are deleted when the limit is reached</span>')
                     + formRow('Low-score events', '<label><input type="checkbox" id="mw-s-low"' + (cfg.log_lowscore ? ' checked' : '') + '>'
                         + ' Also store requests that matched a rule but stayed below the threshold (noisy)</label>')
@@ -1223,7 +1263,7 @@
                     + formRow('', '<span class="mw-btn pri" id="mw-s-save">Save</span>')
                     + '</div>'
                     + '<div class="mw-sub">Country database</div><div class="mw-form">' + geoDbRow(st) + '</div>'
-                    + '<div class="mw-sub">Engine</div><div class="mw-kv" style="grid-template-columns:170px 1fr">'
+                    + '<div class="mw-sub">Engine</div><div class="mw-kv mw-form-170">'
                     + '<span class="k">ModSecurity</span><span>' + (st.module_installed ? esc(st.modsec_version) : 'not installed') + (st.module_loaded ? ' <span class="mw-badge mw-b-green">loaded</span>' : '') + '</span>'
                     + '<span class="k">OWASP Core Rule Set</span><span>' + (st.crs_installed ? esc(st.crs_version) : 'not installed') + '</span>'
                     + '<span class="k">Plugin version</span><span>OpenWAF ' + esc(st.version) + ' &middot; <a class="mw-link" href="https://github.com/zeeemughal/openwaf-aapanel" target="_blank" rel="noopener">GitHub</a></span>'

@@ -32,7 +32,8 @@ function decls(text) {
     (text || '').split(';').forEach(function (d) {
         var i = d.indexOf(':');
         if (i < 0) return;
-        m[d.slice(0, i).trim().toLowerCase()] = d.slice(i + 1).replace(/!important/, '').trim().replace(/\s+/g, ' ');
+        m[d.slice(0, i).trim().toLowerCase()] = d.slice(i + 1).replace(/!important/, '').trim().replace(/\s+/g, ' ')
+            .replace(/\b0px\b/g, '0');   /* jsdom rewrites a style attribute it touched (e.g. .toggle()) as "0px" */
     });
     return m;
 }

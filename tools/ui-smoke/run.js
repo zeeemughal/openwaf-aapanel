@@ -47,8 +47,9 @@ function makeWindow(variant) {
             log.push('msg: ' + m);
             if (o && o.icon === 2) failures.push(variant + ': layer error message: ' + m);
         },
-        tips: function (h) { log.push('tips: ' + h); },
-        confirm: function (m) { log.push('confirm: ' + m); return ++layers; },
+        /* tips and confirm dialogs are rendered into the page (like layer does), so their markup is part of the snapshot */
+        tips: function (h) { w.$('body').append('<div class="layui-layer-tips">' + h + '</div>'); },
+        confirm: function (m) { var i = ++layers; w.$('body').append('<div class="layui-layer-dialog" id="layui-layer' + i + '">' + m + '</div>'); return i; },
         open: function (o) {
             var i = ++layers;
             w.$('body').append('<div class="layui-layer" id="layui-layer' + i + '"><div class="layui-layer-title">' + o.title
