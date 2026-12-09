@@ -95,8 +95,9 @@
     }
     function flag(cc) { return cc ? '<span class="mw-badge mw-b-blue" title="Country">' + esc(cc) + '</span> ' : ''; }
     function sw(on, id) { return '<span class="mw-switch' + (on ? ' on' : '') + '" id="' + id + '"></span>'; }
-    function confirmBox(msg, yes) {
-        layer.confirm('<div style="word-break:normal;overflow-wrap:break-word">' + msg + '</div>', { title: 'Confirm', icon: 3, btn: ['Confirm', 'Cancel'] }, function (i) { layer.close(i); yes(); });
+    function confirmBox(msg, yes, no) {
+        layer.confirm('<div style="word-break:normal;overflow-wrap:break-word">' + msg + '</div>', { title: 'Confirm', icon: 3, btn: ['Confirm', 'Cancel'],
+            cancel: function () { if (no) no(); } }, function (i) { layer.close(i); yes(); }, function () { if (no) no(); });
     }
     function rangeBar(cur, id) {
         var opts = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', '7 days'], ['30d', '30 days']];
@@ -649,7 +650,9 @@
                 + '<span class="l">Exempt paths</span><span class="r"><textarea class="mw-text" id="mw-cc-ex" rows="3" style="width:380px">' + esc((c.exempt_paths || []).join('\n')) + '</textarea>'
                 + '<div class="mw-help">URL prefixes that are reachable from every country (keep /.well-known/ for SSL certificate renewals).</div></span>'
                 + '<span class="l"></span><span class="r"><span class="mw-btn pri" id="mw-cc-save">Save</span></span>'
-                + geoDbRow(d)
+                + '<span class="l">Database</span><span class="r">' + (d.geo_ready ? esc(d.geo_name || '') + ' ' + esc(d.geo_version) : 'not downloaded')
+                + (d.geo_running ? ' <span class="mw-badge mw-b-orange">updating...</span>' : '')
+                + ' <span class="mw-help">(choose the database in <a class="mw-link" id="mw-geo-set">Settings</a>)</span></span>'
                 + '<span class="l">Look up an IP</span><span class="r"><input class="mw-input" id="mw-geo-ip" placeholder="IP address" style="width:180px"> <span class="mw-btn sm" id="mw-geo-look">Look up</span> <span id="mw-geo-res"></span></span>'
                 + '</div>';
             $body.html(h);
@@ -675,11 +678,7 @@
                 else go();
             });
             $('#mw-geo-upd,#mw-geo-upd2').on('click', function () { api('update_geo', {}, function (r) { done(r); }); });
-            $('#mw-geo-src').on('change', function () {
-                var v = $(this).val();
-                confirmBox('Switch the country database to <b>' + esc(d.geo_sources[v].name) + '</b>? It is downloaded now; country rules '
-                    + 'keep using the current database until the new one is ready.', function () { api('set_geo_source', { geo_source: v }, function (r) { done(r, country); }); });
-            });
+            $('#mw-geo-set').on('click', function () { $('#mw-menu p[data-p="settings"]').click(); });
             $('#mw-geo-look').on('click', function () {
                 api('lookup_ip', { ip: $('#mw-geo-ip').val() }, function (r) { $('#mw-geo-res').html('<b>' + esc(r.country || 'unknown') + '</b>'); });
             });
@@ -1173,10 +1172,10 @@
                     + '<span class="l">Apache updates</span><span class="r"><label><input type="checkbox" id="mw-s-auto"' + (cfg.auto_rebuild !== false ? ' checked' : '') + '> Rebuild the ModSecurity module automatically when Apache is reinstalled or upgraded</label></span>'
                     + '<span class="l"></span><span class="r"><span class="mw-btn pri" id="mw-s-save">Save</span></span>'
                     + '</div>'
+                    + '<div class="mw-sub">Country database</div><div class="mw-form">' + geoDbRow(st) + '</div>'
                     + '<div class="mw-sub">Engine</div><div class="mw-kv" style="grid-template-columns:170px 1fr">'
                     + '<span class="k">ModSecurity</span><span>' + (st.module_installed ? esc(st.modsec_version) : 'not installed') + (st.module_loaded ? ' <span class="mw-badge mw-b-green">loaded</span>' : '') + '</span>'
                     + '<span class="k">OWASP Core Rule Set</span><span>' + (st.crs_installed ? esc(st.crs_version) : 'not installed') + '</span>'
-                    + '<span class="k">Country database</span><span>' + (st.geo_version ? esc(st.geo_name || 'DB-IP Lite') + ' ' + esc(st.geo_version) : 'not downloaded') + '</span>'
                     + '<span class="k">Plugin version</span><span>OpenWAF ' + esc(st.version) + ' &middot; <a class="mw-link" href="https://github.com/zeeemughal/openwaf-aapanel" target="_blank" rel="noopener">GitHub</a></span>'
                     + '</div><div class="mw-bar">'
                     + '<span class="mw-btn" id="mw-s-crs">Update rule set</span><span class="mw-btn" id="mw-s-mod">Rebuild ModSecurity module</span>'
@@ -1209,6 +1208,13 @@
                         poll();
                     });
                 }
+                $('#mw-geo-upd').on('click', function () { api('update_geo', {}, function (r) { done(r, settings); }); });
+                $('#mw-geo-src').on('change', function () {
+                    var v = $(this).val();
+                    confirmBox('Switch the country database to <b>' + esc(st.geo_sources[v].name) + '</b>? It is downloaded now; country rules '
+                        + 'keep using the current database until the new one is ready.', function () { api('set_geo_source', { geo_source: v }, function (r) { done(r, settings); }); },
+                        function () { $('#mw-geo-src').val(st.geo_source); });
+                });
                 $('#mw-s-crs').on('click', function () { confirmBox('Download the latest OWASP Core Rule Set 4.x?', function () { build('crs'); }); });
                 $('#mw-s-mod').on('click', function () { confirmBox('Rebuild the ModSecurity module for the installed Apache?', function () { build('module'); }); });
                 $('#mw-s-test').on('click', function () {

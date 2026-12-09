@@ -94,6 +94,12 @@ class modsec_waf_main:
             "crs_version": engine.read_state("crs_version"),
             "geo_version": engine.read_state("geo_version"),
             "geo_name": geo.SOURCES.get(geo.installed()[0], {}).get("name", ""),
+            "geo_ready": os.path.isdir(paths.GEO_DIR + "/cc"),
+            "geo_source": cfg.get("geo_source", "user"),
+            "geo_built_source": geo.installed()[0],
+            "geo_sources": geo.SOURCES,
+            "geo_error": geo.last_error(),
+            "geo_running": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip()),
             "building": engine.build_running(),
             "build": build,
             "enabled": bool(cfg.get("enabled")) and os.path.exists(paths.INCLUDE_FILE),
@@ -325,8 +331,7 @@ class modsec_waf_main:
             pass
         built_source, built_version = geo.installed()
         return {"config": cfg["country"], "countries": codes, "geo_version": built_version, "geo_ready": ready,
-                "geo_source": cfg.get("geo_source", "dbip"), "geo_built_source": built_source, "geo_sources": geo.SOURCES,
-                "geo_error": geo.last_error(),
+                "geo_built_source": built_source, "geo_name": geo.SOURCES.get(built_source, {}).get("name", ""),
                 "geo_running": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip()),
                 "sites": per_site, "change_base": countries.change_base(cfg), "ranges_loaded": total}
 

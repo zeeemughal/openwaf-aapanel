@@ -180,7 +180,7 @@ exempt paths (default `/.well-known/` for SSL renewals) are reachable from every
 
 ## Country database
 
-Settings on the Country page let you pick the database used for country rules, log countries and IP lookups:
+The Settings page (section *Country database*) lets you pick the database used for country rules, log countries and IP lookups:
 
 | Database | Updated | License | Notes |
 |---|---|---|---|
@@ -188,7 +188,7 @@ Settings on the Country page let you pick the database used for country rules, l
 | **DB-IP Lite** | monthly | CC BY 4.0 | The database used up to v1.4. |
 
 Each server downloads the chosen database itself and checks for a new version daily. A failed download keeps the
-database in use and shows the error on the Country page; there is no automatic fallback to the other database.
+database in use and shows the error in Settings; there is no automatic fallback to the other database.
 Installs upgraded from v1.4 keep DB-IP until you switch.
 
 In a check against Apple's published iCloud Private Relay locations (41,845 IPv4 ranges, December 2026),
