@@ -25,7 +25,8 @@ one-click false-positive fixes, IP and country lists, and AWS-style rate limitin
 - **False-positive fixes in one click** – from any event: turn off a rule (or a whole tag) for one field, one URL, one
   site or everywhere.
 - **IP allow / block lists** (IPv4/IPv6, CIDR) and **URL allowlist**.
-- **Country access** – block selected countries or allow only selected countries (DB-IP Lite, updated monthly).
+- **Country access** – block selected countries or allow only selected countries (DB-IP Lite, updated monthly), globally
+  and per site with inheritance: a site can follow the global rule, add/remove countries, have its own rule, or none.
 - **Rate limiting** that works like AWS WAF rate-based rules: per client IP, blocked only while over the limit, optional
   ban for brute-force targets, scope by site / path / method, *Count* mode for safe tuning, `Retry-After` header.
 - **Custom ModSecurity rules** with a syntax check before anything is applied.
@@ -106,6 +107,21 @@ raise it one step at a time and watch the logs.
 server, not per vhost. Mode and paranoia can be overridden per site; rate rules and exclusions can be limited to one
 site; IP lists, country rules, the URL allowlist and the rule categories apply to all sites. Domains added to a site in
 aaPanel are picked up automatically within a minute.
+
+## Country rules per site
+
+The **global rule** applies to every site. On the *Per-site rules* tab each site can use:
+
+| Setting | Effect | Example (global: block CN, RU) |
+|---|---|---|
+| **Default** | Exactly the global rule | blocks CN, RU |
+| **Default + changes** | Global rule plus "also block" and minus "do not block" | also block IR, KP → blocks CN, IR, KP, RU; do not block CN → blocks RU |
+| **Own rule** | Its own block or allow-only list; ignores the global rule | allow only GB, PK |
+| **No country rule** | No country check for this site (the rest of the WAF still applies) | – |
+
+Changes to the global list reach *Default* and *Default + changes* sites automatically. If the global rule is switched
+between *block* and *allow only*, a site's changes would change meaning, so they are ignored (the site follows the global
+rule) and flagged until you review them. Sites that end up with the same list share one copy in memory.
 
 ## Rate limiting
 

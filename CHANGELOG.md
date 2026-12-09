@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Per-site country rules with inheritance:** Default / Default + changes (also block, do not block) / Own rule /
+  No country rule, on a new *Per-site rules* tab with the effective rule per site and a live preview when editing.
+  Global changes flow to inheriting sites; changes made for the other global mode are ignored and flagged instead of
+  silently flipping meaning. Sites with identical lists share one IP file and rule. Logs say "(global rule)" or
+  "(site rule)".
 - Sites page explains modes, paranoia levels, how new sites are protected and what is per site vs. global; each site
   shows its effective status; clearer "Default: …" labels.
 

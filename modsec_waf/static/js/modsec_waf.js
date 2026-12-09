@@ -572,7 +572,9 @@
     }
 
     /* ---------------------------------------------------------------- country */
-    function country() {
+    function country(tab) {
+        tab = tab || state.ctab || 'global';
+        state.ctab = tab;
         api('get_country', {}, function (d) {
             var c = d.config, sel = {};
             try {
@@ -581,7 +583,16 @@
                 d.countries.sort(function (a, b) { return a.name.localeCompare(b.name); });
             } catch (e) {}
             (c.list || []).forEach(function (x) { sel[x] = 1; });
-            var h = '<div class="mw-title">Country access</div><div class="mw-sub" style="margin-top:0">Global rule <span class="mw-help">(every site, unless the site has its own setting below)</span></div>';
+            var custom = d.sites.filter(function (s) { return s.setting !== 'default'; }).length;
+            var h = '<div class="mw-title">Country access</div><div class="mw-tabs"><span data-ct="global"' + (tab === 'global' ? ' class="on"' : '') + '>Global rule</span>'
+                + '<span data-ct="sites"' + (tab === 'sites' ? ' class="on"' : '') + '>Per-site rules' + (custom ? ' (' + custom + ' custom)' : '') + '</span></div>';
+            if (tab === 'sites') {
+                $body.html(h + countrySitesHtml(d));
+                $body.find('.mw-tabs span').on('click', function () { country($(this).data('ct')); });
+                bindCountrySites(d);
+                return;
+            }
+            h += '<div class="mw-help" style="margin-top:0">Applies to every site, unless a site has its own setting under <i>Per-site rules</i>.</div>';
             if (!d.geo_ready) h += '<div class="mw-alert warn">The country database has not been downloaded yet. <span class="mw-btn sm pri" id="mw-geo-upd2">Download now</span></div>';
             h += '<div class="mw-form" style="max-width:none;grid-template-columns:140px 1fr">'
                 + '<span class="l">Mode</span><span class="r">'
@@ -604,9 +615,8 @@
                 + '<div class="mw-help">Updated automatically every month. <a href="https://db-ip.com" target="_blank" rel="noopener" class="mw-link">IP Geolocation by DB-IP</a> (CC BY 4.0).</div></span>'
                 + '<span class="l">Look up an IP</span><span class="r"><input class="mw-input" id="mw-geo-ip" placeholder="IP address" style="width:180px"> <span class="mw-btn sm" id="mw-geo-look">Look up</span> <span id="mw-geo-res"></span></span>'
                 + '</div>';
-            h += countrySitesHtml(d);
             $body.html(h);
-            bindCountrySites(d);
+            $body.find('.mw-tabs span').on('click', function () { country($(this).data('ct')); });
             function chips() {
                 var s = $body.find('.mw-cc:checked').map(function () { return this.value; }).get();
                 $('#mw-cc-chips').html(s.length ? s.map(function (x) { return '<span class="mw-badge mw-b-blue">' + esc(x) + '</span>'; }).join('') : '<span class="mw-help" style="margin:0">None selected</span>');
@@ -637,8 +647,9 @@
     /* per-site country rules ("inherit plus changes") */
     var CSET = { 'default': 'Default', changes: 'Default + changes', own: 'Own rule', off: 'No country rule' };
     function countrySitesHtml(d) {
-        var h = '<div class="mw-sub">Per-site rules</div>'
-            + '<div class="mw-help">Each site follows the global rule unless you change it here. <b>Default + changes</b> keeps following the global rule, '
+        var g = d.config, gOn = (g.mode === 'block' || g.mode === 'allow') && (g.list || []).length;
+        var h = '<div class="mw-help" style="margin-top:0">Global rule: <b>' + (gOn ? (g.mode === 'block' ? 'blocks ' : 'allows only ') + esc(g.list.join(', ')) : 'off') + '</b>. '
+            + 'Each site follows the global rule unless you change it here. <b>Default + changes</b> keeps following the global rule, '
             + 'plus the countries you add or remove for this site - later changes to the global list apply automatically. '
             + '<b>Own rule</b> ignores the global rule. <b>No country rule</b> turns the country check off for the site (the rest of the WAF still protects it).</div>';
         h += '<table class="mw-tbl"><thead><tr><th style="width:26%">Site</th><th style="width:150px">Setting</th><th>Effective rule</th><th style="width:70px"></th></tr></thead><tbody>';
