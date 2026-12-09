@@ -7,6 +7,7 @@ for the files in the conf directory. Everything user-controlled must already be 
 
 Rule id allocation (all inside the plugin's reserved 4100000-4199999 range):
   4100001-4100002  protection mode       4100100/4100110  IP allow / block lists
+  4100120-4100123  direct IP access (requests to the server IP / without Host)
   4101001-4101499  sites switched off    4101501-4101999  per-site mode / paranoia
   4102001-         URL allowlist         4103001-         scoped exclusions
   4104001-4104999  rate limiting (10 ids per rule)
@@ -286,6 +287,17 @@ def generate(cfg, sites, ctx):
         p.append('SecRule REMOTE_ADDR "@ipMatchFromFile {}/ip_allow.txt" "id:4100100,phase:1,t:none,allow,nolog,ctl:ruleEngine=Off"'.format(conf_dir))
     # 1b. access rules (site / path IP rules) - before the URL allowlist and sites switched off
     p += access_rules(cfg, sites, conf_dir, files)
+    # 1c. direct IP access: Host header missing or a bare IP address (scanners). Requests from the server itself,
+    #     the global allow list (above) and /.well-known/ are not affected. Enforced in Monitor mode too.
+    if cfg.get("block_direct_ip", True):
+        p += ["SecMarker MODSEC_WAF_DIRECTIP_BEGIN",
+              'SecRule REMOTE_ADDR "@ipMatch 127.0.0.1,::1" "id:4100120,phase:1,t:none,pass,nolog,skipAfter:MODSEC_WAF_DIRECTIP_END"',
+              'SecRule REQUEST_FILENAME "@beginsWith /.well-known/" "id:4100121,phase:1,t:none,pass,nolog,skipAfter:MODSEC_WAF_DIRECTIP_END"',
+              'SecRule &REQUEST_HEADERS:Host "@eq 0" "id:4100122,phase:1,t:none,deny,status:{},log,auditlog,'
+              'msg:\'Direct IP access: no Host header\',logdata:\'%{{REMOTE_ADDR}}\',tag:\'modsec_waf\',tag:\'modsec_waf/direct-ip\',severity:2"'.format(deny),
+              'SecRule REQUEST_HEADERS:Host "@rx ^(?:\\d{{1,3}}(?:\\.\\d{{1,3}}){{3}}|\\[[0-9a-f:.]+\\]|)(?::\\d+)?$" "id:4100123,phase:1,t:none,t:lowercase,deny,status:{},log,auditlog,'
+              'msg:\'Direct IP access: Host is an IP address\',logdata:\'%{{REQUEST_HEADERS.Host}}\',tag:\'modsec_waf\',tag:\'modsec_waf/direct-ip\',severity:2"'.format(deny),
+              "SecMarker MODSEC_WAF_DIRECTIP_END"]
     # 2. URL allowlist
     for i, u in enumerate(cfg["url_allow"], start=1):
         p += url_rule(4102000 + i, u, "allow", "ctl:ruleEngine=Off", sites)

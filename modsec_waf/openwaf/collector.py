@@ -27,6 +27,7 @@ SUMMARY_IDS = {"949110", "959100", "980170", "980099", "949111", "959101", "2000
 CATEGORY_TAGS = [
     ("modsec_waf/ip-block", "IP block list"),
     ("modsec_waf/country", "Country block"),
+    ("modsec_waf/direct-ip", "Direct IP access"),
     ("modsec_waf/access", "Access rule"),
     ("modsec_waf/ratelimit", "Rate limit"),
     ("modsec_waf/cc", "CC attack"),

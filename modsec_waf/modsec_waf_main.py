@@ -218,7 +218,7 @@ class modsec_waf_main:
         cfg["outbound_threshold"] = to_int(arg(args, "outbound_threshold", cfg["outbound_threshold"]), 4, 1, 1000)
         cfg["body_limit_mb"] = to_int(arg(args, "body_limit_mb", cfg["body_limit_mb"]), 12, 1, 1024)
         cfg["deny_status"] = to_int(arg(args, "deny_status", cfg["deny_status"]), 403, 400, 599)
-        for key in ("response_inspection", "log_lowscore", "auto_rebuild"):
+        for key in ("response_inspection", "log_lowscore", "auto_rebuild", "block_direct_ip"):
             if arg(args, key) is not None:
                 cfg[key] = to_bool(arg(args, key))
         if arg(args, "log_days") is not None:

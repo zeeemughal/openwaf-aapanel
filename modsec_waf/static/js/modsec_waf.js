@@ -1073,6 +1073,10 @@
                 var h = '<div class="mw-title">Settings</div><div class="mw-form">'
                     + '<span class="l">WAF</span><span class="r">' + sw(st.enabled, 'mw-s-en') + ' <span class="mw-help">Master switch. Off = Apache does not load the WAF configuration.</span></span>'
                     + '<span class="l">Keep logs for</span><span class="r"><input class="mw-input" id="mw-s-days" type="number" min="1" max="365" value="' + cfg.log_days + '" style="width:80px"> days</span>'
+                    + '<span class="l">Direct IP access</span><span class="r"><label><input type="checkbox" id="mw-s-dip"' + (cfg.block_direct_ip !== false ? ' checked' : '') + '> '
+                    + 'Block requests to the server\'s IP address or without a hostname (403)</label>'
+                    + '<div class="mw-help">Visitors use your domains; requests to <code>http://&lt;server IP&gt;/</code> are almost always scanners. '
+                    + 'Always enforced (also in Monitor mode). Not affected: requests from the server itself, IPs on the allow list and /.well-known/.</div></span>'
                     + '<span class="l">Max log size</span><span class="r"><input class="mw-input" id="mw-s-maxmb" type="number" min="50" value="' + (cfg.log_max_mb || 1024) + '" style="width:90px"> MB'
                     + ' <span class="mw-help">currently ' + (st.db_size / 1048576).toFixed(1) + ' MB - the oldest events are deleted when the limit is reached</span></span>'
                     + '<span class="l">Low-score events</span><span class="r"><label><input type="checkbox" id="mw-s-low"' + (cfg.log_lowscore ? ' checked' : '') + '> Also store requests that matched a rule but stayed below the threshold (noisy)</label></span>'
@@ -1098,7 +1102,8 @@
                 });
                 $('#mw-s-save').on('click', function () {
                     api('set_global', { log_days: $('#mw-s-days').val(), log_max_mb: $('#mw-s-maxmb').val(),
-                        log_lowscore: $('#mw-s-low').is(':checked') ? 1 : 0, auto_rebuild: $('#mw-s-auto').is(':checked') ? 1 : 0 }, function (r) { done(r); });
+                        log_lowscore: $('#mw-s-low').is(':checked') ? 1 : 0, auto_rebuild: $('#mw-s-auto').is(':checked') ? 1 : 0,
+                        block_direct_ip: $('#mw-s-dip').is(':checked') ? 1 : 0 }, function (r) { done(r); });
                 });
                 function build(what) {
                     api('install_engine', { what: what }, function (r) {

@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Block direct IP access** (Settings, **on by default**, also for existing installs): requests to the server's IP
+  address or without a Host header are rejected with 403 and logged as "Direct IP access" - almost always scanners.
+  Enforced in Monitor mode too. Requests from the server itself (127.0.0.1/::1), IPs on the allow list and
+  `/.well-known/` are not affected.
+
 ## [1.3.0] - 2026-12-09
 
 ### Added

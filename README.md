@@ -39,6 +39,8 @@ limiting.
 - **Access rules** – for one site and/or path: *only these IPs* (lock `/wp-admin` or `/api/` to the office),
   *block these IPs*, or *trust these IPs*. Presets for admin and API paths.
 - **IP allow / block lists** (IPv4/IPv6, CIDR) for all sites, and a **URL allowlist**.
+- **Block direct IP access** (on by default) – requests to the server's IP address or without a hostname are rejected;
+  that is almost always scanners.
 - **Country rules** – block or allow-only selected countries globally, and **per site with inheritance**: follow the
   global rule, add or remove countries, use an own rule, or no country rule. DB-IP Lite database, updated monthly.
 - **Rate limiting** like AWS WAF rate-based rules – per client IP, blocked only while over the limit, optional ban,
@@ -133,6 +135,10 @@ Monitor or Off.
 | **Counted** | A rate-limit rule in Count mode (logged only, by design) |
 | **Low score** | Matched rules but stayed under the blocking threshold (stored only if enabled in Settings) |
 
+Attack types include the OWASP categories (SQL injection, XSS, …) and the plugin's own rules: *IP block list*,
+*Access rule*, *Direct IP access*, *Country block* and *Rate limit*. Note that only the OWASP attack rules follow
+Monitor mode; IP, access, direct-IP, country and rate rules always block.
+
 Each event shows the request line, headers and body, every matched rule with the matched data and the field that
 triggered it, and buttons to block or allow the IP or create an exclusion.
 
@@ -180,7 +186,7 @@ shared counters). Visitors behind one shared IP (offices, mobile carriers) count
 ## How it works
 
 ```
-Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules: global allow list → access rules → URL allowlist / sites Off
+Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules: global allow list → access rules → direct-IP block → URL allowlist / sites Off
                                     │                → IP block list → country → rate limits → site modes
                                     ├─ OWASP CRS 4 (anomaly scoring, paranoia levels 1-4)
                                     └─ JSON audit log ─▶ collector (cron, 1 min) ─▶ SQLite ─▶ dashboard / logs

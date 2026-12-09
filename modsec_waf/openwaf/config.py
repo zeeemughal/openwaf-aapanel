@@ -56,7 +56,8 @@ DEFAULTS = {
     "log_days": 30,
     "log_max_mb": 1024,          # hard cap for the attack log database
     "log_lowscore": False,
-    "auto_rebuild": True,        # rebuild the module automatically after Apache is reinstalled/upgraded
+    "auto_rebuild": True,
+    "block_direct_ip": True,     # reject requests to the server's IP address / without a Host header (scanners)        # rebuild the module automatically after Apache is reinstalled/upgraded
 }
 
 

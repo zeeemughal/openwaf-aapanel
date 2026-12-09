@@ -76,3 +76,27 @@ def test_monitor_until_expiry():
     assert "monitor_until" not in cfg["sites"]["c.com"]                     # stale deadline on a non-monitor site is cleared
     assert config.expire_monitors(cfg, 2500) == ["a.com"] and cfg["sites"]["a.com"]["mode"] == "block"
     assert cfg["sites"]["b.com"]["mode"] == "detect"                         # no deadline = monitor until changed
+
+
+def test_direct_ip_rule_default_on_and_placement(ctx):
+    cfg = config.defaults()
+    assert cfg["block_direct_ip"] is True
+    cfg["ip_allow"] = [{"ip": "198.51.100.1"}]
+    cfg["url_allow"] = [{"id": "u", "url": "/x", "match": "prefix", "site": ""}]
+    cfg["access_rules"] = [rule("Shop block", "block", ["192.0.2.7"], site="shop.com")]
+    files = generator.generate(cfg, SITES, ctx)
+    assert lint(files) == []
+    pre = files["pre.conf"]
+    assert pre.index("id:4100100") < pre.index("Shop block") < pre.index("id:4100122") < pre.index("id:4102001")
+    assert '"@ipMatch 127.0.0.1,::1"' in pre and "Direct IP access: no Host header" in pre
+    import re
+    rx = re.search(r'REQUEST_HEADERS:Host "@rx (.+?)" "id:4100123', pre).group(1).replace("\\\\", "\\")
+    for host, hit in [("51.77.91.3", True), ("51.77.91.3:8080", True), ("[2001:db8::1]", True), ("", True),
+                      ("example.com", False), ("www.example.com:443", False), ("1.2.3.example.com", False)]:
+        assert bool(re.match(rx, host)) == hit, host
+
+
+def test_direct_ip_rule_can_be_turned_off(ctx):
+    cfg = config.defaults()
+    cfg["block_direct_ip"] = False
+    assert "DIRECTIP" not in generator.generate(cfg, SITES, ctx)["pre.conf"]
