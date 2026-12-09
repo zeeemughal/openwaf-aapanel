@@ -287,33 +287,62 @@
     /* ---------------------------------------------------------------- sites */
     function sites() {
         api('get_sites', {}, function (d) {
-            var h = '<div class="mw-title">Sites</div>'
-                + '<div class="mw-help">Global mode: <b>' + modeLabel(d.global_mode) + '</b>, paranoia level <b>' + d.global_paranoia + '</b>. '
-                + 'Override them per site. <b>Monitor only</b> logs attacks without blocking; <b>Off</b> disables the WAF for the site completely '
-                + '(including IP and country lists).</div>';
-            if (!d.enabled) h += '<div class="mw-alert warn">The WAF is switched off globally; site settings take effect once it is on.</div>';
-            h += '<table class="mw-tbl"><thead><tr><th>Site</th><th style="width:190px">Mode</th><th style="width:110px">Paranoia</th>'
-                + '<th style="width:90px">Blocked 24h</th><th style="width:90px" title="Attacks that reached the site because it is in Monitor mode">Let through</th><th style="width:110px"></th></tr></thead><tbody>';
+            var shortMode = { block: 'Protection', detect: 'Monitor', off: 'Off' };
+            var open = true;
+            try { open = localStorage.getItem('openwaf_sites_help') !== 'closed'; } catch (e) {}
+            var h = '<div class="mw-title">Sites <span class="mw-link" id="mw-s-help-t" style="font-size:12px;font-weight:normal">'
+                + (open ? 'Hide explanation' : 'What do these settings mean?') + '</span></div>';
+            h += '<div id="mw-s-help" style="display:' + (open ? 'block' : 'none') + '">'
+                + '<div class="mw-grid2" style="grid-template-columns:1fr 1fr 1fr;margin-bottom:12px">'
+                + '<div class="mw-box"><h4>Mode - what happens to an attack</h4><div class="mw-help" style="margin:0;color:#555">'
+                + '<b>Protection</b> - blocked (HTTP 403) and logged.<br>'
+                + '<b>Monitor</b> - logged as <i>Let through</i>, but it reaches the site. Use it on a new site to find false alarms first.<br>'
+                + '<b>Off</b> - the WAF ignores the site completely: no inspection, no logs, IP and country lists do not apply.<br>'
+                + '<b>Default</b> - follow the global mode (now: <b>' + modeLabel(d.global_mode) + '</b>), set under Rules &amp; Exclusions.</div></div>'
+                + '<div class="mw-box"><h4>Paranoia - how strict the attack rules are</h4><div class="mw-help" style="margin:0;color:#555">'
+                + '<b>1</b> - recommended. Catches common attacks (SQL injection, XSS, path traversal, scanners) with very few false alarms.<br>'
+                + '<b>2</b> - more rules for less obvious attacks; some tuning usually needed.<br>'
+                + '<b>3</b> - strict, for sensitive applications; expect false alarms.<br>'
+                + '<b>4</b> - paranoid; many false alarms, needs a lot of tuning.<br>'
+                + 'Higher levels <i>add</i> rules, so raise one step at a time and watch the logs.</div></div>'
+                + '<div class="mw-box"><h4>New sites and what is per site</h4><div class="mw-help" style="margin:0;color:#555">'
+                + '<b>New sites are protected immediately</b> with the default mode and paranoia (now: <b>' + modeLabel(d.global_mode) + ', level ' + d.global_paranoia + '</b>) - nothing to do here.<br>'
+                + '<b>Per site:</b> mode and paranoia (this page); rate rules and exclusions can also be limited to one site.<br>'
+                + '<b>All sites:</b> IP lists, country rules, URL allowlist, rule categories and thresholds.</div></div>'
+                + '</div></div>';
+            if (!d.enabled) h += '<div class="mw-alert warn">The WAF is switched off globally (Settings); nothing is inspected until it is on.</div>';
+            h += '<table class="mw-tbl"><thead><tr><th>Site</th><th style="width:200px">Mode</th><th style="width:130px">Paranoia</th>'
+                + '<th style="width:90px">Blocked 24h</th><th style="width:90px" title="Attacks that reached the site because it is in Monitor mode">Let through</th><th style="width:70px"></th></tr></thead><tbody>';
             if (!d.sites.length) h += '<tr><td colspan="6" class="mw-empty">No websites yet</td></tr>';
             d.sites.forEach(function (s) {
-                h += '<tr data-site="' + esc(s.name) + '"><td><b>' + esc(s.name) + '</b><div class="mw-help" style="margin:2px 0 0">' + esc(s.domains.join(', ')) + '</div></td>'
-                    + '<td><select class="mw-select mw-s-mode" style="width:180px">' + ['inherit', 'block', 'detect', 'off'].map(function (m) {
-                        return '<option value="' + m + '"' + (s.mode === m ? ' selected' : '') + '>' + (m === 'inherit' ? 'Global (' + modeLabel(d.global_mode) + ')' : modeLabel(m)) + '</option>';
+                var eff = s.mode === 'inherit' ? d.global_mode : s.mode;
+                h += '<tr data-site="' + esc(s.name) + '"><td><b>' + esc(s.name) + '</b> '
+                    + '<span class="mw-badge ' + ({ block: 'mw-b-green', detect: 'mw-b-orange', off: 'mw-b-gray' }[eff] || 'mw-b-gray') + '">' + (d.enabled ? shortMode[eff] : 'WAF off') + '</span>'
+                    + '<div class="mw-help" style="margin:2px 0 0">' + esc(s.domains.join(', ')) + '</div></td>'
+                    + '<td><select class="mw-select mw-s-mode" style="width:190px">' + ['inherit', 'block', 'detect', 'off'].map(function (m) {
+                        return '<option value="' + m + '"' + (s.mode === m ? ' selected' : '') + '>'
+                            + (m === 'inherit' ? 'Default: ' + shortMode[d.global_mode] : shortMode[m]) + '</option>';
                     }).join('') + '</select></td>'
-                    + '<td><select class="mw-select mw-s-pl"><option value="0">Global (' + d.global_paranoia + ')</option>' + [1, 2, 3, 4].map(function (p) {
+                    + '<td><select class="mw-select mw-s-pl" style="width:120px"><option value="0">Default: level ' + d.global_paranoia + '</option>' + [1, 2, 3, 4].map(function (p) {
                         return '<option value="' + p + '"' + (s.paranoia == p ? ' selected' : '') + '>Level ' + p + '</option>';
                     }).join('') + '</select></td>'
                     + '<td>' + (s.blocked_24h ? '<span class="mw-link" data-sitelog="' + esc(s.name) + '">' + num(s.blocked_24h) + '</span>' : '0') + '</td>'
                     + '<td>' + num(s.monitored_24h) + '</td>'
                     + '<td><span class="mw-btn sm pri mw-s-save">Save</span></td></tr>';
             });
-            h += '</tbody></table><div class="mw-help" style="margin-top:10px">Per-site request limits are configured under '
-                + '<span class="mw-link" id="mw-s-rate">Rate Limiting</span> (create a rule scoped to the site).</div>';
+            h += '</tbody></table><div class="mw-help" style="margin-top:10px">Per-site request limits: create a rule limited to the site under '
+                + '<span class="mw-link" id="mw-s-rate">Rate Limiting</span>. Domains added to a site in aaPanel are picked up automatically within a minute.</div>';
             $body.html(h);
+            $('#mw-s-help-t').on('click', function () {
+                var vis = !$('#mw-s-help').is(':visible');
+                $('#mw-s-help').toggle(vis);
+                $(this).text(vis ? 'Hide explanation' : 'What do these settings mean?');
+                try { localStorage.setItem('openwaf_sites_help', vis ? 'open' : 'closed'); } catch (e) {}
+            });
             $('#mw-s-rate').on('click', function () { show('cc'); });
             $body.find('.mw-s-save').on('click', function () {
                 var tr = $(this).closest('tr');
-                api('set_site', { site_name: tr.data('site'), mode: tr.find('.mw-s-mode').val(), paranoia: tr.find('.mw-s-pl').val() }, function (r) { done(r); });
+                api('set_site', { site_name: tr.data('site'), mode: tr.find('.mw-s-mode').val(), paranoia: tr.find('.mw-s-pl').val() }, function (r) { done(r, sites); });
             });
             $body.find('[data-sitelog]').on('click', function () {
                 state.logs = { p: 1, rows: 20, site_name: $(this).data('sitelog'), range: '24h' };

@@ -25,6 +25,14 @@ MESSAGES = {
 }
 
 
+def _sites_signature():
+    try:
+        sites = panel.sites()
+    except Exception:
+        return None
+    return "|".join("{}={}".format(n, ",".join(sorted(s.get("domains", [])))) for n, s in sorted(sites.items()))
+
+
 def panel_installer_running():
     """aaPanel's App Store installer (install_soft.sh / apache.sh) is busy, e.g. reinstalling Apache."""
     return bool(panel.shell("pgrep -f '[i]nstall_soft.sh|/install/[a]pache.sh|[a]pache.sh install' || true").strip())
@@ -77,8 +85,14 @@ def run(now=None):
             elif st.get("problem") != "detached":
                 _set(st, "apache_changed", now)
         else:
-            # healthy pairing of Apache + module
-            if st.get("problem") or not os.path.exists(paths.INCLUDE_FILE):
+            # healthy pairing of Apache + module.
+            # Per-site rules list each site's domains, so re-apply when sites/domains change in aaPanel
+            # (e.g. a domain added to a site that has its own mode).
+            sites_sig = _sites_signature()
+            sites_changed = sites_sig is not None and st.get("sites_sig") not in (None, sites_sig)
+            if sites_sig is not None:
+                st["sites_sig"] = sites_sig
+            if st.get("problem") or not os.path.exists(paths.INCLUDE_FILE) or sites_changed:
                 r = engine.apply(cfg)
                 if r.get("status"):
                     if st.get("problem"):

@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Sites page explains modes, paranoia levels, how new sites are protected and what is per site vs. global; each site
+  shows its effective status; clearer "Default: …" labels.
+
+### Fixed
+- Domains added to a site in aaPanel were covered by the global mode until the next settings change when that site had
+  its own mode. The watchdog now re-applies the configuration within a minute when sites or domains change.
+
 ## [1.2.0] - 2026-12-09
 
 ### Added

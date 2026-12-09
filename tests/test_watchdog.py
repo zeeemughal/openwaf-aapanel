@@ -24,6 +24,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "build_running", lambda: w["building"])
     monkeypatch.setattr(watchdog, "panel_installer_running", lambda: w["installer"])
     monkeypatch.setattr(panel, "write_log", lambda msg: None)
+    w["sites"] = {"a.org": {"domains": ["a.org"]}}
+    monkeypatch.setattr(panel, "sites", lambda: w["sites"])
 
     def apply(cfg):
         w["applied"] += 1
@@ -107,3 +109,16 @@ def test_auto_rebuild_off(env, monkeypatch):
     env["module"] = False
     st = watchdog.run(now=1000)
     assert st["problem"] == "module_missing" and env["rebuilds"] == 0
+
+
+def test_site_or_domain_change_reapplies(env):
+    watchdog.run(now=1000)                                       # first run only records the site list
+    assert env["applied"] == 0
+    env["sites"] = {"a.org": {"domains": ["a.org", "www.a.org"]}}
+    watchdog.run(now=1060)
+    assert env["applied"] == 1
+    watchdog.run(now=1120)
+    assert env["applied"] == 1                                   # unchanged -> nothing to do
+    env["sites"] = dict(env["sites"], **{"b.org": {"domains": ["b.org"]}})
+    watchdog.run(now=1180)
+    assert env["applied"] == 2

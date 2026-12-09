@@ -89,6 +89,24 @@ Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules (IP lists, co
   | **Counted** | A rate-limit rule in Count mode (logged only, by design) |
   | **Low score** | Matched rules but stayed under the blocking threshold (stored only if enabled) |
 
+## Modes, paranoia and new sites
+
+| Mode | What happens to an attack |
+|---|---|
+| **Protection** | Blocked (HTTP 403) and logged |
+| **Monitor** | Logged as *Let through*, but reaches the site — use it on a new site to find false alarms first |
+| **Off** | The WAF ignores the site completely (no inspection, no logs, IP and country lists do not apply) |
+| **Default** | Follows the global mode (Rules & Exclusions) |
+
+**Paranoia level** sets how strict the OWASP rules are: **1** (recommended, very few false alarms), **2** (more rules,
+some tuning), **3** (strict, expect false alarms), **4** (paranoid, needs a lot of tuning). Higher levels *add* rules, so
+raise it one step at a time and watch the logs.
+
+**New sites are protected immediately** with the default mode and paranoia level — the WAF runs for the whole Apache
+server, not per vhost. Mode and paranoia can be overridden per site; rate rules and exclusions can be limited to one
+site; IP lists, country rules, the URL allowlist and the rule categories apply to all sites. Domains added to a site in
+aaPanel are picked up automatically within a minute.
+
 ## Rate limiting
 
 Rules count requests per client IP in a fixed window (10 s – 10 min). A client over the limit is blocked until the
