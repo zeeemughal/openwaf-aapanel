@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Access rules:** IP rules per site and/or path — Only these IPs / Block these IPs / Trust these IPs, with presets for
+  admin and API paths. They apply even when a site is Off or a path is on the URL allowlist; the global allow list wins.
+- **Monitor until:** Monitor mode (global or per site) can switch to Protection by itself after 3/7/14/30 days; the
+  Sites page shows the countdown and the watchdog makes the switch and logs it.
+- **Per-site anomaly threshold** on the Sites page (a gentler fix for noisy sites than Monitor or Off); the log labels
+  use the site's threshold.
 - **Per-site country rules with inheritance:** Default / Default + changes (also block, do not block) / Own rule /
   No country rule, on a new *Per-site rules* tab with the effective rule per site and a live preview when editing.
   Global changes flow to inheriting sites; changes made for the other global mode are ignored and flagged instead of
@@ -36,6 +42,9 @@ All notable changes to this project are documented here. The format follows
 - Tested on Ubuntu 24.04, Debian 12 and AlmaLinux 9 (aaPanel 8.0.8; prebuilt and source-compiled Apache 2.4.71).
 
 ### Fixed
+- **Rate limiting disabled attack logging:** rate rules switched the audit log off for every request in their scope, so
+  with the "All traffic" rule enabled blocked attacks were not logged (since 1.1.0). ModSecurity runs side effects on
+  the first rule of a chain as soon as it matches; they now sit on the last rule, and the config linter enforces it.
 - Rate-rule paths/regexes containing `\` were corrupted: aaPanel rewrites any request parameter named `path`
   (`\` → `/`). The parameter is now `rule_path`, and a test guards against reserved/rewritten parameter names.
 - The engine build now fails clearly when yajl is missing (required for the JSON audit log) and enables the

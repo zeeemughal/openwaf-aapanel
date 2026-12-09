@@ -17,7 +17,8 @@ one-click false-positive fixes, IP and country lists, and AWS-style rate limitin
 
 - **One-click engine install** – compiles ModSecurity 2 for aaPanel's own Apache and installs OWASP CRS 4. Your sites
   are not affected until you switch the WAF on.
-- **Per-site control** – Protection (block), Monitor (log only) or Off for each site, with its own paranoia level.
+- **Per-site control** – Protection (block), Monitor (log only) or Off for each site, with its own paranoia level and
+  anomaly threshold. *Monitor for 7 days* switches to Protection by itself.
 - **Dashboard** – blocked vs. let-through attacks over time, attack types, top IPs / rules / URLs / countries, filter by
   site and date.
 - **Attack logs** – every event with the full request (headers, body), every matched rule and the exact field that
@@ -25,6 +26,8 @@ one-click false-positive fixes, IP and country lists, and AWS-style rate limitin
 - **False-positive fixes in one click** – from any event: turn off a rule (or a whole tag) for one field, one URL, one
   site or everywhere.
 - **IP allow / block lists** (IPv4/IPv6, CIDR) and **URL allowlist**.
+- **Access rules** – IP rules for one site or path: *only these IPs* (e.g. lock `/wp-admin` or `/api/` to the office),
+  *block these IPs*, or *trust these IPs*.
 - **Country access** – block selected countries or allow only selected countries (DB-IP Lite, updated monthly), globally
   and per site with inheritance: a site can follow the global rule, add/remove countries, have its own rule, or none.
 - **Rate limiting** that works like AWS WAF rate-based rules: per client IP, blocked only while over the limit, optional
@@ -107,6 +110,20 @@ raise it one step at a time and watch the logs.
 server, not per vhost. Mode and paranoia can be overridden per site; rate rules and exclusions can be limited to one
 site; IP lists, country rules, the URL allowlist and the rule categories apply to all sites. Domains added to a site in
 aaPanel are picked up automatically within a minute.
+
+## Access rules
+
+IP rules for a site and/or path (prefix, exact or regex):
+
+| Action | Effect |
+|---|---|
+| **Only these IPs** | Everyone else gets 403 — e.g. only the office may open `/wp-admin` |
+| **Block these IPs** | These IPs get 403 on that site / path |
+| **Trust these IPs** | These IPs skip the WAF on that site / path |
+
+Access rules run right after the global allow list (IPs there are always trusted) and **before** the URL allowlist and
+sites switched Off, so a lock on a path cannot be undone by those. Order among access rules: Block, then Only these
+IPs, then Trust. "Only these IPs" for every site and path at once is refused (it would lock everybody out).
 
 ## Country rules per site
 
