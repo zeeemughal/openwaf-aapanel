@@ -24,6 +24,9 @@ def scenario():
         "exclusions": [{"id": "x1", "rules": ["tag:attack-sqli"], "target": "ARGS:q", "url": "/excl", "match": "exact",
                         "site": "site-a.test"}],
         "sites": {"site-b.test": {"mode": "detect"}, "site-c.test": {"mode": "off"}},
+        # fake country codes from tools/ci/e2e.sh: XA = 127.0.0.4, XB = 127.0.0.5
+        "country": {"mode": "block", "list": ["XA"], "exempt_paths": ["/.well-known/"]},
+        "country_sites": {"site-b.test": {"setting": "changes", "base_mode": "block", "add": ["XB"], "remove": ["XA"]}},
         "rate_rules": [{"id": "ci1", "name": "CI limit", "enabled": True, "site": "", "path": "/rl/", "match": "prefix",
                         "methods": [], "count_static": True, "limit": 10, "window": 60, "action": "block", "penalty": 0,
                         "status": 429}],

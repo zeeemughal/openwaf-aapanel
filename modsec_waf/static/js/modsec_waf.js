@@ -581,7 +581,7 @@
                 d.countries.sort(function (a, b) { return a.name.localeCompare(b.name); });
             } catch (e) {}
             (c.list || []).forEach(function (x) { sel[x] = 1; });
-            var h = '<div class="mw-title">Country access</div>';
+            var h = '<div class="mw-title">Country access</div><div class="mw-sub" style="margin-top:0">Global rule <span class="mw-help">(every site, unless the site has its own setting below)</span></div>';
             if (!d.geo_ready) h += '<div class="mw-alert warn">The country database has not been downloaded yet. <span class="mw-btn sm pri" id="mw-geo-upd2">Download now</span></div>';
             h += '<div class="mw-form" style="max-width:none;grid-template-columns:140px 1fr">'
                 + '<span class="l">Mode</span><span class="r">'
@@ -604,7 +604,9 @@
                 + '<div class="mw-help">Updated automatically every month. <a href="https://db-ip.com" target="_blank" rel="noopener" class="mw-link">IP Geolocation by DB-IP</a> (CC BY 4.0).</div></span>'
                 + '<span class="l">Look up an IP</span><span class="r"><input class="mw-input" id="mw-geo-ip" placeholder="IP address" style="width:180px"> <span class="mw-btn sm" id="mw-geo-look">Look up</span> <span id="mw-geo-res"></span></span>'
                 + '</div>';
+            h += countrySitesHtml(d);
             $body.html(h);
+            bindCountrySites(d);
             function chips() {
                 var s = $body.find('.mw-cc:checked').map(function () { return this.value; }).get();
                 $('#mw-cc-chips').html(s.length ? s.map(function (x) { return '<span class="mw-badge mw-b-blue">' + esc(x) + '</span>'; }).join('') : '<span class="mw-help" style="margin:0">None selected</span>');
@@ -630,6 +632,106 @@
                 api('lookup_ip', { ip: $('#mw-geo-ip').val() }, function (r) { $('#mw-geo-res').html('<b>' + esc(r.country || 'unknown') + '</b>'); });
             });
         });
+    }
+
+    /* per-site country rules ("inherit plus changes") */
+    var CSET = { 'default': 'Default', changes: 'Default + changes', own: 'Own rule', off: 'No country rule' };
+    function countrySitesHtml(d) {
+        var h = '<div class="mw-sub">Per-site rules</div>'
+            + '<div class="mw-help">Each site follows the global rule unless you change it here. <b>Default + changes</b> keeps following the global rule, '
+            + 'plus the countries you add or remove for this site - later changes to the global list apply automatically. '
+            + '<b>Own rule</b> ignores the global rule. <b>No country rule</b> turns the country check off for the site (the rest of the WAF still protects it).</div>';
+        h += '<table class="mw-tbl"><thead><tr><th style="width:26%">Site</th><th style="width:150px">Setting</th><th>Effective rule</th><th style="width:70px"></th></tr></thead><tbody>';
+        if (!d.sites.length) h += '<tr><td colspan="4" class="mw-empty">No websites yet</td></tr>';
+        d.sites.forEach(function (s) {
+            var e = s.effective;
+            var badge = e.source === 'site' ? '<span class="mw-badge mw-b-blue">site</span> ' : (e.mode === 'off' ? '' : '<span class="mw-badge mw-b-gray">global</span> ');
+            h += '<tr data-cs="' + esc(s.name) + '"><td><b>' + esc(s.name) + '</b><div class="mw-help" style="margin:2px 0 0">' + esc(s.domains.join(', ')) + '</div></td>'
+                + '<td>' + esc(CSET[s.setting] || s.setting) + '</td>'
+                + '<td>' + badge + esc(s.summary)
+                + (e.stale ? '<div class="mw-alert warn" style="margin:4px 0 0;padding:4px 8px">The changes for this site were made when the global rule was in the other mode, '
+                    + 'so they are ignored (the site follows the global rule). Edit the site to review them.</div>' : '') + '</td>'
+                + '<td><span class="mw-btn sm mw-cs-edit">Edit</span></td></tr>';
+        });
+        h += '</tbody></table>';
+        if (d.ranges_loaded > 300000) h += '<div class="mw-alert warn" style="margin-top:8px">' + num(d.ranges_loaded) + ' IP ranges are loaded for country rules. '
+            + 'Every Apache process keeps them in memory; sites with the same final list share one copy, so prefer identical lists where you can.</div>';
+        return h;
+    }
+    function countryPicker(id, countries, selected) {
+        var sel = {};
+        (selected || []).forEach(function (x) { sel[x] = 1; });
+        return '<div class="mw-picker" id="' + id + '"><input class="mw-input mw-pk-q" placeholder="Search country" style="width:200px"> '
+            + '<span class="mw-pk-chips mw-chips" style="display:inline-flex"></span>'
+            + '<div class="mw-cc-grid" style="max-height:150px;grid-template-columns:repeat(3,1fr);margin-top:4px">' + countries.map(function (x) {
+                return '<label title="' + esc(x.name) + '"><input type="checkbox" value="' + esc(x.code) + '"' + (sel[x.code] ? ' checked' : '') + '> '
+                    + esc(x.code) + ' &middot; ' + esc(x.name) + '</label>';
+            }).join('') + '</div></div>';
+    }
+    function pickerVal(id) { return $('#' + id + ' input[type=checkbox]:checked').map(function () { return this.value; }).get(); }
+    function bindPicker(id, onChange) {
+        var $p = $('#' + id);
+        function chips() {
+            var v = pickerVal(id);
+            $p.find('.mw-pk-chips').html(v.length ? v.map(function (x) { return '<span class="mw-badge mw-b-blue">' + esc(x) + '</span>'; }).join('') : '<span class="mw-help" style="margin:0">none</span>');
+            if (onChange) onChange();
+        }
+        $p.find('input[type=checkbox]').on('change', chips);
+        $p.find('.mw-pk-q').on('input', function () {
+            var q = $(this).val().toLowerCase();
+            $p.find('.mw-cc-grid label').each(function () { $(this).toggle($(this).text().toLowerCase().indexOf(q) >= 0); });
+        });
+        chips();
+    }
+    function bindCountrySites(d) {
+        var byName = {};
+        d.sites.forEach(function (s) { byName[s.name] = s; });
+        $body.find('.mw-cs-edit').on('click', function () { countrySiteForm(d, byName[$(this).closest('tr').data('cs')]); });
+    }
+    function countrySiteForm(d, s) {
+        var g = d.config, gOn = (g.mode === 'block' || g.mode === 'allow') && (g.list || []).length;
+        var base = d.change_base, verb = base === 'allow' ? 'allow' : 'block';
+        var keep = s.setting === 'changes' && !s.effective.stale;
+        var h = '<div style="padding:14px 20px;font-size:12px">'
+            + '<div class="mw-help" style="margin-top:0">Global rule: <b>' + (gOn ? (g.mode === 'block' ? 'blocks ' : 'allows only ') + esc(g.list.join(', ')) : 'off') + '</b></div>'
+            + '<div style="margin:8px 0">' + ['default', 'changes', 'own', 'off'].map(function (k) {
+                return '<label style="margin-right:14px;cursor:pointer"><input type="radio" name="mw-csr" value="' + k + '"' + (s.setting === k ? ' checked' : '') + '> ' + CSET[k] + '</label>';
+            }).join('') + '</div>'
+            + '<div class="mw-cs-sec" data-for="changes"><div class="mw-sub" style="margin:8px 0 4px">Also ' + verb + ' on this site</div>'
+            + countryPicker('mw-cs-add', d.countries, keep ? s.add : [])
+            + (gOn ? '<div class="mw-sub" style="margin:10px 0 4px">Do not ' + verb + ' on this site <span class="mw-help">(exceptions from the global list)</span></div>'
+                + countryPicker('mw-cs-rem', d.countries.filter(function (x) { return g.list.indexOf(x.code) >= 0; }), keep ? s.remove : []) : '')
+            + '</div>'
+            + '<div class="mw-cs-sec" data-for="own"><div style="margin:8px 0 6px"><label style="margin-right:14px"><input type="radio" name="mw-cs-om" value="block"' + (s.own_mode !== 'allow' ? ' checked' : '') + '> Block the selected countries</label>'
+            + '<label><input type="radio" name="mw-cs-om" value="allow"' + (s.own_mode === 'allow' ? ' checked' : '') + '> Allow ONLY the selected countries</label></div>'
+            + countryPicker('mw-cs-own', d.countries, s.setting === 'own' ? s.own_list : []) + '</div>'
+            + '<div class="mw-alert info" style="margin:12px 0 0"><b>Result for ' + esc(s.name) + ':</b> <span id="mw-cs-prev"></span></div>'
+            + '</div>';
+        var idx = layer.open({ type: 1, title: 'Country rule - ' + esc(s.name), area: ['760px', 'auto'], content: h, btn: ['Save', 'Cancel'],
+            yes: function () {
+                var st = $('input[name=mw-csr]:checked').val();
+                var args = { site_name: s.name, setting: st };
+                if (st === 'changes') { args.add = pickerVal('mw-cs-add').join(','); args.remove = gOn ? pickerVal('mw-cs-rem').join(',') : ''; }
+                if (st === 'own') { args.own_mode = $('input[name=mw-cs-om]:checked').val(); args.own_list = pickerVal('mw-cs-own').join(','); }
+                api('set_country_site', args, function (r) { done(r); layer.close(idx); country(); });
+            } });
+        function preview() {
+            var st = $('input[name=mw-csr]:checked').val(), mode = 'off', list = [];
+            $('.mw-cs-sec').each(function () { $(this).toggle($(this).data('for') === st); });
+            if (st === 'default') { mode = gOn ? g.mode : 'off'; list = gOn ? g.list.slice() : []; }
+            else if (st === 'changes') {
+                var add = pickerVal('mw-cs-add'), rem = gOn ? pickerVal('mw-cs-rem') : [];
+                list = (gOn ? g.list : []).concat(add).filter(function (c, i, a) { return a.indexOf(c) === i && rem.indexOf(c) < 0; }).sort();
+                mode = list.length ? base : 'off';
+            } else if (st === 'own') { list = pickerVal('mw-cs-own').sort(); mode = list.length ? $('input[name=mw-cs-om]:checked').val() : 'off'; }
+            $('#mw-cs-prev').text(mode === 'off' ? 'no country rule' : (mode === 'block' ? 'blocks ' : 'allows only ') + list.join(', ')
+                + (mode === 'allow' ? ' (plus private / LAN addresses)' : ''));
+        }
+        bindPicker('mw-cs-add', preview);
+        if (gOn) bindPicker('mw-cs-rem', preview);
+        bindPicker('mw-cs-own', preview);
+        $('input[name=mw-csr], input[name=mw-cs-om]').on('change', preview);
+        preview();
     }
 
     /* ---------------------------------------------------------------- URL allow */

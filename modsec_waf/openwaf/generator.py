@@ -10,10 +10,12 @@ Rule id allocation (all inside the plugin's reserved 4100000-4199999 range):
   4101001-4101499  sites switched off    4101501-4101999  per-site mode / paranoia
   4102001-         URL allowlist         4103001-         scoped exclusions
   4104001-4104999  rate limiting (10 ids per rule)
-  4105001-4105900  country rules
+  4105000-4105900  country rules (4105001-099 exempt paths, 4105100-589 site selectors, 4105590 skip,
+                   4105601-899 per-site lists, 4105900 global rule)
 """
 import re
 
+from . import countries
 from .config import CATEGORIES
 from .util import esc, rx_escape
 from .validate import DOMAIN_RE
@@ -207,14 +209,31 @@ def generate(cfg, sites, ctx):
              "ip_block.txt": "".join(x["ip"] + "\n" for x in cfg["ip_block"])}
 
     country = cfg["country"]
-    geo_on = country.get("mode") in ("block", "allow") and bool(country.get("list"))
-    nets = []
-    if geo_on:
-        for cc in country["list"]:
+    deny_msg = {"block": "Country blocked", "allow": "Country not in allow list"}
+
+    def nets_for(mode, codes):
+        nets = []
+        for cc in codes:
             nets += ctx["geo_nets"](cc) if ctx.get("geo_nets") else []
-        if country["mode"] == "allow":
-            nets += PRIVATE_NETS
-    files["geo.txt"] = "".join(n + "\n" for n in nets)
+        if mode == "allow":
+            nets += PRIVATE_NETS          # allow-only never locks out LAN / loopback
+        return "".join(n + "\n" for n in nets)
+
+    gmode, glist = countries.global_rule(cfg)
+    files["geo.txt"] = nets_for(gmode, glist) if gmode != "off" else ""
+    # sites whose effective rule differs from the global one; identical lists share one file and one rule
+    overrides = dict((n, e) for n, e in countries.site_overrides(cfg, sites).items() if site_rx(sites[n].get("domains", [])))
+    groups, site_group = {}, {}
+    for name, e in overrides.items():
+        if e["mode"] == "off":
+            site_group[name] = 999
+            continue
+        key = (e["mode"], tuple(e["list"]))
+        if key not in groups:
+            groups[key] = len(groups) + 1
+            files["geo-{}.txt".format(groups[key])] = nets_for(e["mode"], e["list"])
+        site_group[name] = groups[key]
+    country_on = gmode != "off" or bool(groups)
 
     p = [HEADER]
     # 1. IP allow list: bypass the WAF completely
@@ -234,14 +253,26 @@ def generate(cfg, sites, ctx):
     if cfg["ip_block"]:
         p.append('SecRule REMOTE_ADDR "@ipMatchFromFile {}/ip_block.txt" "id:4100110,phase:1,t:none,deny,status:{},log,auditlog,'
                  'msg:\'IP address in block list\',logdata:\'%{{REMOTE_ADDR}}\',tag:\'modsec_waf\',tag:\'modsec_waf/ip-block\',severity:2"'.format(conf_dir, deny))
-    # 5. country
-    if geo_on:
+    # 5. country: exempt paths, then per-site rules (site wins), then the global rule for every other site
+    if country_on:
         p.append("SecMarker MODSEC_WAF_COUNTRY_BEGIN")
         for i, path in enumerate(country.get("exempt_paths") or [], start=1):
             p.append('SecRule REQUEST_FILENAME "@beginsWith {}" "id:{},phase:1,t:none,pass,nolog,skipAfter:MODSEC_WAF_COUNTRY_END"'.format(esc(path), 4105000 + i))
-        neg, msg = ("", "Country blocked") if country["mode"] == "block" else ("!", "Country not in allow list")
-        p.append('SecRule REMOTE_ADDR "{}@ipMatchFromFile {}/geo.txt" "id:4105900,phase:1,t:none,deny,status:{},log,auditlog,'
-                 'msg:\'{}\',logdata:\'%{{REMOTE_ADDR}}\',tag:\'modsec_waf\',tag:\'modsec_waf/country\',severity:2"'.format(neg, conf_dir, deny, msg))
+        if site_group:
+            p.append('SecAction "id:4105100,phase:1,t:none,pass,nolog,setvar:tx.modsec_waf_geo=0"')
+            for i, name in enumerate(sorted(site_group), start=1):
+                p.append('SecRule SERVER_NAME "@rx {}" "id:{},phase:1,t:none,t:lowercase,pass,nolog,setvar:tx.modsec_waf_geo={}"'.format(
+                    esc(site_rx(sites[name]["domains"])), 4105100 + i, site_group[name]))
+            for (mode, _codes), n in sorted(groups.items(), key=lambda x: x[1]):
+                p.append('SecRule TX:MODSEC_WAF_GEO "@eq {n}" "id:{i},phase:1,t:none,deny,status:{st},log,auditlog,'
+                         'msg:\'{m} (site rule)\',logdata:\'%{{REMOTE_ADDR}}\',tag:\'modsec_waf\',tag:\'modsec_waf/country\',severity:2,chain"'.format(
+                             n=n, i=4105600 + n, st=deny, m=deny_msg[mode]))
+                p.append('    SecRule REMOTE_ADDR "{}@ipMatchFromFile {}/geo-{}.txt" "t:none"'.format("" if mode == "block" else "!", conf_dir, n))
+            p.append('SecRule TX:MODSEC_WAF_GEO "!@eq 0" "id:4105590,phase:1,t:none,pass,nolog,skipAfter:MODSEC_WAF_COUNTRY_END"')
+        if gmode != "off":
+            p.append('SecRule REMOTE_ADDR "{}@ipMatchFromFile {}/geo.txt" "id:4105900,phase:1,t:none,deny,status:{},log,auditlog,'
+                     'msg:\'{} (global rule)\',logdata:\'%{{REMOTE_ADDR}}\',tag:\'modsec_waf\',tag:\'modsec_waf/country\',severity:2"'.format(
+                         "" if gmode == "block" else "!", conf_dir, deny, deny_msg[gmode]))
         p.append("SecMarker MODSEC_WAF_COUNTRY_END")
     # 6. rate limiting
     p += rate_rules(cfg, sites)

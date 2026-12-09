@@ -46,6 +46,7 @@ DEFAULTS = {
     "ip_allow": [],
     "ip_block": [],
     "country": {"mode": "off", "list": [], "exempt_paths": ["/.well-known/"]},
+    "country_sites": {},         # per-site country settings, see countries.py
     "url_allow": [],
     "rate_rules": [DEFAULT_RATE_RULE],
     "exclusions": [],

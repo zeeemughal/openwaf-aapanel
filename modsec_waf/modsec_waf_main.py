@@ -39,12 +39,12 @@ def _bind():
     for name in [n for n in sys.modules if n == "openwaf" or n.startswith("openwaf.")]:
         del sys.modules[name]
     import openwaf
-    from openwaf import collector, config, engine, geo, panel, paths, stats, watchdog
+    from openwaf import collector, config, countries, engine, geo, panel, paths, stats, watchdog
     from openwaf import validate
     from openwaf import util
     openwaf._loaded_stamp = stamp
     globals().update(VERSION=openwaf.VERSION, collector=collector, config=config, engine=engine, geo=geo, panel=panel,
-                     paths=paths, stats=stats, watchdog=watchdog, V=validate, CATEGORIES=config.CATEGORIES,
+                     paths=paths, stats=stats, watchdog=watchdog, countries=countries, V=validate, CATEGORIES=config.CATEGORIES,
                      arg=util.arg, err=util.err, norm_ip=util.norm_ip, ok=util.ok, to_bool=util.to_bool, to_int=util.to_int)
 
 
@@ -275,16 +275,34 @@ class modsec_waf_main:
                 if cc not in have and V.COUNTRY_RE.match(cc):
                     codes.append({"code": cc, "name": cc})
         codes.sort(key=lambda x: x["name"])
+        names = dict((c["code"], c["name"]) for c in codes)
+        sites, per_site, total = self._sites(), [], 0
+        for name in sorted(sites):
+            e = countries.effective(cfg, name)
+            s = (cfg.get("country_sites") or {}).get(name) or {}
+            per_site.append({"name": name, "domains": sites[name]["domains"], "setting": s.get("setting", "default"),
+                             "add": s.get("add", []), "remove": s.get("remove", []), "own_mode": s.get("own_mode", "block"),
+                             "own_list": s.get("own_list", []), "effective": e, "summary": countries.describe(e, names)})
+        try:
+            for fn in os.listdir(paths.CONF_DIR):
+                if fn.startswith("geo") and fn.endswith(".txt"):
+                    with open(os.path.join(paths.CONF_DIR, fn)) as fh:
+                        total += sum(1 for _ in fh)
+        except OSError:
+            pass
         return {"config": cfg["country"], "countries": codes, "geo_version": engine.read_state("geo_version"), "geo_ready": ready,
-                "geo_running": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip())}
+                "geo_running": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip()),
+                "sites": per_site, "change_base": countries.change_base(cfg), "ranges_loaded": total}
+
+    def _country_codes(self, raw):
+        return sorted(set(c.strip().upper() for c in re.split(r"[\s,]+", raw or "") if V.COUNTRY_RE.match(c.strip().upper())))
 
     def set_country(self, args):
         cfg = config.load()
         mode = arg(args, "mode", "off")
         if mode not in ("off", "block", "allow"):
             return err("Invalid mode")
-        codes = sorted(set(c.strip().upper() for c in re.split(r"[\s,]+", arg(args, "codes", "") or "")
-                           if V.COUNTRY_RE.match(c.strip().upper())))
+        codes = self._country_codes(arg(args, "codes", ""))
         if mode != "off" and not codes:
             return err("Select at least one country")
         if mode != "off" and not os.path.isdir(paths.GEO_DIR + "/cc"):
@@ -294,7 +312,43 @@ class modsec_waf_main:
             if not V.PATH_SAFE_RE.match(p):
                 return err("Invalid exempt path: " + p)
         cfg["country"] = {"mode": mode, "list": codes, "exempt_paths": exempt}
-        return self._save_apply(cfg, "Country rules saved")
+        r = self._save_apply(cfg, "Country rules saved")
+        stale = [n for n in sorted(self._sites()) if countries.effective(cfg, n)["stale"]]
+        if r.get("status") and stale:
+            r["msg"] += (". Note: the per-site changes of {} were made for the other global mode and are ignored "
+                         "until you review them.".format(", ".join(stale)))
+        return r
+
+    def set_country_site(self, args):
+        site = arg(args, "site_name", "")
+        if site not in self._sites():
+            return err("Unknown site")
+        setting = arg(args, "setting", "default")
+        if setting not in countries.SETTINGS:
+            return err("Invalid setting")
+        cfg = config.load()
+        entry = {"setting": setting}
+        if setting == "changes":
+            add, remove = self._country_codes(arg(args, "add", "")), self._country_codes(arg(args, "remove", ""))
+            if not add and not remove:
+                return err("Choose at least one country to add or remove, or pick 'Default'")
+            entry.update(base_mode=countries.change_base(cfg), add=add, remove=remove)
+        elif setting == "own":
+            own_mode, own = arg(args, "own_mode", "block"), self._country_codes(arg(args, "own_list", ""))
+            if own_mode not in ("block", "allow"):
+                return err("Invalid mode")
+            if not own:
+                return err("Select at least one country for the site's own rule")
+            entry.update(own_mode=own_mode, own_list=own)
+        cs = dict(cfg.get("country_sites") or {})
+        if setting == "default":
+            cs.pop(site, None)
+        else:
+            cs[site] = entry
+        cfg["country_sites"] = cs
+        if countries.effective(cfg, site)["mode"] != "off" and not os.path.isdir(paths.GEO_DIR + "/cc"):
+            return err("The country database is not downloaded yet. Click 'Update database' first.")
+        return self._save_apply(cfg, "Country rule for {}: {}".format(site, countries.describe(countries.effective(cfg, site))))
 
     def update_geo(self, args):
         if panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip():

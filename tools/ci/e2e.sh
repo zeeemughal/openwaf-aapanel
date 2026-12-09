@@ -22,6 +22,8 @@ echo "$CRS_VERSION" | sudo tee $D/state/crs_version >/dev/null
 sudo chown -R "$USER" $D
 echo "::endgroup::"
 
+# fake country database: XA = 127.0.0.4, XB = 127.0.0.5 (loopback, so curl --interface can test them)
+mkdir -p $D/geo/cc && echo 127.0.0.4 > $D/geo/cc/XA.txt && echo 127.0.0.5 > $D/geo/cc/XB.txt
 python3 "$ROOT/tools/ci/render.py"
 sudo chown www-data:www-data $D/logs $D/tmp $D/data
 
@@ -67,6 +69,11 @@ check "exclusion is field-specific"    403 -H 'Host: site-a.test' "http://127.0.
 check "URL allowlist /healthz"         200 -H 'Host: site-a.test' "http://127.0.0.1/healthz/?$SQLI"
 check "IP block list"                  403 --interface 127.0.0.2 -H 'Host: site-a.test' "http://127.0.0.1/"
 check "IP allow list bypasses WAF"     200 --interface 127.0.0.3 -H 'Host: site-a.test' "http://127.0.0.1/?$SQLI"
+check "country: global rule blocks XA" 403 --interface 127.0.0.4 -H 'Host: site-a.test' "http://127.0.0.1/"
+check "country: XB allowed by global"  200 --interface 127.0.0.5 -H 'Host: site-a.test' "http://127.0.0.1/"
+check "country: site removes XA"       200 --interface 127.0.0.4 -H 'Host: site-b.test' "http://127.0.0.1/"
+check "country: site adds XB"          403 --interface 127.0.0.5 -H 'Host: site-b.test' "http://127.0.0.1/"
+check "country: exempt path"           404 --interface 127.0.0.4 -H 'Host: site-a.test' "http://127.0.0.1/.well-known/x"
 codes=""; for i in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/rl/)"; done
 echo "rate limit codes:$codes"
 [ "$(echo $codes | tr ' ' '\n' | grep -c 200)" = "10" ] && echo "PASS  rate limit allows 10" || { echo "FAIL  rate limit allowance"; fail=1; }
@@ -83,7 +90,7 @@ n = collector.run(quiet=True)
 db = collector.open_db()
 got = dict(db.execute("SELECT action || '/' || category, COUNT(*) FROM events GROUP BY 1").fetchall())
 print(n, "events:", got)
-need = ["blocked/SQL injection", "monitored/SQL injection", "blocked/IP block list", "blocked/Rate limit"]
+need = ["blocked/SQL injection", "monitored/SQL injection", "blocked/IP block list", "blocked/Rate limit", "blocked/Country block"]
 missing = [k for k in need if k not in got]
 rate = sum(v for k, v in got.items() if k.endswith("/Rate limit"))
 if missing or rate > 3:
