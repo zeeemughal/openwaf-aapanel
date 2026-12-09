@@ -1,30 +1,35 @@
 # SPDX-License-Identifier: Apache-2.0
 """Small helpers shared by the plugin (pure Python)."""
 
+from __future__ import annotations
+
 import contextlib
 import errno
 import fcntl
 import ipaddress
 import json
+import logging
 import os
 import re
 import stat
+import sys
 import tempfile
 import threading
 import time
+import urllib.request
 
 
-def ok(msg="Success", **extra):
+def ok(msg: str = "Success", **extra) -> dict:
     r = {"status": True, "msg": msg}
     r.update(extra)
     return r
 
 
-def err(msg):
+def err(msg: str) -> dict:
     return {"status": False, "msg": msg}
 
 
-def arg(args, key, default=None):
+def arg(args, key: str, default=None):
     """Read a request parameter from the panel's dict_obj (or a plain dict in tests)."""
     try:
         if isinstance(args, dict):
@@ -34,14 +39,14 @@ def arg(args, key, default=None):
         else:
             v = None
         return v if v is not None else default
-    except Exception:
+    except (AttributeError, TypeError, KeyError):
         return default
 
 
-def to_int(v, default, lo=None, hi=None):
+def to_int(v, default: int, lo: int | None = None, hi: int | None = None) -> int:
     try:
         v = int(str(v).strip())
-    except Exception:
+    except (TypeError, ValueError):
         return default
     if lo is not None and v < lo:
         v = lo
@@ -50,11 +55,11 @@ def to_int(v, default, lo=None, hi=None):
     return v
 
 
-def to_bool(v):
+def to_bool(v) -> bool:
     return str(v).strip().lower() in ("1", "true", "on", "yes")
 
 
-def norm_ip(raw):
+def norm_ip(raw: str | None) -> str | None:
     """Validate an IP / CIDR and return the form @ipMatchFromFile accepts (a /32 or /128 entry stops Apache)."""
     raw = (raw or "").strip()
     if not raw:
@@ -70,12 +75,12 @@ def norm_ip(raw):
         return None
 
 
-def esc(s):
+def esc(s) -> str:
     """Escape a value for use inside a double-quoted ModSecurity operator/action argument."""
     return str(s).replace("\\", "\\\\").replace('"', '\\"').replace("'", "\\'")
 
 
-def rx_escape(s):
+def rx_escape(s: str) -> str:
     return re.sub(r"([.^$*+?(){}\[\]|\\/])", r"\\\1", s)
 
 
@@ -84,7 +89,7 @@ def rx_escape(s):
 # (e.g. the web server user, if it ever owned the directory) could otherwise make root overwrite any file.
 
 
-def open_nofollow(path, flags, mode=0o640):
+def open_nofollow(path: str, flags: int, mode: int = 0o640) -> int:
     """os.open() that refuses symlinks (O_NOFOLLOW), FIFOs/devices and files with more than one hard link."""
     fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0), mode)
     try:
@@ -97,7 +102,7 @@ def open_nofollow(path, flags, mode=0o640):
     return fd
 
 
-def open_log(path, truncate=False):
+def open_log(path: str, truncate: bool = False) -> int:
     """File descriptor for appending to (or rewriting) a log file, created 0640 if missing. Refuses symlinks."""
     fd = open_nofollow(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
     if truncate:
@@ -105,7 +110,7 @@ def open_log(path, truncate=False):
     return fd
 
 
-def redirect_output(path):
+def redirect_output(path: str) -> None:
     """Send this process's stdout/stderr to `path` (used by the cron/background scripts instead of a shell `>`)."""
     fd = open_log(path, truncate=True)
     for stream in (1, 2):
@@ -113,7 +118,7 @@ def redirect_output(path):
     os.close(fd)
 
 
-def pop_log_arg(argv):
+def pop_log_arg(argv: list) -> str | None:
     """Remove `--log FILE` from argv (in place) and return FILE or None."""
     if "--log" in argv:
         i = argv.index("--log")
@@ -125,7 +130,7 @@ def pop_log_arg(argv):
     return None
 
 
-def secure_root_dir(path, mode=0o750):
+def secure_root_dir(path: str, mode: int = 0o750) -> None:
     """Make a directory that only root writes: owned by root (when running as root), `mode`, no symlinks inside."""
     os.makedirs(path, exist_ok=True)
     if stat.S_ISLNK(os.lstat(path).st_mode):
@@ -143,7 +148,7 @@ def secure_root_dir(path, mode=0o750):
                 os.lchown(p, 0, 0)
 
 
-def write_text_atomic(path, text, mode=None):
+def write_text_atomic(path: str, text: str, mode: int | None = None) -> None:
     """Write a file atomically (temp file in the same directory + rename): readers never see half a file."""
     d = os.path.dirname(path) or "."
     os.makedirs(d, exist_ok=True)
@@ -232,7 +237,7 @@ class FileLock:
             self.release()
 
 
-def read_text(path, default=None):
+def read_text(path: str, default: str | None = None) -> str | None:
     """File content, or `default` when it does not exist / cannot be read."""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -241,7 +246,7 @@ def read_text(path, default=None):
         return default
 
 
-def read_json(path, default=None):
+def read_json(path: str, default=None):
     """Parsed JSON file, or `default` ({} when not given) when it is missing or not valid JSON."""
     try:
         with open(path, encoding="utf-8") as f:
@@ -250,5 +255,55 @@ def read_json(path, default=None):
         return {} if default is None else default
 
 
-def write_json_atomic(path, data, mode=None, indent=1):
+# ---------------------------------------------------------------- logging
+
+LOGGER_NAME = "openwaf"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s[%(process)d]: %(message)s"
+
+
+class _NoFollowFileHandler(logging.StreamHandler):
+    """Appends to a log file opened with open_log() (no symlinks, no hard links)."""
+
+    def __init__(self, path):
+        super().__init__(os.fdopen(open_log(path), "a", encoding="utf-8"))
+        self.openwaf_path = path
+
+    def close(self):
+        try:
+            self.stream.close()
+        finally:
+            super().close()
+
+
+def setup_logging(log_dir: str, level: int = logging.INFO) -> logging.Logger:
+    """Send the `openwaf` loggers to <log_dir>/openwaf.log once per process (the panel re-imports the package after
+    an upgrade: an existing handler for the same file is kept, not doubled). Never raises: logging is best effort."""
+    root = logging.getLogger(LOGGER_NAME)
+    root.setLevel(level)
+    path = os.path.join(log_dir, "openwaf.log")
+    if any(getattr(h, "openwaf_path", None) == path for h in root.handlers):
+        return root
+    try:
+        h = _NoFollowFileHandler(path)
+    except OSError as e:
+        sys.stderr.write(f"openwaf: cannot log to {path}: {e}\n")
+        return root
+    h.setFormatter(logging.Formatter(LOG_FORMAT))
+    root.addHandler(h)
+    return root
+
+
+def log(msg: str) -> None:
+    """Progress line for the cron / background scripts (their stdout is the visible log)."""
+    print("[{}] {}".format(time.strftime("%F %T"), msg), flush=True)
+
+
+def http_get(url: str, timeout: float = 120, method: str = "GET") -> tuple:
+    """(body bytes, Last-Modified header) of a URL."""
+    req = urllib.request.Request(url, headers={"User-Agent": "openwaf-aapanel"}, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(), r.headers.get("Last-Modified", "")
+
+
+def write_json_atomic(path: str, data, mode: int | None = None, indent: int = 1) -> None:
     write_text_atomic(path, json.dumps(data, indent=indent, ensure_ascii=False), mode)

@@ -5,6 +5,8 @@ Reads the ModSecurity JSON audit log incrementally and stores one row per transa
 Runs every minute from cron (lib/collector.py) and on demand when the panel shows logs.
 """
 
+from __future__ import annotations
+
 import contextlib
 import errno
 import fcntl
@@ -16,10 +18,11 @@ import sqlite3
 import time
 import zlib
 from contextlib import closing
+from typing import BinaryIO, Callable, Iterator, NamedTuple
 from datetime import datetime
 
 from . import paths
-from .util import open_nofollow
+from .util import open_nofollow, read_json, write_json_atomic
 
 LOG = logging.getLogger("openwaf.collector")
 
@@ -94,7 +97,7 @@ TARGET_RE = re.compile(
 )
 
 
-def open_db(path=None):
+def open_db(path: str | None = None) -> sqlite3.Connection:
     path = path or paths.DB_FILE
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fresh = not os.path.exists(path)
@@ -106,7 +109,15 @@ def open_db(path=None):
     return db
 
 
-def db_size(path=None):
+def clear_events() -> None:
+    """Delete every stored event and give the space back."""
+    with closing(open_db()) as db:
+        db.execute("DELETE FROM events")
+        db.commit()
+        db.execute("VACUUM")
+
+
+def db_size(path: str | None = None) -> int:
     """Bytes used by the log database including its WAL file."""
     path = path or paths.DB_FILE
     total = 0
@@ -116,7 +127,7 @@ def db_size(path=None):
     return total
 
 
-def enforce_size(db, max_bytes):
+def enforce_size(db: sqlite3.Connection, max_bytes: int) -> int:
     """Delete the oldest events until the database fits in max_bytes (90% target). Returns rows deleted."""
     page_size = db.execute("PRAGMA page_size").fetchone()[0]
     pages = db.execute("PRAGMA page_count").fetchone()[0]
@@ -136,27 +147,20 @@ def enforce_size(db, max_bytes):
     return drop
 
 
-def load_config():
-    try:
-        with open(paths.CONFIG_FILE) as f:
-            cfg = json.load(f)
-    except Exception:
-        cfg = {}
-    try:
-        with open(paths.MODES_FILE) as f:
-            cfg["_modes"] = json.load(f)
-    except Exception:
-        cfg["_modes"] = {"global": cfg.get("mode", "detect"), "hosts": {}}
+def load_config() -> dict:
+    """The settings the collector needs (raw, without defaults) plus the site-modes map from the last apply."""
+    cfg = read_json(paths.CONFIG_FILE)
+    cfg["_modes"] = read_json(paths.MODES_FILE, None) or {"global": cfg.get("mode", "detect"), "hosts": {}}
     return cfg
 
 
-def site_mode(cfg, host):
+def site_mode(cfg: dict, host: str) -> str:
     """Effective CRS mode (block|detect) for a host, from the map the plugin writes on every apply."""
     m = cfg.get("_modes") or {}
     return (m.get("hosts") or {}).get((host or "").lower(), m.get("global") or cfg.get("mode", "detect"))
 
 
-def parse_messages(messages):
+def parse_messages(messages: list | None) -> list:
     out = []
     for m in messages or []:
         if not isinstance(m, str):
@@ -188,7 +192,7 @@ def parse_messages(messages):
     return out
 
 
-def suggest_targets(entry):
+def suggest_targets(entry: dict) -> list:
     """Candidate exclusion targets (e.g. ARGS:comment) found in the matched rule messages."""
     found = []
     for m in (entry.get("audit_data", {}) or {}).get("messages", []) or []:
@@ -200,7 +204,7 @@ def suggest_targets(entry):
     return found[:10]
 
 
-def categorize(msgs):
+def categorize(msgs: list) -> str:
     tags = [t for m in msgs for t in m["tags"]]
     for tag, name in CATEGORY_TAGS:
         if name and tag in tags:
@@ -213,6 +217,17 @@ def categorize(msgs):
     return "Other"
 
 
+class Classification(NamedTuple):
+    """What classify() decides for one audit-log entry."""
+
+    action: str  # blocked | monitored | server | counted | logged (see below)
+    category: str  # e.g. "SQL injection", "Rate limit"
+    rule_id: str  # the rule that describes the event best
+    rule_msg: str
+    rule_ids: str  # all matched rule ids, comma separated
+    score: int  # highest of inbound / outbound anomaly score
+
+
 # action values stored in the DB:
 #   blocked   - stopped by ModSecurity
 #   monitored - matched/over the threshold but LET THROUGH (site in monitor mode, or the WAF did not act)
@@ -220,7 +235,7 @@ def categorize(msgs):
 #               "deny .env/.git" <Files> rule answers 403 before ModSecurity's blocking phase runs)
 #   counted   - rate-limit rule in Count mode (log only, by design)
 #   logged    - matched rules below the threshold (stored only when "low-score events" is on)
-def classify(entry, cfg):
+def classify(entry: dict, cfg: dict) -> Classification:
     ad = entry.get("audit_data", {}) or {}
     msgs = parse_messages(ad.get("messages", []))
     action = ad.get("action", {}) or {}
@@ -258,7 +273,7 @@ def classify(entry, cfg):
         act = "logged"
     pool = real
     if intercepted and not real:
-        top = {"id": "", "msg": (action.get("message") or "")[:200], "tags": []}
+        top: dict = {"id": "", "msg": (action.get("message") or "")[:200], "tags": []}
         for m in msgs:
             if m["id"] in ("949110", "959100"):
                 top = m
@@ -277,7 +292,7 @@ def classify(entry, cfg):
         top = max(pool, key=rank) if pool else (msgs[0] if msgs else {"id": "", "msg": "", "tags": []})
     if too_large:
         top = next(m for m in msgs if BODY_LIMIT_MSG in m["msg"])
-        return act, "Request body too large", "", top["msg"], "", 0
+        return Classification(act, "Request body too large", "", top["msg"], "", 0)
     cat = categorize([top] if top.get("tags") else []) if top.get("tags") else ""
     if not cat or cat == "Other":
         cat = categorize(pool or msgs)
@@ -287,17 +302,17 @@ def classify(entry, cfg):
     for m in real:
         if m["id"] not in ids:
             ids.append(m["id"])
-    return act, cat, top.get("id", ""), top.get("msg", ""), ",".join(ids), max(in_score, out_score)
+    return Classification(act, cat, top.get("id", ""), top.get("msg", ""), ",".join(ids), max(in_score, out_score))
 
 
-def header(headers, name):
+def header(headers: dict | None, name: str) -> str:
     for k, v in (headers or {}).items():
         if k.lower() == name:
             return v if isinstance(v, str) else str(v)
     return ""
 
 
-def parse_time(s):
+def parse_time(s: str) -> int:
     try:
         return int(datetime.strptime(s, "%d/%b/%Y:%H:%M:%S.%f %z").timestamp())
     except Exception:
@@ -307,7 +322,7 @@ def parse_time(s):
             return int(time.time())
 
 
-def store(db, entry, cfg, geo_lookup):
+def store(db: sqlite3.Connection, entry: dict, cfg: dict, geo_lookup: Callable[[str], str]) -> bool:
     tr = entry.get("transaction", {}) or {}
     req = entry.get("request", {}) or {}
     resp = entry.get("response", {}) or {}
@@ -361,21 +376,14 @@ def store(db, entry, cfg, geo_lookup):
 
 
 def _load_state():
-    try:
-        with open(STATE_FILE) as f:
-            return json.load(f)
-    except Exception:
-        return {}
+    return read_json(STATE_FILE)
 
 
 def _save_state(st):
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(st, f)
-    os.rename(tmp, STATE_FILE)
+    write_json_atomic(STATE_FILE, st)
 
 
-def run(quiet=False, block=True):
+def run(quiet: bool = False, block: bool = True) -> int:
     os.makedirs(os.path.dirname(LOCK_FILE), exist_ok=True)
     with open(LOCK_FILE, "w") as lock:
         try:
@@ -388,7 +396,7 @@ def run(quiet=False, block=True):
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def iter_lines(f, chunk_size=1024 * 1024):
+def iter_lines(f: BinaryIO, chunk_size: int = 1024 * 1024) -> Iterator[tuple]:
     """Yield (complete line, offset after it) from a binary file object; a trailing partial line is not yielded.
 
     Linear in the input: each chunk is scanned once and only the unfinished tail is carried over."""
@@ -490,23 +498,22 @@ def _run(quiet):
     return n
 
 
-def relabel_all(cfg=None):
+def relabel_all(cfg: dict | None = None) -> int:
     """Re-classify every stored event from its saved audit details (used after classification changes)."""
     cfg = cfg or load_config()
-    db = open_db()
-    n = 0
-    rows = db.execute("SELECT id, detail, action FROM events").fetchall()
-    for eid, blob, old in rows:
-        try:
-            entry = json.loads(zlib.decompress(blob).decode("utf-8", "replace"))
-        except Exception:
-            continue
-        act = classify(entry, cfg)[0]
-        if act != old:
-            db.execute("UPDATE events SET action=? WHERE id=?", (act, eid))
-            n += 1
-    db.commit()
-    db.close()
+    with closing(open_db()) as db:
+        n = 0
+        rows = db.execute("SELECT id, detail, action FROM events").fetchall()
+        for eid, blob, old in rows:
+            try:
+                entry = json.loads(zlib.decompress(blob).decode("utf-8", "replace"))
+            except Exception:
+                continue
+            act = classify(entry, cfg)[0]
+            if act != old:
+                db.execute("UPDATE events SET action=? WHERE id=?", (act, eid))
+                n += 1
+        db.commit()
     return n
 
 
@@ -514,24 +521,21 @@ def _maintenance(st, cfg):
     if st.get("schema", 0) < 2:
         relabel_all(cfg)
     if st.get("schema", 0) < 3:
-        db = open_db()
-        if db.execute("PRAGMA auto_vacuum").fetchone()[0] == 0:
-            db.execute("PRAGMA auto_vacuum=INCREMENTAL")
-            db.execute("VACUUM")  # one-off: converts an existing database so deletions free disk space
-        db.close()
+        with closing(open_db()) as db:
+            if db.execute("PRAGMA auto_vacuum").fetchone()[0] == 0:
+                db.execute("PRAGMA auto_vacuum=INCREMENTAL")
+                db.execute("VACUUM")  # one-off: converts an existing database so deletions free disk space
         st["schema"] = SCHEMA_VERSION
     now = int(time.time())
     if now - st.get("last_size_check", 0) >= 600:
-        db = open_db()
-        enforce_size(db, int(cfg.get("log_max_mb", 1024) or 1024) * 1024 * 1024)
-        db.close()
+        with closing(open_db()) as db:
+            enforce_size(db, int(cfg.get("log_max_mb", 1024) or 1024) * 1024 * 1024)
         st["last_size_check"] = now
     if now - st.get("last_cleanup", 0) < 3600:
         return
     days = int(cfg.get("log_days", 30) or 30)
-    db = open_db()
-    db.execute("DELETE FROM events WHERE ts < ?", (now - days * 86400,))
-    db.commit()
-    db.execute("PRAGMA incremental_vacuum").fetchall()  # frees one page per result row: read them all
-    db.close()
+    with closing(open_db()) as db:
+        db.execute("DELETE FROM events WHERE ts < ?", (now - days * 86400,))
+        db.commit()
+        db.execute("PRAGMA incremental_vacuum").fetchall()  # frees one page per result row: read them all
     st["last_cleanup"] = now

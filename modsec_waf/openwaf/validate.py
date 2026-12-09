@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Input validation for everything that ends up in Apache/ModSecurity configuration."""
 
+from __future__ import annotations
+
 import re
 
 from .ids import PLUGIN_ID_RANGES, RESERVED_ID_RANGES  # noqa: F401 - RESERVED_ID_RANGES is part of this module's API
@@ -56,7 +58,7 @@ PLUGIN_MSG_SAMPLES = (
 )
 
 
-def check_url(url, match, site=None, known_sites=None):
+def check_url(url: str, match: str | None, site: str | None = None, known_sites: dict | None = None) -> str | None:
     """Return an error string, or None if (url, match, site) is acceptable."""
     if match not in ("prefix", "exact", "regex"):
         return "Invalid match type"
@@ -74,7 +76,7 @@ def check_url(url, match, site=None, known_sites=None):
     return None
 
 
-def parse_rules(raw):
+def parse_rules(raw: str | None) -> tuple:
     """'942100, 942100-942999, tag:attack-sqli' -> (list, None) or (None, error)."""
     items = [x.strip() for x in re.split(r"[\s,]+", raw or "") if x.strip()]
     if not items:
@@ -85,13 +87,13 @@ def parse_rules(raw):
     return items, None
 
 
-def check_target(target):
+def check_target(target: str | None) -> str | None:
     if target and not TARGET_RE.match(target):
         return "Invalid target. Examples: ARGS:comment, REQUEST_COOKIES:session, ARGS_NAMES"
     return None
 
 
-def apache_lines(body):
+def apache_lines(body: str) -> list:
     """Split config text into logical lines exactly like Apache's ap_cfg_getline() (httpd server/util.c).
 
     A physical line continues when the character right before its "\\n" (or "\\r\\n") is a backslash: that backslash
@@ -188,7 +190,7 @@ def _check_custom_line(text):
     return None
 
 
-def check_custom_rules(body):
+def check_custom_rules(body: str) -> str | None:
     """Custom rules: only the rule directives in CUSTOM_DIRECTIVES, parsed like Apache parses them.
 
     Every logical line (continuations joined exactly like Apache) must be empty, a comment or an allowed directive,
@@ -219,7 +221,7 @@ def check_custom_rules(body):
 ACCESS_ACTIONS = ("only", "block", "trust")
 
 
-def parse_ips(raw, limit=1000):
+def parse_ips(raw: str | None, limit: int = 1000) -> tuple:
     """'1.2.3.4, 10.0.0.0/8 ...' -> (normalised list, invalid list)."""
     from .util import norm_ip
 

@@ -1,14 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 """Plugin settings: defaults, load/save and migrations of older config formats."""
 
+from __future__ import annotations
+
 import copy
 import hashlib
 import json
+import logging
 import os
+import shutil
+import time
 
 from . import paths
-from .util import FileLock, to_int
+from .util import FileLock, to_int, write_json_atomic
 from .validate import RATE_WINDOWS
+
+LOG = logging.getLogger("openwaf.config")
 
 # (key, title, description, CRS 4 rule files)
 CATEGORIES = [
@@ -87,10 +94,11 @@ LIMITS = {
     "log_days": (1, 365, 30),
     "log_max_mb": (50, 102400, 1024),
 }
+MONITOR_DAYS = (0, 3, 7, 14, 30)  # "Monitor until": 0 = until changed, else switch to Protection after N days (UI too)
 OLD_BODY_LIMIT_MB = 12  # default up to 1.5.1, when bodies over the limit were only partly inspected (ProcessPartial)
 
 
-def clamp(key, value):
+def clamp(key: str, value) -> int:
     """Clamp a numeric setting to LIMITS[key]; invalid input gives the default."""
     lo, hi, default = LIMITS[key]
     return to_int(value, default, lo, hi)
@@ -138,25 +146,25 @@ DEFAULTS = {
 LOCK_TIMEOUT = 90  # seconds the panel waits for another change / apply to finish
 
 
-def lock(timeout=LOCK_TIMEOUT):
+def lock(timeout: float = LOCK_TIMEOUT):
     """Hold this around every read-modify-write of the settings and every apply (panel, watchdog, geo/anon updates):
     `with config.lock(): cfg = config.load(); ...; config.save(cfg); engine.apply(cfg)`. Re-entrant."""
     return FileLock.get(paths.LOCK_FILE).hold(timeout)
 
 
-def defaults():
+def defaults() -> dict:
     return copy.deepcopy(DEFAULTS)
 
 
-def snap_window(w):
+def snap_window(w) -> int:
     try:
         w = int(w)
-    except Exception:
+    except (TypeError, ValueError):
         return 60
     return min(RATE_WINDOWS, key=lambda x: abs(x - w))
 
 
-def merge(user):
+def merge(user: dict | None) -> dict:
     """Defaults + user settings (dict sections are merged key by key, except `sites`)."""
     cfg = defaults()
     for k, v in (user or {}).items():
@@ -167,7 +175,7 @@ def merge(user):
     return cfg
 
 
-def migrate(cfg, user):
+def migrate(cfg: dict, user: dict | None) -> bool:
     """Upgrade older formats in place. Returns True if anything changed.
 
     v1.0 -> v1.1: the single 'cc' block and per-site 'cc_limit' become rate_rules
@@ -221,14 +229,23 @@ def migrate(cfg, user):
     return changed
 
 
-def load(path=None):
+def load(path: str | None = None) -> dict:
     path = path or paths.CONFIG_FILE
-    user = {}
+    user: dict = {}
     if os.path.exists(path):
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 user = json.load(f) or {}
-        except Exception:
+            if not isinstance(user, dict):
+                raise ValueError("not a JSON object")
+        except (OSError, ValueError) as e:
+            # keep the broken file for inspection instead of silently replacing it with defaults on the next save
+            bad = f"{path}.corrupt-{int(time.time())}"
+            try:
+                shutil.copy2(path, bad)
+            except OSError:
+                bad = "(copy failed)"
+            LOG.error("settings file %s is unreadable (%s) - using defaults; the broken file was kept as %s", path, e, bad)
             user = {}
     cfg = merge(user)
     if migrate(cfg, user) and os.path.exists(path):
@@ -236,17 +253,12 @@ def load(path=None):
     return cfg
 
 
-def save(cfg, path=None):
-    path = path or paths.CONFIG_FILE
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(cfg, f, indent=1, ensure_ascii=False)
-    os.chmod(tmp, 0o600)
-    os.rename(tmp, path)
+def save(cfg: dict, path: str | None = None) -> None:
+    """Atomic write, readable by root only (the settings include IP lists and notes)."""
+    write_json_atomic(path or paths.CONFIG_FILE, cfg, mode=0o600)
 
 
-def expire_monitors(cfg, now):
+def expire_monitors(cfg: dict, now: int) -> list:
     """Switch Monitor mode to Protection where its 'monitor until' time has passed. Returns a list of what changed."""
     changed = []
     if cfg.get("mode") == "detect" and 0 < int(cfg.get("monitor_until") or 0) <= now:

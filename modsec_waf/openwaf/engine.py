@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Apply settings to Apache safely: generate -> swap -> `httpd -t` -> roll back on failure -> reload."""
 
-import json
+from __future__ import annotations
+
 import logging
 import os
 import re
@@ -9,12 +10,12 @@ import shutil
 import time
 
 from . import anon, config, generator, panel, paths
-from .util import LockTimeout, err, secure_root_dir, write_text_atomic
+from .util import LockTimeout, err, secure_root_dir, write_json_atomic, write_text_atomic
 
 LOG = logging.getLogger("openwaf.engine")
 
 
-def read_state(name):
+def read_state(name: str) -> str:
     f = os.path.join(paths.STATE_DIR, name)
     try:
         with open(f) as fh:
@@ -23,35 +24,27 @@ def read_state(name):
         return ""
 
 
-def read_json(path, default=None):
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except Exception:
-        return {} if default is None else default
+def write_json(path: str, data) -> None:
+    write_json_atomic(path, data)
 
 
-def write_json(path, data):
-    write_text_atomic(path, json.dumps(data, indent=1))
-
-
-def apache_installed():
+def apache_installed() -> bool:
     return os.path.exists(paths.HTTPD)
 
 
-def module_installed():
+def module_installed() -> bool:
     return os.path.exists(paths.MODULE_SO)
 
 
-def crs_installed():
+def crs_installed() -> bool:
     return os.path.isdir(paths.CRS_DIR + "/rules")
 
 
-def build_running():
+def build_running() -> bool:
     return panel.script_running("build_modsec.sh")
 
 
-def httpd_signature():
+def httpd_signature() -> str:
     """Identifies the installed Apache build; changes when aaPanel reinstalls or upgrades Apache."""
     try:
         st = os.stat(paths.HTTPD)
@@ -61,18 +54,18 @@ def httpd_signature():
         return ""
 
 
-def module_loaded():
+def module_loaded() -> bool:
     if not apache_installed():
         return False
     return "security2_module" in panel.shell(paths.HTTPD + " -M 2>/dev/null | grep -i security2")
 
 
-def configtest():
+def configtest() -> tuple:
     out = panel.shell(paths.HTTPD + " -t 2>&1")
     return ("Syntax OK" in out), out.strip()
 
 
-def crs_setup_version():
+def crs_setup_version() -> int:
     try:
         with open(paths.CRS_DIR + "/crs-setup.conf.example") as f:
             m = re.search(r"setvar:tx\.crs_setup_version=(\d+)", f.read())
@@ -83,11 +76,11 @@ def crs_setup_version():
     v = read_state("crs_version")
     try:
         return int(v.replace(".", "")[:4].ljust(3, "0"))
-    except Exception:
+    except ValueError:
         return 400
 
 
-def context():
+def context() -> dict:
     rules_dir = paths.CRS_DIR + "/rules"
     custom = paths.CONF_DIR + "/custom.conf"
 
@@ -189,7 +182,7 @@ class _Swap:
             os.rename(self.bak_dir, paths.CONF_DIR)
 
 
-def apply(cfg, sites=None, lock_timeout=None):
+def apply(cfg: dict, sites: dict | None = None, lock_timeout: float | None = None) -> dict:
     """Generate config, swap it in, test Apache, roll back on failure, reload. Returns {"status", "msg", "reloaded"}.
 
     Serialised with every other apply and settings change (config.lock), in this and other processes."""
@@ -248,12 +241,23 @@ def _apply(cfg, sites):
     return {"status": True, "msg": "ok", "reloaded": reloaded}
 
 
-def apache_running():
+def clear_rate_counters() -> int:
+    """Delete ModSecurity's persistent IP collections (rate-limit counters and bans). Returns files removed."""
+    d = paths.DATA_DIR + "/data"
+    n = 0
+    for fn in os.listdir(d) if os.path.isdir(d) else []:
+        if re.match(r"^[\w\-]+-ip\.(dir|pag)$", fn):
+            os.remove(os.path.join(d, fn))
+            n += 1
+    return n
+
+
+def apache_running() -> bool:
     # "[/]..." keeps pgrep from matching the shell that runs it
     return bool(panel.shell(f"pgrep -f '[{paths.HTTPD[0]}]{paths.HTTPD[1:]}' || true").strip())
 
 
-def ensure_apache_running():
+def ensure_apache_running() -> bool:
     """Start Apache if it is not running (e.g. it crashed while an incompatible module was loaded)."""
     if apache_running():
         return True
@@ -265,7 +269,7 @@ def ensure_apache_running():
     return apache_running()
 
 
-def detach():
+def detach() -> bool:
     """Emergency: take the WAF out of Apache so the sites keep running (used when Apache rejects the module)."""
     if not os.path.exists(paths.INCLUDE_FILE):
         return False
@@ -277,7 +281,7 @@ def detach():
     return True
 
 
-def apache_error_log():
+def apache_error_log() -> str:
     try:
         with open(paths.APACHE + "/conf/httpd.conf") as f:
             m = re.search(r'^\s*ErrorLog\s+"?([^"\s]+)', f.read(), re.M)

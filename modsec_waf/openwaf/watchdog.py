@@ -9,11 +9,13 @@ Runs every minute from cron (lib/watchdog.py):
   * after a successful rebuild             -> re-apply (re-attach) and clear the problem
 """
 
+from __future__ import annotations
+
 import os
 import time
 
 from . import config, engine, panel, paths
-from .util import LockTimeout
+from .util import LockTimeout, read_json
 
 REBUILD_EVERY = 1800  # seconds between automatic rebuild attempts
 
@@ -35,7 +37,7 @@ def _sites_signature():
     return "|".join("{}={}".format(n, ",".join(sorted(s.get("domains", [])))) for n, s in sorted(sites.items()))
 
 
-def panel_installer_running():
+def panel_installer_running() -> bool:
     """aaPanel's App Store installer (install_soft.sh / apache.sh) is busy, e.g. reinstalling Apache."""
     return bool(panel.shell("pgrep -f '[i]nstall_soft.sh|/install/[a]pache.sh|[a]pache.sh install' || true").strip())
 
@@ -56,7 +58,7 @@ def _set(st, problem, now):
             panel.write_log("Watchdog: " + MESSAGES.get(problem, problem))
 
 
-def run(now=None):
+def run(now: int | None = None) -> dict | None:
     """One watchdog pass. Skipped (returns None) while the panel or an update is changing / applying settings."""
     try:
         with config.lock(timeout=0):
@@ -67,7 +69,7 @@ def run(now=None):
 
 def _run(now=None):
     now = now or int(time.time())
-    st = engine.read_json(paths.ENGINE_STATE)
+    st = read_json(paths.ENGINE_STATE)
     cfg = config.load()
     try:
         if not engine.apache_installed():
@@ -129,8 +131,8 @@ def _run(now=None):
         engine.write_json(paths.ENGINE_STATE, st)
 
 
-def status():
-    st = engine.read_json(paths.ENGINE_STATE)
+def status() -> dict:
+    st = read_json(paths.ENGINE_STATE)
     p = st.get("problem")
     return {
         "problem": p,

@@ -52,7 +52,7 @@ def main(path):
         ts = now - int(random.triangular(0, 86400, 3600 * 3))
         entry["transaction"]["remote_address"] = ip
         entry["transaction"]["transaction_id"] = f"demo{n:05d}"
-        act, cat, rid, msg, rids, score = collector.classify(entry, collector.load_config())
+        c = collector.classify(entry, collector.load_config())
         req = entry["request"]
         line = req.get("request_line", "")
         host = collector.header(req.get("headers"), "host").split(":")[0]
@@ -66,12 +66,12 @@ def main(path):
                 line.split(" ")[0],
                 line.split(" ")[1] if " " in line else "",
                 int(entry["response"].get("status") or 0),
-                act,
-                cat,
-                rid,
-                msg,
-                rids,
-                score,
+                c.action,
+                c.category,
+                c.rule_id,
+                c.rule_msg,
+                c.rule_ids,
+                c.score,
                 collector.header(req.get("headers"), "user-agent"),
                 zlib.compress(json.dumps(entry).encode()),
             )

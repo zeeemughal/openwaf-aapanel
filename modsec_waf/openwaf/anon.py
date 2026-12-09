@@ -11,19 +11,18 @@ Sources (downloaded by each server, never bundled):
   anon.py update [--log FILE]   download all lists (keeps the old file when a download fails), then re-apply the config
 """
 
+from __future__ import annotations
+
 import csv
 import io
 import ipaddress
 import json
 import os
-import sys
 import time
-import urllib.request
 
 from . import paths
-from .util import norm_ip, pop_log_arg, redirect_output
+from .util import http_get, log, norm_ip, pop_log_arg, read_json, redirect_output, write_json_atomic
 
-ANON_DIR = paths.DATA_DIR + "/anon"
 X4B = "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/{}/{}.txt"
 
 SOURCES = {
@@ -66,11 +65,7 @@ EXEMPTIONS = ("crawlers", "relay")
 MIN_ENTRIES = {"tor": 100, "vpn": 1000, "datacenter": 5000, "crawlers": 10, "relay": 10000}  # sanity check per list
 
 
-def log(msg):
-    print("[{}] {}".format(time.strftime("%F %T"), msg), flush=True)
-
-
-def parse(kind, text):
+def parse(kind: str, text: str) -> list:
     """Return normalised IPs / CIDRs from one downloaded file (invalid lines are skipped)."""
     raw = []
     if kind == "lines":
@@ -89,22 +84,23 @@ def parse(kind, text):
     return out
 
 
-def merge(entries):
+def merge(entries: list) -> list:
     """Merge adjacent / overlapping ranges (Apple's relay list shrinks ~20x: 285k city-level ranges -> 14k), which
     keeps Apache's memory and start-up time down. Same coverage."""
     nets = [ipaddress.ip_network(e, strict=False) for e in entries]
     out = []
     for v in (4, 6):
-        for n in ipaddress.collapse_addresses(x for x in nets if x.version == v):
+        same_family: list = [x for x in nets if x.version == v]
+        for n in ipaddress.collapse_addresses(same_family):
             out.append(str(n.network_address) if n.num_addresses == 1 else str(n))
     return out
 
 
-def path(name):
-    return f"{ANON_DIR}/{name}.txt"
+def path(name: str) -> str:
+    return f"{paths.ANON_DIR}/{name}.txt"
 
 
-def counts():
+def counts() -> dict:
     out = {}
     for name in SOURCES:
         try:
@@ -115,26 +111,24 @@ def counts():
     return out
 
 
-def available():
+def available() -> dict:
     """{name: file} for lists that exist and are non-empty (only these may be referenced by Apache)."""
     return dict((n, path(n)) for n, c in counts().items() if c)
 
 
 def _fetch(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "openwaf-aapanel"})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return r.read().decode("utf-8", "replace")
+    return http_get(url, timeout=120)[0].decode("utf-8", "replace")
 
 
-def update_one(name):
+def update_one(name: str) -> int:
     src = SOURCES[name]
     entries = []
     for url in src["urls"]:
-        entries += parse(src["parser"], _fetch(url))
+        entries += parse(str(src["parser"]), _fetch(url))
     if len(entries) < MIN_ENTRIES.get(name, 1):
         raise RuntimeError(f"{name}: only {len(entries)} entries - keeping the previous list")
     entries = merge(entries)
-    os.makedirs(ANON_DIR, exist_ok=True)
+    os.makedirs(paths.ANON_DIR, exist_ok=True)
     tmp = path(name) + ".tmp"
     with open(tmp, "w") as f:
         f.write("".join(e + "\n" for e in entries))
@@ -143,7 +137,7 @@ def update_one(name):
     return len(entries)
 
 
-def update(names=None):
+def update(names: list | None = None) -> dict:
     ok = {}
     for name in names or SOURCES:
         try:
@@ -151,35 +145,28 @@ def update(names=None):
             log(f"{name}: {ok[name]} entries")
         except Exception as e:
             log(f"ERROR {name}: {e}")
-    state = paths.STATE_DIR + "/anon.json"
-    try:
-        with open(state) as f:
-            st = json.load(f)
-    except Exception:
-        st = {}
+    st = status()
     now = int(time.time())
     for name, n in ok.items():
         st[name] = {"updated": now, "entries": n}
-    os.makedirs(paths.STATE_DIR, exist_ok=True)
-    with open(state, "w") as f:
-        json.dump(st, f)
+    write_json_atomic(state_file(), st)
     return ok
 
 
-def status():
-    try:
-        with open(paths.STATE_DIR + "/anon.json") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+def state_file() -> str:
+    return paths.STATE_DIR + "/anon.json"
 
 
-def in_use(cfg):
+def status() -> dict:
+    return read_json(state_file())
+
+
+def in_use(cfg: dict) -> bool:
     a = cfg.get("anon") or {}
     return any((a.get("categories") or {}).get(c, "off") != "off" for c in CATEGORIES)
 
 
-def main(argv):
+def main(argv: list) -> int:
     argv = list(argv)
     log_file = pop_log_arg(argv)
     if log_file:
@@ -197,7 +184,3 @@ def main(argv):
         return 0
     print(__doc__)
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))
