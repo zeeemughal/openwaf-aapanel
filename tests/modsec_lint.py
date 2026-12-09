@@ -34,6 +34,9 @@ def lint(files):
             is_rule = s.startswith("SecRule ") or s.startswith("SecAction ")
             if expect_chain and not s.startswith("SecRule "):
                 problems.append(where + " chain not continued")
+            if is_rule and not expect_chain and re.search(r"[\",]chain[\",]", s) and re.search(r"\b(ctl|setvar|setenv|expirevar|initcol):", s):
+                # ModSecurity runs these as soon as the FIRST rule of a chain matches - they belong on the last line
+                problems.append(where + " side effect (ctl/setvar/setenv/...) on a chain starter: " + s[:100])
             if is_rule:
                 m = ID_RE.search(s)
                 if not expect_chain:

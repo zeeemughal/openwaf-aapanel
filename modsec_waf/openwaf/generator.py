@@ -87,8 +87,12 @@ def access_rules(cfg, sites, conf_dir, files):
         neg = "!" if r["action"] == "only" else ""
         conds.append(("REMOTE_ADDR", "{}@ipMatchFromFile {}/{}".format(neg, conf_dir, fname), "t:none"))
         label = r["name"].replace("'", "").replace('"', "")
+        # side effects (ctl/setvar/setenv) must be on the LAST line of a chain: ModSecurity runs them as soon as the
+        # first line matches; only disruptive actions (deny/allow) wait for the whole chain.
+        last_extra = ""
         if r["action"] == "trust":
-            disruptive = "allow,nolog,ctl:ruleEngine=Off"
+            disruptive = "allow,nolog"
+            last_extra = ",ctl:ruleEngine=Off"
         else:
             disruptive = ("deny,status:{st},log,auditlog,msg:'Access rule [{n}]: {w}',logdata:'%{{REMOTE_ADDR}}',"
                           "tag:'modsec_waf',tag:'modsec_waf/access',severity:2").format(
@@ -96,9 +100,9 @@ def access_rules(cfg, sites, conf_dir, files):
         for k, (var, op, tf) in enumerate(conds):
             last = k == len(conds) - 1
             if k == 0:
-                out.append('SecRule {} "{}" "id:{},phase:1,{},{}{}"'.format(var, op, 4106000 + n * 5, tf, disruptive, "" if last else ",chain"))
+                out.append('SecRule {} "{}" "id:{},phase:1,{},{}{}"'.format(var, op, 4106000 + n * 5, tf, disruptive, last_extra if last else ",chain"))
             else:
-                out.append('    SecRule {} "{}" "{}{}"'.format(var, op, tf, "" if last else ",chain"))
+                out.append('    SecRule {} "{}" "{}{}"'.format(var, op, tf, last_extra if last else ",chain"))
     return out
 
 
@@ -145,9 +149,8 @@ def rate_rules(cfg, sites):
                 out.append('    SecRule {} "{}" "{}{}"'.format(var, op, tf, "," + setv if last else ",chain"))
         label = r["name"].replace("'", "").replace('"', "")
         if penalty:
-            out.append('SecRule TX:{K} "@eq 1" "id:{i},phase:1,t:none,{a},nolog,noauditlog,ctl:auditEngine=Off,'
-                       'setenv:MODSEC_WAF_RETRY={p},chain"'.format(K=K, i=base + 1, a=act, p=penalty))
-            out.append('    SecRule IP:{K}_BAN "@eq 1" "t:none"'.format(K=K))
+            out.append('SecRule TX:{K} "@eq 1" "id:{i},phase:1,t:none,{a},nolog,noauditlog,chain"'.format(K=K, i=base + 1, a=act))
+            out.append('    SecRule IP:{K}_BAN "@eq 1" "t:none,ctl:auditEngine=Off,setenv:MODSEC_WAF_RETRY={p}"'.format(K=K, p=penalty))
         out.append('SecRule TX:{K} "@eq 1" "id:{i},phase:1,t:none,pass,nolog,chain"'.format(K=K, i=base + 2))
         out.append('    SecRule &IP:{K}_C "@eq 0" "t:none,setvar:ip.{k}_c=0,expirevar:ip.{k}_c={w}"'.format(K=K, k=key, w=window))
         out.append('SecRule TX:{K} "@eq 1" "id:{i},phase:1,t:none,pass,nolog,setvar:ip.{k}_c=+1"'.format(K=K, i=base + 3, k=key))
@@ -157,13 +160,12 @@ def rate_rules(cfg, sites):
         out.append(("SecRule TX:{K} \"@eq 1\" \"id:{i},phase:1,t:none,{a},log,auditlog,"
                     "msg:'Rate limit exceeded [{n}]: more than {l} requests in {w} s',"
                     "logdata:'%{{ip.{k}_c}} requests in the current window',"
-                    "tag:'modsec_waf',tag:'modsec_waf/ratelimit',severity:2,setenv:MODSEC_WAF_RETRY={r},chain\"").format(
-            K=K, i=base + 4, a=act, n=label, l=limit, w=window, k=key, r=retry))
+                    "tag:'modsec_waf',tag:'modsec_waf/ratelimit',severity:2,chain\"").format(
+            K=K, i=base + 4, a=act, n=label, l=limit, w=window, k=key))
         out.append('    SecRule IP:{K}_C "@gt {l}" "t:none,chain"'.format(K=K, l=limit))
-        out.append('    SecRule &IP:{K}_L "@eq 0" "t:none,{x}"'.format(K=K, x=first))
-        out.append('SecRule TX:{K} "@eq 1" "id:{i},phase:1,t:none,{a},nolog,noauditlog,ctl:auditEngine=Off,'
-                   'setenv:MODSEC_WAF_RETRY={r},chain"'.format(K=K, i=base + 5, a=act, r=retry))
-        out.append('    SecRule IP:{K}_C "@gt {l}" "t:none"'.format(K=K, l=limit))
+        out.append('    SecRule &IP:{K}_L "@eq 0" "t:none,{x},setenv:MODSEC_WAF_RETRY={r}"'.format(K=K, x=first, r=retry))
+        out.append('SecRule TX:{K} "@eq 1" "id:{i},phase:1,t:none,{a},nolog,noauditlog,chain"'.format(K=K, i=base + 5, a=act))
+        out.append('    SecRule IP:{K}_C "@gt {l}" "t:none,ctl:auditEngine=Off,setenv:MODSEC_WAF_RETRY={r}"'.format(K=K, l=limit, r=retry))
     out.append("SecMarker MODSEC_WAF_RATE_END")
     return out
 

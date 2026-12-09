@@ -327,11 +327,12 @@
                 + '<b>4</b> - paranoid; many false alarms, needs a lot of tuning.<br>'
                 + 'Higher levels <i>add</i> rules, so raise one step at a time and watch the logs.<br>'
                 + '<b>Threshold</b> - score at which a request is blocked (each matching rule adds points). A higher value is more tolerant: '
-                + 'a gentler fix for a noisy site than Monitor or Off.</div></div>'
+                + 'a gentler fix for a noisy site than Monitor or Off. Default is ' + d.global_threshold + '.</div></div>'
                 + '<div class="mw-box"><h4>New sites and what is per site</h4><div class="mw-help" style="margin:0;color:#555">'
                 + '<b>New sites are protected immediately</b> with the default mode and paranoia (now: <b>' + modeLabel(d.global_mode) + ', level ' + d.global_paranoia + '</b>) - nothing to do here.<br>'
-                + '<b>Per site:</b> mode and paranoia (this page); rate rules and exclusions can also be limited to one site.<br>'
-                + '<b>All sites:</b> IP lists, country rules, URL allowlist, rule categories and thresholds.</div></div>'
+                + '<b>Per site:</b> mode, paranoia and threshold (this page); country rules (Country &rarr; Per-site rules); access rules, '
+                + 'rate rules and exclusions can be limited to one site.<br>'
+                + '<b>All sites:</b> the IP lists, URL allowlist and rule categories.</div></div>'
                 + '</div></div>';
             if (!d.enabled) h += '<div class="mw-alert warn">The WAF is switched off globally (Settings); nothing is inspected until it is on.</div>';
             h += '<table class="mw-tbl"><thead><tr><th>Site</th><th style="width:190px">Mode</th><th style="width:125px">Paranoia</th>'
@@ -355,7 +356,7 @@
                     }).join('') + '</select></td>'
                     + '<td><select class="mw-select mw-s-thr" style="width:115px"><option value="0">Default: ' + d.global_threshold + '</option>'
                     + [3, 5, 7, 10, 15, 20, 30, 50].map(function (v) {
-                        return '<option value="' + v + '"' + (s.inbound_threshold == v ? ' selected' : '') + '>' + v + (v > d.global_threshold ? ' (more tolerant)' : v < d.global_threshold ? ' (stricter)' : '') + '</option>';
+                        return '<option value="' + v + '"' + (s.inbound_threshold == v ? ' selected' : '') + '>' + v + '</option>';
                     }).join('') + '</select></td>'
                     + '<td>' + (s.blocked_24h ? '<span class="mw-link" data-sitelog="' + esc(s.name) + '">' + num(s.blocked_24h) + '</span>' : '0') + '</td>'
                     + '<td>' + num(s.monitored_24h) + '</td>'
@@ -866,7 +867,7 @@
             + '<span class="l">Note</span><span class="r"><input class="mw-input" id="mw-af-note" style="width:100%" value="' + esc(r.note || '') + '"></span>'
             + '</div><div class="mw-alert warn" id="mw-af-warn" style="margin:12px 0 0;display:none">Make sure your own IP is in the list, '
             + 'or you will lock yourself out of this site/path (the aaPanel panel itself is not affected).</div></div>';
-        var idx = layer.open({ type: 1, title: edit ? 'Edit access rule' : 'Add access rule', area: ['700px', 'auto'], content: h, btn: ['Save', 'Cancel'],
+        var idx = layer.open({ type: 1, title: edit ? 'Edit access rule' : 'Add access rule', area: ['700px', '600px'], content: h, btn: ['Save', 'Cancel'],
             yes: function () {
                 api('save_access_rule', { rule_id: edit ? r.id : '', rule_name: $.trim($('#mw-af-name').val()), rule_action: $('input[name=mw-af-act]:checked').val(),
                     site_name: $('#mw-af-site').val(), rule_path: $.trim($('#mw-af-path').val()), match: $('#mw-af-match').val(),
