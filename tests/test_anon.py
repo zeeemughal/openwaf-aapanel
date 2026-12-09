@@ -17,6 +17,11 @@ def test_parsers():
     assert anon.parse("first_csv_column", csv_) == ["172.224.226.0/27", "172.224.226.32/31", "2a02:26f7:b3c0:4000::/64"]
 
 
+def test_merge_keeps_coverage_and_shrinks():
+    assert anon.merge(["10.0.0.0/25", "10.0.0.128/25", "10.0.1.0/24", "192.0.2.7", "192.0.2.7/32", "2001:db8::/33", "2001:db8:8000::/33"]) \
+        == ["10.0.0.0/23", "192.0.2.7", "2001:db8::/32"]
+
+
 def cfg_with(**anon_cfg):
     cfg = config.defaults()
     cfg["anon"].update(anon_cfg)
@@ -42,6 +47,9 @@ def test_missing_lists_and_off_are_skipped(ctx):
     cfg = cfg_with(categories={"tor": "block", "vpn": "off", "datacenter": "block"})
     pre = generator.generate(cfg, SITES, dict(ctx, anon_files={"tor": FILES["tor"]}))["pre.conf"]
     assert "tor.txt" in pre and "datacenter.txt" not in pre and "vpn.txt" not in pre
+    assert "id:4107051" in pre
+    dc_only = generator.generate(cfg_with(categories={"datacenter": "block"}), SITES, dict(ctx, anon_files=FILES))["pre.conf"]
+    assert "id:4107053" in dc_only                                                  # ids are fixed per type
     assert "ANON" not in generator.generate(config.defaults(), SITES, dict(ctx, anon_files=FILES))["pre.conf"]
 
 

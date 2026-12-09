@@ -108,6 +108,7 @@ def access_rules(cfg, sites, conf_dir, files):
     return out
 
 
+ANON_IDS = {"tor": 4107051, "vpn": 4107052, "datacenter": 4107053}     # fixed, so log filters and exclusions keep working
 ANON_MSG = {"tor": "Tor exit node", "vpn": "VPN network", "datacenter": "Datacenter / hosting network"}
 
 
@@ -136,11 +137,11 @@ def anon_rules(cfg, sites, ctx):
             rid += 1
             out.append('SecRule REMOTE_ADDR "@ipMatchFromFile {}" "id:{},phase:1,t:none,pass,nolog,skipAfter:MODSEC_WAF_ANON_END"'.format(files[key], rid))
     status = int(a.get("status") or 403)
-    for i, (cat, act) in enumerate(cats, start=1):
+    for cat, act in cats:
         action = "deny,status:{}".format(status) if act == "block" else "pass"
         out.append(('SecRule REMOTE_ADDR "@ipMatchFromFile {f}" "id:{i},phase:1,t:none,{a},log,auditlog,msg:\'Anonymous network: {m}\','
                     'logdata:\'%{{REMOTE_ADDR}}\',tag:\'modsec_waf\',tag:\'modsec_waf/anon-{c}\',severity:2"').format(
-            f=files[cat], i=4107050 + i, a=action, m=ANON_MSG[cat], c=cat))
+            f=files[cat], i=ANON_IDS[cat], a=action, m=ANON_MSG[cat], c=cat))
     out.append("SecMarker MODSEC_WAF_ANON_END")
     return out
 

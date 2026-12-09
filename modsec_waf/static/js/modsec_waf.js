@@ -96,7 +96,7 @@
     function flag(cc) { return cc ? '<span class="mw-badge mw-b-blue" title="Country">' + esc(cc) + '</span> ' : ''; }
     function sw(on, id) { return '<span class="mw-switch' + (on ? ' on' : '') + '" id="' + id + '"></span>'; }
     function confirmBox(msg, yes) {
-        layer.confirm(msg, { title: 'Confirm', icon: 3, btn: ['Confirm', 'Cancel'] }, function (i) { layer.close(i); yes(); });
+        layer.confirm('<div style="word-break:normal;overflow-wrap:break-word">' + msg + '</div>', { title: 'Confirm', icon: 3, btn: ['Confirm', 'Cancel'] }, function (i) { layer.close(i); yes(); });
     }
     function rangeBar(cur, id) {
         var opts = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7d', '7 days'], ['30d', '30 days']];
@@ -822,7 +822,7 @@
                 + '<table class="mw-tbl" style="margin-bottom:12px"><thead><tr><th style="width:170px">Network type</th><th>What it covers</th><th style="width:110px">List</th><th style="width:140px">Action</th></tr></thead><tbody>';
             ['tor', 'vpn', 'datacenter'].forEach(function (k) {
                 var l = L[k] || {};
-                h += '<tr><td><b>' + esc(l.title || k) + '</b></td><td class="mw-help" style="color:#555">' + info[k] + '</td>'
+                h += '<tr><td style="word-break:normal"><b>' + esc(l.title || k) + '</b></td><td class="mw-help" style="color:#555;word-break:normal">' + info[k] + '</td>'
                     + '<td>' + (l.entries ? num(l.entries) + ' ranges' : '<span class="mw-badge mw-b-orange">not downloaded</span>') + '</td>'
                     + '<td><select class="mw-select mw-an-cat" data-k="' + k + '">' + [['off', 'Off'], ['monitor', 'Monitor (log only)'], ['block', 'Block']].map(function (o) {
                         return '<option value="' + o[0] + '"' + ((cats[k] || 'off') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';

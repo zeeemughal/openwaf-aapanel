@@ -192,6 +192,8 @@ you can exclude. Lists are downloaded by each server and updated daily (about 7 
 Detection is network-based and approximate: corporate VPNs and cloud desktops can be caught, and **residential proxies
 are not detected** (that needs a paid feed).
 
+![VPN & Datacenter](docs/screenshots/vpn-datacenter.png)
+
 ## Rate limiting
 
 Rules count requests per client IP in a fixed window (10 s – 10 min). A client over the limit is blocked until the

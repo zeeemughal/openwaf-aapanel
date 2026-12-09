@@ -12,6 +12,7 @@ Sources (downloaded by each server, never bundled):
 """
 import csv
 import io
+import ipaddress
 import json
 import os
 import sys
@@ -65,6 +66,17 @@ def parse(kind, text):
     return out
 
 
+def merge(entries):
+    """Merge adjacent / overlapping ranges (Apple's relay list shrinks ~20x: 285k city-level ranges -> 14k), which
+    keeps Apache's memory and start-up time down. Same coverage."""
+    nets = [ipaddress.ip_network(e, strict=False) for e in entries]
+    out = []
+    for v in (4, 6):
+        for n in ipaddress.collapse_addresses(x for x in nets if x.version == v):
+            out.append(str(n.network_address) if n.num_addresses == 1 else str(n))
+    return out
+
+
 def path(name):
     return "{}/{}.txt".format(ANON_DIR, name)
 
@@ -98,6 +110,7 @@ def update_one(name):
         entries += parse(src["parser"], _fetch(url))
     if len(entries) < MIN_ENTRIES.get(name, 1):
         raise RuntimeError("{}: only {} entries - keeping the previous list".format(name, len(entries)))
+    entries = merge(entries)
     os.makedirs(ANON_DIR, exist_ok=True)
     tmp = path(name) + ".tmp"
     with open(tmp, "w") as f:
