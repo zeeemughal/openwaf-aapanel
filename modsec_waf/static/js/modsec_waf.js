@@ -647,26 +647,23 @@
     /* per-site country rules ("inherit plus changes") */
     var CSET = { 'default': 'Default', changes: 'Default + changes', own: 'Own rule', off: 'No country rule' };
     function countrySitesHtml(d) {
-        var names = {};
-        d.countries.forEach(function (x) { names[x.code] = x.name; });
         var g = d.config, gOn = (g.mode === 'block' || g.mode === 'allow') && (g.list || []).length;
-        var gTxt = gOn ? (g.mode === 'block' ? 'blocks ' : 'allows only ') + g.list.map(function (c) { return names[c] || c; }).join(', ') : 'is off';
-        var h = '<div class="mw-help" style="margin-top:0">Sites without their own setting follow the global rule, which ' + esc(gTxt) + '. '
+        var h = '<div class="mw-help" style="margin-top:0">Sites without their own setting follow the global rule. '
             + '<span class="mw-link" id="mw-cs-help-t">What do the settings mean?</span></div>'
             + '<div class="mw-help" id="mw-cs-help" style="display:none;margin-top:-4px">'
             + '<b>Default</b> - the global rule. &nbsp; <b>Default + changes</b> - the global rule plus countries you add or remove for this site; '
             + 'later changes to the global rule still apply. &nbsp; <b>Own rule</b> - the site\'s own list, ignores the global rule. &nbsp; '
             + '<b>No country rule</b> - no country check for this site (the rest of the WAF still protects it).</div>';
-        h += '<table class="mw-tbl"><thead><tr><th style="width:26%">Site</th><th style="width:150px">Setting</th><th>Effective rule</th><th style="width:70px"></th></tr></thead><tbody>';
+        h += '<table class="mw-tbl"><thead><tr><th>Site</th><th style="width:190px">Setting</th><th style="width:240px">Effective rule</th><th style="width:70px"></th></tr></thead><tbody>';
         if (!d.sites.length) h += '<tr><td colspan="4" class="mw-empty">No websites yet</td></tr>';
         d.sites.forEach(function (s) {
-            var e = s.effective;
-            var badge = e.source === 'site' ? '<span class="mw-badge mw-b-blue">site</span> ' : (e.mode === 'off' ? '' : '<span class="mw-badge mw-b-gray">global</span> ');
+            var e = s.effective, eff;
+            if (e.stale) eff = '<span class="mw-badge mw-b-orange">Global rule</span> <span class="mw-help">site changes ignored - edit to review</span>';
+            else if (e.source === 'site' && e.mode !== 'off') eff = '<span class="mw-badge mw-b-blue">Site rule</span>';
+            else if (e.source === 'global') eff = '<span class="mw-badge mw-b-gray">Global rule</span>';
+            else eff = '<span class="mw-badge mw-b-gray">None</span>';
             h += '<tr data-cs="' + esc(s.name) + '"><td><b>' + esc(s.name) + '</b><div class="mw-help" style="margin:2px 0 0">' + esc(s.domains.join(', ')) + '</div></td>'
-                + '<td>' + esc(CSET[s.setting] || s.setting) + '</td>'
-                + '<td>' + badge + esc(s.summary)
-                + (e.stale ? '<div class="mw-alert warn" style="margin:4px 0 0;padding:4px 8px">The changes for this site were made when the global rule was in the other mode, '
-                    + 'so they are ignored (the site follows the global rule). Edit the site to review them.</div>' : '') + '</td>'
+                + '<td>' + esc(CSET[s.setting] || s.setting) + '</td><td>' + eff + '</td>'
                 + '<td><span class="mw-btn sm mw-cs-edit">Edit</span></td></tr>';
         });
         h += '</tbody></table>';
