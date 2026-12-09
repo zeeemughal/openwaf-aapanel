@@ -113,13 +113,28 @@ def test_direct_ip_rule_default_on_and_placement(ctx):
 
     rx = re.search(r'REQUEST_HEADERS:Host "@rx (.+?)" "id:4100123', pre).group(1).replace("\\\\", "\\")
     for host, hit in [
-        ("51.77.91.3", True),
-        ("51.77.91.3:8080", True),
+        ("203.0.113.5", True),
+        ("203.0.113.5:8080", True),
+        ("203.0.113.5.", True),  # trailing dot: the same host
+        ("203.0.113.5.:443", True),
+        ("3405803781", True),  # 203.0.113.5 as one number
+        ("0xcb007105", True),  # ... in hex (t:lowercase makes 0XCB.. match too)
+        ("0xcb.0.0x71.5", True),
+        ("0313.0.0161.05", True),  # octal
+        ("203.29189", True),  # short form a.b
+        ("127.1", True),
         ("[2001:db8::1]", True),
+        ("[2001:db8::1]:443", True),
+        ("[fe80::1%25eth0]", True),
         ("", True),
         ("example.com", False),
+        ("example.com.", False),
         ("www.example.com:443", False),
         ("1.2.3.example.com", False),
+        ("203.0.113.5.nip.io", False),
+        ("0x.example", False),
+        ("cafe.beef", False),
+        ("a1.b2", False),
     ]:
         assert bool(re.match(rx, host)) == hit, host
 

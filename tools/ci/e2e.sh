@@ -61,6 +61,11 @@ check() { # name expected curl-args...
     local got; got=$(curl -s -o /dev/null -w '%{http_code}' "$@")
     if [ "$got" = "$want" ]; then echo "PASS  $name ($got)"; else echo "FAIL  $name: expected $want, got $got"; fail=1; fi
 }
+refused() { # name curl-args... : anything but 200 (Apache itself may answer 400/404 before ModSecurity)
+    local name=$1; shift
+    local got; got=$(curl -s -o /dev/null -w '%{http_code}' "$@")
+    if [ "$got" != "200" ]; then echo "PASS  $name ($got)"; else echo "FAIL  $name: got 200"; fail=1; fi
+}
 SQLI='q=1%27%20UNION%20SELECT%20password%20FROM%20users--'
 check "normal request"                 200 -H 'Host: site-a.test' "http://127.0.0.1/"
 check "SQLi blocked (protection)"      403 -H 'Host: site-a.test' "http://127.0.0.1/?$SQLI"
@@ -92,6 +97,29 @@ check "direct IP: Host is an IP"       403 --interface 127.0.0.9 -H 'Host: 10.1.
 check "direct IP: no Host (HTTP/1.0)"  403 --interface 127.0.0.9 --http1.0 -H 'Host:' "http://127.0.0.1/"
 check "direct IP: from the server itself" 200 -H 'Host: 10.1.2.3' "http://127.0.0.1/"
 check "direct IP: domain still works"  200 --interface 127.0.0.9 -H 'Host: site-a.test' "http://127.0.0.1/"
+check "direct IP: Host with trailing dot" 403 --interface 127.0.0.9 -H 'Host: 10.1.2.3.' "http://127.0.0.1/"
+refused "direct IP: Host as one number" --interface 127.0.0.9 -H 'Host: 167838211' "http://127.0.0.1/"
+check "direct IP: Host in hex"         403 --interface 127.0.0.9 -H 'Host: 0XA010203' "http://127.0.0.1/"
+check "direct IP: Host [IPv6]:port"    403 --interface 127.0.0.9 -H 'Host: [2001:db8::1]:80' "http://127.0.0.1/"
+check "direct IP: /.well-known/ still open" 404 --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1/.well-known/x"
+# path tricks must not escape path-scoped rules (Apache normalises before phase 1; the rules decode + normalise too)
+P=(--path-as-is)
+check "path: /.well-known/../ on direct IP" 403 "${P[@]}" --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1/.well-known/../index.html"
+check "path: /.well-known/%2e%2e/ on direct IP" 403 "${P[@]}" --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1/.well-known/%2e%2e/index.html"
+check "path: country exempt + ../"     403 "${P[@]}" --interface 127.0.0.4 -H 'Host: site-a.test' "http://127.0.0.1/.well-known/../index.html"
+check "path: /wp-admin/ locked"        403 -H 'Host: site-a.test' "http://127.0.0.1/wp-admin/"
+check "path: /wp-admin/ listed IP"     404 --interface 127.0.0.6 -H 'Host: site-a.test' "http://127.0.0.1/wp-admin/"
+check "path: /%77p-admin/ locked"      403 "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/%77p-admin/"
+check "path: //wp-admin/ locked"       403 "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1//wp-admin/"
+check "path: /x/../wp-admin/ locked"   403 "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/x/../wp-admin/"
+check "path: /WP-ADMIN/ locked"        403 -H 'Host: site-a.test' "http://127.0.0.1/WP-ADMIN/"
+# site-c is switched Off (no CRS there to catch ../ by itself): only the access rule's own matching counts
+check "path: Off site, /x/../wp-admin/" 403 "${P[@]}" -H 'Host: site-c.test' "http://127.0.0.1/x/../wp-admin/"
+check "path: Off site, /x/%2e%2e/wp-admin/" 403 "${P[@]}" -H 'Host: site-c.test' "http://127.0.0.1/x/%2e%2e/wp-admin/"
+check "path: Off site, //wp-admin/"    403 "${P[@]}" -H 'Host: site-c.test' "http://127.0.0.1//wp-admin/"
+check "path: Off site, /%77p-admin/"   403 "${P[@]}" -H 'Host: site-c.test' "http://127.0.0.1/%77p-admin/"
+check "path: allowlist /healthz/../ no bypass" 403 "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/healthz/../?$SQLI"
+refused "path: allowlist /healthz%2f..%2f no bypass" "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/healthz%2f..%2f?$SQLI"
 check "threshold 25: one SQLi passes"  200 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI"
 check "threshold: site-d blocks 2 attacks" 403 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI&x=%3Cscript%3Ealert(1)%3C/script%3E"
 codes=""; for i in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/rl/)"; done
@@ -115,6 +143,15 @@ check "body: attack after a 20 MB upload" 403 -H 'Expect:' -H 'Host: site-a.test
     -F "q=1' UNION SELECT password FROM users--" "http://127.0.0.1/"
 rm -rf "$T"
 
+# static-file skip of rate rules: POST /wp-login.php/x.css (PATH_INFO runs wp-login.php) must count
+codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -X POST -d a=b -H 'Host: site-a.test' http://127.0.0.1/wp-login.php/x.css)"; done
+echo "POST /wp-login.php/x.css codes:$codes"
+case "$codes" in *429) echo "PASS  rate limit: POST /wp-login.php/x.css counted";; *) echo "FAIL  rate limit: PATH_INFO .css escaped"; fail=1;; esac
+codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/shop/index.php/x.css)"; done
+case "$codes" in *429) echo "PASS  rate limit: GET /shop/index.php/x.css counted";; *) echo "FAIL  rate limit: GET PATH_INFO .css escaped:$codes"; fail=1;; esac
+codes=""; for _ in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/shop/style.css)"; done
+case "$codes" in *429*) echo "FAIL  rate limit: real static file counted:$codes"; fail=1;; *) echo "PASS  rate limit: static files are not counted";; esac
+
 echo "::group::collector labels"
 # the collector runs as root (cron), like on a panel host; logs/ is root-only
 sudo OPENWAF_NO_PANEL=1 python3 - <<PY
@@ -130,7 +167,7 @@ need = ["blocked/SQL injection", "monitored/SQL injection", "blocked/IP block li
         "blocked/Request body too large"]
 missing = [k for k in need if k not in got]
 rate = sum(v for k, v in got.items() if k.endswith("/Rate limit"))
-if missing or rate > 3:
+if missing or rate > 5:
     print("FAIL collector:", missing, "rate events", rate); sys.exit(1)
 print("PASS  collector labels; rate-limit events:", rate)
 PY

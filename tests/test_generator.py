@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 import re
 
+import pytest
+
 from openwaf import config, generator
 from modsec_lint import lint
 
@@ -224,3 +226,88 @@ def test_oversized_bodies_are_rejected_not_partly_inspected(sites, ctx):
     cfg = dict(config.defaults(), body_limit_mb=2, body_nofiles_limit_mb=8)
     main = generator.generate(cfg, sites, ctx)["main.conf"]
     assert "SecRequestBodyLimit 2097152" in main and "SecRequestBodyNoFilesLimit 2097152" in main  # never above the total
+
+
+@pytest.mark.parametrize(
+    "raw,want",
+    [
+        ("/wp-admin/", "/wp-admin/"),
+        ("/%77p-admin/", "/wp-admin/"),
+        ("//wp-admin//", "/wp-admin/"),
+        ("/x/../wp-admin", "/wp-admin"),
+        ("/./a/./b", "/a/b"),
+        ("/../a", "/a"),
+        ("/a+b", "/a b"),  # t:urlDecodeUni turns + into a space: the operand must match what the rule compares
+        ("/", "/"),
+    ],
+)
+def test_norm_path(raw, want):
+    assert generator.norm_path(raw) == want
+
+
+def test_path_rules_decode_and_normalise(sites, ctx):
+    """Every REQUEST_FILENAME match decodes + normalises; deny/limit/scope rules also ignore case, exemptions do not."""
+    pre = generator.generate(full_cfg(), sites, ctx)["pre.conf"]
+    for line in pre.splitlines():
+        if "SecRule REQUEST_FILENAME" in line:
+            assert "t:urlDecodeUni,t:normalizePath" in line, line
+    allow = [l for l in pre.splitlines() if "id:4102001" in l][0]
+    assert "t:lowercase" not in allow  # an exemption stays exact
+    cfg = full_cfg()
+    cfg["access_rules"] = [
+        {
+            "id": "a",
+            "name": "Admin",
+            "enabled": True,
+            "site": "",
+            "path": "/WP-Admin/",
+            "match": "prefix",
+            "ips": ["192.0.2.1"],
+            "action": "only",
+            "status": 403,
+        },
+        {
+            "id": "b",
+            "name": "Rx",
+            "enabled": True,
+            "site": "",
+            "path": "^/Api/\\D",
+            "match": "regex",
+            "ips": ["192.0.2.1"],
+            "action": "block",
+            "status": 403,
+        },
+    ]
+    cfg["anon"].update(categories={"tor": "block"}, paths=["/Checkout"])
+    pre = generator.generate(cfg, sites, dict(ctx, anon_files={"tor": "/x/tor.txt"}))["pre.conf"]
+    admin = [l for l in pre.splitlines() if "Access rule [Admin]" in l][0]
+    assert '"@beginsWith /wp-admin/"' in admin and "t:normalizePath,t:lowercase" in admin
+    rx = [l for l in pre.splitlines() if "Access rule [Rx]" in l][0]
+    assert "^/Api/\\\\D" in rx and "t:lowercase" not in rx  # a user regex is never lowercased
+    scope = [l for l in pre.splitlines() if "skipAfter:MODSEC_WAF_ANON_END" in l and "REQUEST_FILENAME" in l][0]
+    assert "\\\\/checkout" in scope and "t:lowercase" in scope
+
+
+def test_rate_static_skip_only_for_get_head_without_path_info(sites, ctx):
+    pre = generator.generate(full_cfg(), sites, ctx)["pre.conf"]
+    lines = pre.splitlines()
+    k = [i for i, l in enumerate(lines) if "id:4104003" in l][0]
+    assert '"@rx ^(?:GET|HEAD)$"' in lines[k]
+    assert generator.STATIC_RX in lines[k + 1] and generator.SCRIPT_SEGMENT_RX in lines[k + 2]
+    assert "setvar:tx.modsec_waf_static=1" in lines[k + 2]  # side effect on the last link
+    login = [l for l in lines if "setvar:tx.rllogin1=1" in l][0]
+    assert 'TX:MODSEC_WAF_STATIC "!@eq 1"' in login
+    script = re.compile(generator.SCRIPT_SEGMENT_RX)
+    static = re.compile(generator.STATIC_RX)
+    for path, is_static in [
+        ("/style.css", True),
+        ("/wp-login.php/x.css", False),
+        ("/index.php/a/b.js", False),
+        ("/img/logo.png", True),
+        ("/wp-login.php", False),
+    ]:
+        assert (bool(static.search(path)) and not script.search(path)) == is_static, path
+    cfg = full_cfg()
+    for r in cfg["rate_rules"]:
+        r["count_static"] = True
+    assert "id:4104003" not in generator.generate(cfg, sites, ctx)["pre.conf"]  # not needed when every rule counts all
