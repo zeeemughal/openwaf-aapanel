@@ -184,8 +184,8 @@ The Settings page (section *Country database*) lets you pick the database used f
 
 | Database | Updated | License | Notes |
 |---|---|---|---|
-| **ip-location-db user-country** (default) | daily | public domain (PDDL) | Built from internet routing data and the locations networks publish themselves (RFC 8805 geofeeds), so mobile, Apple iCloud Private Relay and cloud networks are usually located correctly. |
-| **DB-IP Lite** | monthly | CC BY 4.0 | The database used up to v1.4. |
+| **[ip-location-db](https://github.com/sapics/ip-location-db) user-country** (default) | daily | public domain (PDDL) | Built from internet routing data and the locations networks publish themselves (RFC 8805 geofeeds), so mobile, Apple iCloud Private Relay and cloud networks are usually located correctly. |
+| **[DB-IP Lite](https://db-ip.com)** | monthly | CC BY 4.0 | The database used up to v1.4. |
 
 Each server downloads the chosen database itself and checks for a new version daily. A failed download keeps the
 database in use and shows the error in Settings; there is no automatic fallback to the other database.
@@ -198,14 +198,16 @@ user-country matched 100%, DB-IP Lite 45% (Pakistan 0%, UK 17%).
 
 | Type | Covers | Source |
 |---|---|---|
-| **Tor** | Tor exit nodes | Tor Project exit list |
+| **Tor** | Tor exit nodes | [Tor Project](https://www.torproject.org) [exit list](https://check.torproject.org/torbulkexitlist) |
 | **VPN** | Commercial VPN providers (includes Apple iCloud Private Relay unless allowed) | [X4BNet lists_vpn](https://github.com/X4BNet/lists_vpn) (MIT) |
-| **Datacenter** | Cloud and hosting networks — AWS, Google Cloud, Azure, OVH, Hetzner, DigitalOcean… (includes the VPN list) | X4BNet lists_vpn (MIT) |
+| **Datacenter** | Cloud and hosting networks — AWS, Google Cloud, Azure, OVH, Hetzner, DigitalOcean… (includes the VPN list) | [X4BNet lists_vpn](https://github.com/X4BNet/lists_vpn) (MIT) |
 
 Each type is **Off / Monitor / Block**. Like country and IP rules they apply in Monitor mode too. Optional allowances
-(ticked by default): **Google and Bing crawlers** (they run in Google / Microsoft datacenters) and **Apple iCloud Private
-Relay** (normal iPhone / Safari users). Scope: whole sites, or only the paths you list (e.g. `/wp-login.php`), with sites
-you can exclude. Lists are downloaded by each server and updated daily (about 7 MB); a missing list is simply skipped.
+(ticked by default): **Google and Bing crawlers** ([Google](https://developers.google.com/search/apis/ipranges/googlebot.json) /
+[Bing](https://www.bing.com/toolbox/bingbot.json) published ranges; they run in Google / Microsoft datacenters) and
+**Apple iCloud Private
+Relay** ([Apple's published ranges](https://mask-api.icloud.com/egress-ip-ranges.csv); normal iPhone / Safari users). Scope: whole sites, or only the paths you list (e.g. `/wp-login.php`), with sites
+you can exclude. Lists are downloaded by each server and updated daily (about 1.5 MB after merging); a missing list is simply skipped.
 Detection is network-based and approximate: corporate VPNs and cloud desktops can be caught, and **residential proxies
 are not detected** (that needs a paid feed).
 
@@ -286,9 +288,22 @@ request. Security issues: see [SECURITY.md](SECURITY.md). Changes per version: [
 
 OpenWAF for aaPanel is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE).
 
-It builds on [ModSecurity](https://github.com/owasp-modsecurity/ModSecurity) and the
-[OWASP Core Rule Set](https://github.com/coreruleset/coreruleset) (both Apache-2.0), and uses
-the country databases [ip-location-db](https://github.com/sapics/ip-location-db) user-country (PDDL) or
-[IP Geolocation by DB-IP](https://db-ip.com) (CC BY 4.0), and the Tor Project exit list and
-[X4BNet lists_vpn](https://github.com/X4BNet/lists_vpn) (MIT). It is an independent project, not affiliated with
-aaPanel, OWASP, Trustwave, DB-IP or the list maintainers.
+It is an independent project, not affiliated with aaPanel, OWASP, Trustwave, DB-IP or any of the data providers below.
+
+### Data sources & credits
+
+OpenWAF is built on the work of these projects. Thank you!
+
+| Used for | Project | License |
+|---|---|---|
+| WAF engine | [ModSecurity](https://github.com/owasp-modsecurity/ModSecurity) | Apache-2.0 |
+| Attack rules | [OWASP Core Rule Set](https://coreruleset.org) ([GitHub](https://github.com/coreruleset/coreruleset)) | Apache-2.0 |
+| Country database (default) | [ip-location-db](https://github.com/sapics/ip-location-db) *user-country* by sapics | PDDL (public domain) |
+| Country database (optional) | [IP Geolocation by DB-IP](https://db-ip.com) — [IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) | CC BY 4.0 |
+| VPN and datacenter lists | [X4BNet lists_vpn](https://github.com/X4BNet/lists_vpn) by [X4B](https://www.x4b.net) | MIT |
+| Tor exit nodes | [Tor Project](https://www.torproject.org) — [bulk exit list](https://check.torproject.org/torbulkexitlist) | published by the Tor Project |
+| Google crawler allowance | [Googlebot IP ranges](https://developers.google.com/search/apis/ipranges/googlebot.json) ([how Google verifies crawlers](https://developers.google.com/search/docs/crawling-indexing/verifying-googlebot)) | published by Google |
+| Bing crawler allowance | [Bingbot IP ranges](https://www.bing.com/toolbox/bingbot.json) | published by Microsoft |
+| iCloud Private Relay allowance | [Apple iCloud Private Relay egress ranges](https://mask-api.icloud.com/egress-ip-ranges.csv) ([Apple: prepare your network for Private Relay](https://developer.apple.com/support/prepare-your-network-for-icloud-private-relay)) | published by Apple |
+
+The data is downloaded by each server at runtime and is not part of this repository.

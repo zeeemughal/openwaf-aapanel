@@ -883,8 +883,8 @@
                     return esc(l.title) + ': ' + (l.entries ? num(l.entries) + (l.updated ? ' (' + new Date(l.updated * 1000).toLocaleDateString() + ')' : '') : 'not downloaded');
                 }).join(' &middot; ') + (d.updating ? ' <span class="mw-badge mw-b-orange">updating...</span>' : '')
                 + ' &nbsp;<span class="mw-btn sm" id="mw-an-upd">Update lists</span>'
-                + '<div class="mw-help">Updated daily. Sources: Tor Project exit list; <a class="mw-link" href="https://github.com/X4BNet/lists_vpn" target="_blank" rel="noopener">X4BNet lists_vpn</a> (MIT); '
-                + 'Google and Microsoft crawler ranges; Apple iCloud Private Relay egress ranges. VPN / datacenter detection is network-based and approximate; '
+                + '<div class="mw-help">Updated daily. Sources: <a class="mw-link" href="https://www.torproject.org" target="_blank" rel="noopener">Tor Project</a> exit list; <a class="mw-link" href="https://github.com/X4BNet/lists_vpn" target="_blank" rel="noopener">X4BNet lists_vpn</a> (MIT); '
+                + '<a class="mw-link" href="https://developers.google.com/search/apis/ipranges/googlebot.json" target="_blank" rel="noopener">Google</a> and <a class="mw-link" href="https://www.bing.com/toolbox/bingbot.json" target="_blank" rel="noopener">Bing</a> crawler ranges; <a class="mw-link" href="https://developer.apple.com/support/prepare-your-network-for-icloud-private-relay" target="_blank" rel="noopener">Apple iCloud Private Relay</a> egress ranges. VPN / datacenter detection is network-based and approximate; '
                 + 'residential proxies are not detected.</div></span>'
                 + '</div>';
             $body.html(h);
