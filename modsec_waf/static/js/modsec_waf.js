@@ -843,6 +843,26 @@
     }
 
     /* ---------------------------------------------------------------- anonymous networks */
+    /* list status + download button, shown at the top of the VPN & Datacenter page */
+    function anonListsBar(d) {
+        var got = d.lists.filter(function (l) { return l.entries; }), last = 0;
+        got.forEach(function (l) { last = Math.max(last, l.updated || 0); });
+        if (d.updating) {
+            return '<div id="mw-an-bar" style="margin:0 0 10px"><span class="mw-badge mw-b-orange">downloading...</span> '
+                + 'Downloading the network lists - this page refreshes when they are ready.</div>';
+        }
+        if (!got.length) {
+            return '<div class="mw-alert warn" id="mw-an-bar">The network lists have not been downloaded yet (about 1.5 MB, takes a few seconds). '
+                + '<span class="mw-btn sm pri" id="mw-an-upd">Download now</span></div>';
+        }
+        var missing = d.lists.length - got.length;
+        return '<div id="mw-an-bar" style="margin:0 0 10px">Lists updated <b>' + (last ? new Date(last * 1000).toLocaleDateString() : '-') + '</b>'
+            + (missing ? ' <span class="mw-badge mw-b-orange">' + missing + ' missing</span>' : '')
+            + ' &nbsp;<span class="mw-btn sm" id="mw-an-upd">Update now</span>'
+            + tip('Updated automatically every day. VPN and datacenter detection is network-based and approximate: corporate VPNs and cloud desktops can be '
+                + 'caught, and residential proxies are not detected.') + '</div>';
+    }
+
     function anonPage() {
         api('get_anon', {}, function (d) {
             var c = d.config, cats = c.categories || {}, L = {};
@@ -855,6 +875,7 @@
             var h = '<div class="mw-title">VPN &amp; Datacenter</div>'
                 + '<div class="mw-help" style="margin-top:0">Block or monitor traffic from anonymous networks. Like country and IP rules these apply in Monitor mode too. '
                 + 'Start with <b>Monitor</b> and check <i>Attack Logs</i> (types Tor / VPN / Datacenter) before blocking.</div>'
+                + anonListsBar(d)
                 + '<table class="mw-tbl" style="margin-bottom:12px"><thead><tr><th style="width:170px">Network type</th><th>What it covers</th><th style="width:110px">List</th><th style="width:140px">Action</th></tr></thead><tbody>';
             ['tor', 'vpn', 'datacenter'].forEach(function (k) {
                 var l = L[k] || {};
@@ -879,16 +900,11 @@
                     return '<option' + (+c.status === s ? ' selected' : '') + '>' + s + '</option>';
                 }).join('') + '</select></span>'
                 + '<span class="l"></span><span class="r"><span class="mw-btn pri" id="mw-an-save">Save</span></span>'
-                + '<span class="l">Lists</span><span class="r">' + d.lists.map(function (l) {
-                    return esc(l.title) + ': ' + (l.entries ? num(l.entries) + (l.updated ? ' (' + new Date(l.updated * 1000).toLocaleDateString() + ')' : '') : 'not downloaded');
-                }).join(' &middot; ') + (d.updating ? ' <span class="mw-badge mw-b-orange">updating...</span>' : '')
-                + ' &nbsp;<span class="mw-btn sm" id="mw-an-upd">Update lists</span>'
-                + '<div class="mw-help">Updated daily. Sources: <a class="mw-link" href="https://www.torproject.org" target="_blank" rel="noopener">Tor Project</a> exit list; <a class="mw-link" href="https://github.com/X4BNet/lists_vpn" target="_blank" rel="noopener">X4BNet lists_vpn</a> (MIT); '
-                + '<a class="mw-link" href="https://developers.google.com/search/apis/ipranges/googlebot.json" target="_blank" rel="noopener">Google</a> and <a class="mw-link" href="https://www.bing.com/toolbox/bingbot.json" target="_blank" rel="noopener">Bing</a> crawler ranges; <a class="mw-link" href="https://developer.apple.com/support/prepare-your-network-for-icloud-private-relay" target="_blank" rel="noopener">Apple iCloud Private Relay</a> egress ranges. VPN / datacenter detection is network-based and approximate; '
-                + 'residential proxies are not detected.</div></span>'
                 + '</div>';
             $body.html(h);
-            $('#mw-an-upd').on('click', function () { api('update_anon', {}, function (r) { done(r); }); });
+            $body.append('<div class="mw-help" style="margin-top:14px">Sources: <a class="mw-link" href="https://www.torproject.org" target="_blank" rel="noopener">Tor Project</a> &middot; <a class="mw-link" href="https://github.com/X4BNet/lists_vpn" target="_blank" rel="noopener">X4BNet lists_vpn</a> (MIT) &middot; <a class="mw-link" href="https://developers.google.com/search/apis/ipranges/googlebot.json" target="_blank" rel="noopener">Google</a> &middot; <a class="mw-link" href="https://www.bing.com/toolbox/bingbot.json" target="_blank" rel="noopener">Bing</a> &middot; <a class="mw-link" href="https://developer.apple.com/support/prepare-your-network-for-icloud-private-relay" target="_blank" rel="noopener">Apple iCloud Private Relay</a></div>');
+            $body.find('#mw-an-upd').on('click', function () { api('update_anon', {}, function (r) { done(r, anonPage); }); });
+            if (d.updating) setTimeout(function () { if ($body.find('#mw-an-bar').length) anonPage(); }, 5000);   /* refresh until the download is done */
             $('#mw-an-save').on('click', function () {
                 var args = { allow_crawlers: $('#mw-an-crawl').is(':checked') ? 1 : 0, allow_relay: $('#mw-an-relay').is(':checked') ? 1 : 0,
                     anon_paths: $('#mw-an-paths').val(), status: $('#mw-an-st').val(),
