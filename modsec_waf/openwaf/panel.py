@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """The only place that talks to aaPanel's `public` module. Falls back to plain Python outside the panel."""
 
+from __future__ import annotations
+
 import os
 import subprocess
 import sys
+from typing import Sequence
 
 try:  # inside the panel process, or a cron script on a panel host
     if os.environ.get("OPENWAF_NO_PANEL"):
@@ -20,7 +23,7 @@ from . import paths
 from .util import open_log
 
 
-def shell(cmd):
+def shell(cmd: str) -> str:
     if public:
         out = public.ExecShell(cmd)
         return (out[0] or "") + (out[1] or "")
@@ -28,12 +31,13 @@ def shell(cmd):
     return p.stdout.decode("utf-8", "replace")
 
 
-def script_running(name):
+def script_running(name: str) -> bool:
     """Is lib/<name> (e.g. "geo.py", "build_modsec.sh") running? The [x] keeps pgrep from matching its own shell."""
-    return bool(shell(f"pgrep -f '[m]odsec_waf/lib/{name}' || true").strip())
+    out = shell(f"pgrep -f '[m]odsec_waf/lib/{name}' 2>/dev/null || true")
+    return any(line.strip().isdigit() for line in out.splitlines())  # pids only: an error message is not a match
 
 
-def start_script(name, args=(), log=None):
+def start_script(name: str, args: Sequence[str] = (), log: str | None = None) -> None:
     """Start lib/<name> detached (own session, survives the panel), output to `log` (no shell, no symlink following)."""
     exe = ["bash"] if name.endswith(".sh") else [paths.PANEL_PY]
     out = open_log(log, truncate=True) if log else subprocess.DEVNULL
@@ -52,12 +56,12 @@ def start_script(name, args=(), log=None):
             os.close(out)
 
 
-def write_log(msg):
+def write_log(msg: str) -> None:
     if public:
         public.WriteLog("OpenWAF", msg)
 
 
-def random_id(n=8):
+def random_id(n: int = 8) -> str:
     if public:
         return public.GetRandomString(n)
     import random
@@ -66,21 +70,21 @@ def random_id(n=8):
     return "".join(random.choice(string.ascii_letters + string.digits) for _ in range(n))
 
 
-def tail(path, lines):
+def tail(path: str, lines: int) -> str:
     if public:
         return public.GetNumLines(path, lines)
     with open(path, errors="replace") as f:
         return "".join(f.readlines()[-lines:])
 
 
-def webserver():
+def webserver() -> str:
     try:
         return public.GetWebServer() if public else "apache"
     except Exception:
         return "apache"
 
 
-def reload_apache():
+def reload_apache() -> None:
     """Graceful reload through the panel when available (it knows its own service scripts)."""
     if public:
         public.serviceReload()
@@ -90,12 +94,12 @@ def reload_apache():
         shell(paths.APACHE + "/bin/apachectl -k graceful")
 
 
-def sites():
+def sites() -> dict:
     """{site name: {"id", "domains": [...]}} from the panel database."""
     if not public:
         return {}
     rows = public.M("sites").field("id,name").order("id asc").select()
-    out = {}
+    out: dict = {}
     if not isinstance(rows, list):
         return out
     for s in rows:

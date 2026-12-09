@@ -27,7 +27,7 @@ sys.path.insert(0, _HERE)
 # Bound by _bind() below: the openwaf package is (re)imported when its files change on disk. Declared here so the
 # names are known to readers and linters; None until the first _bind().
 VERSION = CATEGORIES = None
-anon = collector = config = countries = engine = geo = panel = paths = stats = watchdog = V = util = None
+anon = collector = config = countries = engine = geo = panel = paths = rules = stats = watchdog = V = util = None
 arg = err = norm_ip = ok = to_bool = to_int = None
 
 
@@ -43,12 +43,14 @@ def _bind():
     except (OSError, ValueError):
         stamp = None
     cached = sys.modules.get("openwaf")
-    if cached is not None and getattr(cached, "_loaded_stamp", None) == stamp and globals().get("config") is not None:
-        return
-    for name in [n for n in sys.modules if n == "openwaf" or n.startswith("openwaf.")]:
-        del sys.modules[name]
+    fresh = cached is not None and getattr(cached, "_loaded_stamp", None) == stamp
+    if fresh and globals().get("config") is not None:
+        return  # bound and up to date
+    if not fresh:  # changed on disk (or never loaded by us): drop the old modules and import again
+        for name in [n for n in sys.modules if n == "openwaf" or n.startswith("openwaf.")]:
+            del sys.modules[name]
     import openwaf
-    from openwaf import anon, collector, config, countries, engine, geo, panel, paths, stats, watchdog
+    from openwaf import anon, collector, config, countries, engine, geo, panel, paths, rules, stats, watchdog
     from openwaf import validate
     from openwaf import util
 
@@ -61,6 +63,7 @@ def _bind():
         geo=geo,
         panel=panel,
         paths=paths,
+        rules=rules,
         stats=stats,
         watchdog=watchdog,
         countries=countries,
@@ -101,6 +104,7 @@ class modsec_waf_main:
         for d in (paths.DATA_DIR, paths.CONF_DIR, paths.STATE_DIR, paths.DATA_DIR + "/db", paths.GEO_DIR):
             os.makedirs(d, exist_ok=True)
         util.secure_root_dir(paths.LOG_DIR)  # also migrates installs from before 1.6 (directory owned by www)
+        util.setup_logging(paths.LOG_DIR)
 
     # ------------------------------------------------------------------ helpers
     def _sites(self):
@@ -127,7 +131,7 @@ class modsec_waf_main:
     # ------------------------------------------------------------------ status / engine
     def get_status(self, args):
         cfg = config.load()
-        build = engine.read_json(paths.STATE_DIR + "/build.json")
+        build = util.read_json(paths.STATE_DIR + "/build.json")
         r = {
             "version": VERSION,
             "webserver": panel.webserver(),
@@ -193,16 +197,11 @@ class modsec_waf_main:
     # ------------------------------------------------------------------ sites
     def get_sites(self, args):
         cfg = config.load()
-        counts = {}
         try:
-            db = collector.open_db()
-            for site, action, n in db.execute(
-                "SELECT site, action, COUNT(*) FROM events WHERE ts>=? GROUP BY site, action", (int(time.time()) - 86400,)
-            ):
-                counts.setdefault(site, {})[action] = n
-            db.close()
-        except Exception:
-            pass
+            counts = stats.site_counts_24h()
+        except sqlite3.Error as e:
+            LOG.warning("site counts unavailable: %s", e)
+            counts = {}
         out = []
         for name, s in self._sites().items():
             sc = cfg["sites"].get(name, {})
@@ -230,10 +229,9 @@ class modsec_waf_main:
             "enabled": cfg["enabled"],
             "global_threshold": cfg["inbound_threshold"],
             "global_monitor_until": cfg.get("monitor_until", 0),
+            "monitor_days": [d for d in config.MONITOR_DAYS if d],
             "now": int(time.time()),
         }
-
-    MONITOR_DAYS = (0, 3, 7, 14, 30)
 
     def _monitor_until(self, args, mode, current=0):
         """monitor_days: 0 = until changed, N = switch to Protection after N days, 'keep' = keep the current deadline."""
@@ -243,7 +241,7 @@ class modsec_waf_main:
         if days == "keep":
             return int(current or 0)
         days = to_int(days, 0)
-        if days not in self.MONITOR_DAYS:
+        if days not in config.MONITOR_DAYS:
             return None
         return int(time.time()) + days * 86400 if days else 0
 
@@ -276,6 +274,7 @@ class modsec_waf_main:
     def get_config(self, args):
         cfg = config.load()
         cfg["limits"] = {k: list(v) for k, v in config.LIMITS.items()}
+        cfg["monitor_days"] = [d for d in config.MONITOR_DAYS if d]
         cfg["category_info"] = [{"key": c[0], "title": c[1], "desc": c[2]} for c in CATEGORIES]
         custom = paths.CONF_DIR + "/custom.conf"
         cfg["custom_rules"] = util.read_text(custom, "")
@@ -314,7 +313,7 @@ class modsec_waf_main:
                 for c in CATEGORIES:
                     if c[0] in cats:
                         cfg["categories"][c[0]] = bool(cats[c[0]])
-            except Exception:
+            except (ValueError, TypeError, AttributeError):
                 return err("Invalid categories")
         return self._save_apply(cfg, "Global settings saved")
 
@@ -374,27 +373,11 @@ class modsec_waf_main:
 
     # ------------------------------------------------------------------ country
     def get_country(self, args):
-        import json
-
         cfg = config.load()
-        codes, have = [], set()
-        try:
-            with open("/www/server/panel/BTPanel/static/js/countryCode.json") as f:
-                for c in json.load(f):
-                    if c.get("ab") and c["ab"].upper() not in have:  # aaPanel's file lists LC and VC twice
-                        codes.append({"code": c["ab"].upper(), "name": c.get("country_name_en", c["ab"])})
-                        have.add(c["ab"].upper())
-        except Exception:
-            pass
+        codes = countries.country_list(paths.COUNTRY_CODES_JSON, paths.GEO_DIR + "/cc")
         ready = os.path.isdir(paths.GEO_DIR + "/cc")
-        if ready:
-            for fn in os.listdir(paths.GEO_DIR + "/cc"):
-                cc = fn.split(".")[0].upper()
-                if cc not in have and V.COUNTRY_RE.match(cc):
-                    codes.append({"code": cc, "name": cc})
-        codes.sort(key=lambda x: x["name"])
-        names = dict((c["code"], c["name"]) for c in codes)
-        sites, per_site, total = self._sites(), [], 0
+        names = {c["code"]: c["name"] for c in codes}
+        sites, per_site = self._sites(), []
         for name in sorted(sites):
             e = countries.effective(cfg, name)
             s = (cfg.get("country_sites") or {}).get(name) or {}
@@ -411,13 +394,7 @@ class modsec_waf_main:
                     "summary": countries.describe(e, names),
                 }
             )
-        try:
-            for fn in os.listdir(paths.CONF_DIR):
-                if fn.startswith("geo") and fn.endswith(".txt"):
-                    with open(os.path.join(paths.CONF_DIR, fn)) as fh:
-                        total += sum(1 for _ in fh)
-        except OSError:
-            pass
+        total = countries.ranges_loaded(paths.CONF_DIR)
         built_source, built_version = geo.installed()
         return {
             "config": cfg["country"],
@@ -564,7 +541,8 @@ class modsec_waf_main:
         cfg = config.load()
         try:
             recent = stats.recently_limited(cfg["rate_rules"])
-        except Exception:
+        except sqlite3.Error as e:
+            LOG.warning("recently limited clients unavailable: %s", e)
             recent = []
         return {
             "rules": cfg["rate_rules"],
@@ -580,21 +558,13 @@ class modsec_waf_main:
         cfg = config.load()
         rid = (arg(args, "rule_id", "") or "").strip()
         name = (arg(args, "rule_name", "") or "").strip()
-        if not V.RATE_NAME_RE.match(name):
-            return err("Name: 1-60 letters, digits, spaces, - _ . ( ) /")
-        if any(r["name"] == name and r["id"] != rid for r in cfg["rate_rules"]):
-            return err("A rule with this name already exists")
-        sites = self._sites()
         site = arg(args, "site_name", "") or ""
         # NB: not called "path" - aaPanel rewrites any parameter named `path` (\ -> /, // -> /) as if it were a file path
         path = (arg(args, "rule_path", "") or "").strip()
         match = arg(args, "match", "prefix") if path else ""
-        if path:
-            e = V.check_url(path, match, site, sites)
-            if e:
-                return err(e)
-        elif site and site not in sites:
-            return err("Unknown site")
+        e = rules.check_rule_name(cfg["rate_rules"], name, rid) or rules.check_scope(site, path, match, self._sites())
+        if e:
+            return err(e)
         methods = [m for m in re.split(r"[\s,]+", (arg(args, "methods", "") or "").upper()) if m]
         if any(m not in V.RATE_METHODS for m in methods):
             return err("Invalid HTTP method")
@@ -621,42 +591,27 @@ class modsec_waf_main:
             "penalty": 0 if action == "count" else to_int(arg(args, "penalty", 0), 0, 0, 86400 * 30),
             "status": to_int(arg(args, "status", 429), 429, 400, 599),
         }
-        if not re.match(r"^[A-Za-z0-9]{1,16}$", rule["id"]):
-            return err("Invalid rule id")
-        rules = cfg["rate_rules"]
-        for k, r in enumerate(rules):
-            if r["id"] == rule["id"]:
-                rules[k] = rule
-                break
-        else:
-            if len(rules) >= 50:
-                return err("Maximum 50 rate rules")
-            rules.append(rule)
+        e = rules.upsert(cfg["rate_rules"], rule, rules.MAX_RATE_RULES, "rate rules")
+        if e:
+            return err(e)
         return self._save_apply(cfg, f"Rate rule '{name}' saved")
 
     @_locked
     def del_rate_rule(self, args):
-        rid = arg(args, "rule_id", "")
         cfg = config.load()
-        cfg["rate_rules"] = [r for r in cfg["rate_rules"] if r["id"] != rid]
+        cfg["rate_rules"] = rules.delete_rule(cfg["rate_rules"], arg(args, "rule_id", ""))
         return self._save_apply(cfg, "Rate rule removed")
 
     @_locked
     def toggle_rate_rule(self, args):
-        rid = arg(args, "rule_id", "")
         cfg = config.load()
-        for r in cfg["rate_rules"]:
-            if r["id"] == rid:
-                r["enabled"] = to_bool(arg(args, "enabled", "0"))
-                return self._save_apply(cfg, "Rate rule '{}' {}".format(r["name"], "enabled" if r["enabled"] else "disabled"))
-        return err("Rule not found")
+        r = rules.toggle_rule(cfg["rate_rules"], arg(args, "rule_id", ""), to_bool(arg(args, "enabled", "0")))
+        if not r:
+            return err("Rule not found")
+        return self._save_apply(cfg, "Rate rule '{}' {}".format(r["name"], "enabled" if r["enabled"] else "disabled"))
 
     def clear_cc_bans(self, args):
-        d = paths.DATA_DIR + "/data"
-        if os.path.isdir(d):
-            for fn in os.listdir(d):
-                if re.match(r"^[\w\-]+-ip\.(dir|pag)$", fn):
-                    os.remove(os.path.join(d, fn))
+        engine.clear_rate_counters()
         panel.write_log("Rate limit counters reset")
         return ok("All rate-limit counters and bans reset")
 
@@ -668,27 +623,20 @@ class modsec_waf_main:
     @_locked
     def save_access_rule(self, args):
         cfg = config.load()
-        rules = list(cfg.get("access_rules") or [])
+        cfg["access_rules"] = cfg.get("access_rules") or []
         rid = (arg(args, "rule_id", "") or "").strip()
         name = (arg(args, "rule_name", "") or "").strip()
-        if not V.RATE_NAME_RE.match(name):
-            return err("Name: 1-60 letters, digits, spaces, - _ . ( ) /")
-        if any(r["name"] == name and r["id"] != rid for r in rules):
-            return err("A rule with this name already exists")
         action = arg(args, "rule_action", "only")
-        if action not in V.ACCESS_ACTIONS:
-            return err("Invalid action")
-        sites = self._sites()
         site = arg(args, "site_name", "") or ""
         # NB: not called "path" - aaPanel rewrites any parameter named `path` (\ -> /, // -> /)
         path = (arg(args, "rule_path", "") or "").strip()
         match = arg(args, "match", "prefix") if path else ""
-        if path:
-            e = V.check_url(path, match, site, sites)
-            if e:
-                return err(e)
-        elif site and site not in sites:
-            return err("Unknown site")
+        e = rules.check_rule_name(cfg["access_rules"], name, rid)
+        if not e and action not in V.ACCESS_ACTIONS:
+            e = "Invalid action"
+        e = e or rules.check_scope(site, path, match, self._sites())
+        if e:
+            return err(e)
         ips, bad = V.parse_ips(arg(args, "ips", ""))
         if bad:
             return err("Invalid IP / CIDR: " + ", ".join(bad[:10]))
@@ -711,35 +659,24 @@ class modsec_waf_main:
             "status": to_int(arg(args, "status", 403), 403, 400, 599),
             "note": (arg(args, "note", "") or "")[:200],
         }
-        if not re.match(r"^[A-Za-z0-9]{1,16}$", rule["id"]):
-            return err("Invalid rule id")
-        for k, r in enumerate(rules):
-            if r["id"] == rule["id"]:
-                rules[k] = rule
-                break
-        else:
-            if len(rules) >= 199:
-                return err("Maximum 199 access rules")
-            rules.append(rule)
-        cfg["access_rules"] = rules
+        e = rules.upsert(cfg["access_rules"], rule, rules.MAX_ACCESS_RULES, "access rules")
+        if e:
+            return err(e)
         return self._save_apply(cfg, f"Access rule '{name}' saved")
 
     @_locked
     def del_access_rule(self, args):
-        rid = arg(args, "rule_id", "")
         cfg = config.load()
-        cfg["access_rules"] = [r for r in cfg.get("access_rules", []) if r["id"] != rid]
+        cfg["access_rules"] = rules.delete_rule(cfg.get("access_rules") or [], arg(args, "rule_id", ""))
         return self._save_apply(cfg, "Access rule removed")
 
     @_locked
     def toggle_access_rule(self, args):
-        rid = arg(args, "rule_id", "")
         cfg = config.load()
-        for r in cfg.get("access_rules", []):
-            if r["id"] == rid:
-                r["enabled"] = to_bool(arg(args, "enabled", "0"))
-                return self._save_apply(cfg, "Access rule '{}' {}".format(r["name"], "enabled" if r["enabled"] else "disabled"))
-        return err("Rule not found")
+        r = rules.toggle_rule(cfg.get("access_rules") or [], arg(args, "rule_id", ""), to_bool(arg(args, "enabled", "0")))
+        if not r:
+            return err("Rule not found")
+        return self._save_apply(cfg, "Access rule '{}' {}".format(r["name"], "enabled" if r["enabled"] else "disabled"))
 
     # ------------------------------------------------------------------ anonymous networks (Tor / VPN / datacenter)
     def get_anon(self, args):
@@ -877,17 +814,13 @@ class modsec_waf_main:
         return d if d else err("Not found")
 
     def export_logs(self, args):
-        fn = "/www/server/panel/temp/openwaf_logs_{}.csv".format(time.strftime("%Y%m%d_%H%M%S"))
+        fn = os.path.join(paths.PANEL_TEMP, "openwaf_logs_{}.csv".format(time.strftime("%Y%m%d_%H%M%S")))
         with open(fn, "w") as f:
             f.write(stats.export_csv(args, self._sites()))
         return ok(fn)
 
     def clear_logs(self, args):
-        db = collector.open_db()
-        db.execute("DELETE FROM events")
-        db.commit()
-        db.execute("VACUUM")
-        db.close()
+        collector.clear_events()
         panel.write_log("Attack logs cleared")
         return ok("Logs cleared")
 

@@ -12,6 +12,7 @@ STATE_DIR = DATA_DIR + "/state"
 LOG_DIR = DATA_DIR + "/logs"
 DB_FILE = DATA_DIR + "/db/waf.db"
 GEO_DIR = DATA_DIR + "/geo"
+ANON_DIR = DATA_DIR + "/anon"
 CONFIG_FILE = DATA_DIR + "/config.json"
 CRS_DIR = DATA_DIR + "/crs/current"
 # LOG_DIR is root-owned (0750): Apache opens audit.log in its root parent process; everything else there is written by
@@ -27,4 +28,8 @@ LOCK_FILE = STATE_DIR + "/openwaf.lock"  # settings read-modify-write + apply (c
 MODULE_SO = APACHE + "/modules/mod_security2.so"
 HTTPD = APACHE + "/bin/httpd"
 INCLUDE_FILE = os.environ.get("OPENWAF_INCLUDE", "/www/server/panel/vhost/apache/0.modsec_waf.conf")
-PANEL_PY = "/www/server/panel/pyenv/bin/python3"
+# aaPanel itself (paths in lib/build_modsec.sh and install.sh mirror DATA_DIR / APACHE / PANEL_PY: keep the three in sync)
+PANEL_DIR = "/www/server/panel"
+PANEL_PY = PANEL_DIR + "/pyenv/bin/python3"
+PANEL_TEMP = PANEL_DIR + "/temp"  # files the panel lets the user download
+COUNTRY_CODES_JSON = PANEL_DIR + "/BTPanel/static/js/countryCode.json"  # aaPanel's country names
