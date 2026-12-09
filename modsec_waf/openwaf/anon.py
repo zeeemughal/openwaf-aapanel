@@ -8,7 +8,7 @@ Sources (downloaded by each server, never bundled):
   crawlers    Google + Bing published crawler IP ranges (exemption)
   relay       Apple iCloud Private Relay egress ranges (exemption)
 
-  anon.py update    download all lists (keeps the old file when a download fails), then re-apply the config
+  anon.py update [--log FILE]   download all lists (keeps the old file when a download fails), then re-apply the config
 """
 
 import csv
@@ -21,7 +21,7 @@ import time
 import urllib.request
 
 from . import paths
-from .util import norm_ip
+from .util import norm_ip, pop_log_arg, redirect_output
 
 ANON_DIR = paths.DATA_DIR + "/anon"
 X4B = "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/{}/{}.txt"
@@ -180,6 +180,10 @@ def in_use(cfg):
 
 
 def main(argv):
+    argv = list(argv)
+    log_file = pop_log_arg(argv)
+    if log_file:
+        redirect_output(log_file)
     if len(argv) > 1 and argv[1] == "update":
         from . import config, engine
 

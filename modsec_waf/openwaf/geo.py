@@ -23,6 +23,7 @@ import urllib.request
 from functools import lru_cache
 
 from . import paths
+from .util import pop_log_arg, redirect_output
 
 GEO_DIR = paths.GEO_DIR
 GEO_DB = GEO_DIR + "/geo.db"
@@ -271,6 +272,10 @@ def regenerate_config():
 
 
 def main(argv):
+    argv = list(argv)
+    log_file = pop_log_arg(argv)
+    if log_file:
+        redirect_output(log_file)
     if len(argv) > 1 and argv[1] == "update":
         from . import config
 

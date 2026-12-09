@@ -63,6 +63,7 @@ def _bind():
         ok=util.ok,
         to_bool=util.to_bool,
         to_int=util.to_int,
+        util=util,
     )
 
 
@@ -72,8 +73,9 @@ _bind()
 class modsec_waf_main:
     def __init__(self):
         _bind()
-        for d in (paths.DATA_DIR, paths.CONF_DIR, paths.STATE_DIR, paths.LOG_DIR, paths.DATA_DIR + "/db", paths.GEO_DIR):
+        for d in (paths.DATA_DIR, paths.CONF_DIR, paths.STATE_DIR, paths.DATA_DIR + "/db", paths.GEO_DIR):
             os.makedirs(d, exist_ok=True)
+        util.secure_root_dir(paths.LOG_DIR)  # also migrates installs from before 1.6 (directory owned by www)
 
     # ------------------------------------------------------------------ helpers
     def _sites(self):
@@ -116,7 +118,7 @@ class modsec_waf_main:
             "geo_built_source": geo.installed()[0],
             "geo_sources": geo.SOURCES,
             "geo_error": geo.last_error(),
-            "geo_running": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip()),
+            "geo_running": panel.script_running("geo.py"),
             "building": engine.build_running(),
             "build": build,
             "enabled": bool(cfg.get("enabled")) and os.path.exists(paths.INCLUDE_FILE),
@@ -141,12 +143,12 @@ class modsec_waf_main:
         what = arg(args, "what", "all")
         if what not in ("all", "module", "crs"):
             what = "all"
-        panel.shell(f"nohup bash {paths.PLUGIN_DIR}/lib/build_modsec.sh {what} > {paths.LOG_DIR}/build.log 2>&1 &")
+        panel.start_script("build_modsec.sh", [what], log=paths.BUILD_LOG)
         panel.write_log(f"Started engine build/update ({what})")
         return ok("Started. This takes a few minutes; progress is shown below.")
 
     def get_build_log(self, args):
-        f = paths.LOG_DIR + "/build.log"
+        f = paths.BUILD_LOG
         return {
             "running": engine.build_running(),
             "log": panel.tail(f, 200) if os.path.exists(f) else "",
@@ -392,7 +394,7 @@ class modsec_waf_main:
             "geo_ready": ready,
             "geo_built_source": built_source,
             "geo_name": geo.SOURCES.get(built_source, {}).get("name", ""),
-            "geo_running": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip()),
+            "geo_running": panel.script_running("geo.py"),
             "sites": per_site,
             "change_base": countries.change_base(cfg),
             "ranges_loaded": total,
@@ -457,14 +459,10 @@ class modsec_waf_main:
         return self._save_apply(cfg, f"Country rule for {site}: {countries.describe(countries.effective(cfg, site))}")
 
     def _start_geo_update(self, force=False):
-        panel.shell(
-            "nohup {} {}/lib/geo.py update{} > {}/geo.log 2>&1 &".format(
-                paths.PANEL_PY, paths.PLUGIN_DIR, " --force" if force else "", paths.LOG_DIR
-            )
-        )
+        panel.start_script("geo.py", ["update", "--force"] if force else ["update"], log=paths.GEO_LOG)
 
     def update_geo(self, args):
-        if panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip():
+        if panel.script_running("geo.py"):
             return err("The country database update is already running")
         self._start_geo_update(force=True)
         name = geo.SOURCES.get(config.load().get("geo_source", "dbip"), {}).get("name", "country database")
@@ -474,7 +472,7 @@ class modsec_waf_main:
         source = arg(args, "geo_source", "")
         if source not in geo.SOURCES:
             return err("Unknown country database")
-        if panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip():
+        if panel.script_running("geo.py"):
             return err("A country database update is running - try again in a minute")
         cfg = config.load()
         cfg["geo_source"] = source
@@ -718,7 +716,7 @@ class modsec_waf_main:
             "config": cfg["anon"],
             "lists": lists,
             "sites": sorted(self._sites()),
-            "updating": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/anon.py' || true").strip()),
+            "updating": panel.script_running("anon.py"),
         }
 
     def set_anon(self, args):
@@ -753,9 +751,9 @@ class modsec_waf_main:
         return self._save_apply(cfg, "Anonymous network rules saved")
 
     def update_anon(self, args):
-        if panel.shell("pgrep -f '[m]odsec_waf/lib/anon.py' || true").strip():
+        if panel.script_running("anon.py"):
             return err("An update is already running")
-        panel.shell(f"nohup {paths.PANEL_PY} {paths.PLUGIN_DIR}/lib/anon.py update > {paths.LOG_DIR}/anon.log 2>&1 &")
+        panel.start_script("anon.py", ["update"], log=paths.ANON_LOG)
         return ok("Downloading the lists in the background (about a minute)")
 
     # ------------------------------------------------------------------ exclusions
@@ -848,9 +846,9 @@ class modsec_waf_main:
 
     def get_text_log(self, args):
         files = {
-            "build": paths.LOG_DIR + "/build.log",
-            "geo": paths.LOG_DIR + "/geo.log",
-            "anon": paths.LOG_DIR + "/anon.log",
+            "build": paths.BUILD_LOG,
+            "geo": paths.GEO_LOG,
+            "anon": paths.ANON_LOG,
             "apache": engine.apache_error_log(),
         }
         f = files.get(arg(args, "log_name", "build"))

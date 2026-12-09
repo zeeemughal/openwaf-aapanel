@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
+import io
 import json
 import os
+import time
 import zlib
 
 import pytest
@@ -140,3 +142,17 @@ def test_body_over_limit_is_labelled(msg):
     }
     act, cat, rid, rmsg = collector.classify(entry, MODES)[:4]
     assert (act, cat, rid) == ("blocked", "Request body too large", "") and rmsg.startswith("Request body")
+
+
+def test_iter_lines_is_linear_and_keeps_partial_tail():
+    """200k short lines in 64 KB chunks: the old `buf = buf[nl+1:]` copied the whole buffer per line (quadratic)."""
+    lines = [b'{"n": %d}' % i for i in range(200000)]
+    data = b"\n".join(lines) + b"\n" + b'{"partial"'
+    t = time.time()
+    got = list(collector.iter_lines(io.BytesIO(data), chunk_size=65536))
+    assert time.time() - t < 5
+    assert [g[0] for g in got] == lines
+    assert got[-1][1] == len(data) - len(b'{"partial"')  # offset after the last complete line
+    f = io.BytesIO(b"abc\ndef")
+    f.seek(4)
+    assert list(collector.iter_lines(f)) == []  # resumes mid-file, partial line not returned

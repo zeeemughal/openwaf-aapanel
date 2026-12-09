@@ -5,16 +5,22 @@ Reads the ModSecurity JSON audit log incrementally and stores one row per transa
 Runs every minute from cron (lib/collector.py) and on demand when the panel shows logs.
 """
 
+import errno
 import fcntl
 import json
+import logging
 import os
 import re
 import sqlite3
 import time
 import zlib
+from contextlib import closing
 from datetime import datetime
 
 from . import paths
+from .util import open_nofollow
+
+LOG = logging.getLogger("openwaf.collector")
 
 STATE_FILE = paths.STATE_DIR + "/collector.json"
 LOCK_FILE = paths.STATE_DIR + "/collector.lock"
@@ -385,46 +391,81 @@ def run(quiet=False, block=True):
         lock.close()
 
 
+def iter_lines(f, chunk_size=1024 * 1024):
+    """Yield (complete line, offset after it) from a binary file object; a trailing partial line is not yielded.
+
+    Linear in the input: each chunk is scanned once and only the unfinished tail is carried over."""
+    pos = f.tell()
+    tail = b""
+    while True:
+        chunk = f.read(chunk_size)
+        if not chunk:
+            return
+        buf = tail + chunk if tail else chunk
+        start = 0
+        while True:
+            nl = buf.find(b"\n", start)
+            if nl < 0:
+                break
+            pos += nl + 1 - start
+            yield buf[start:nl], pos
+            start = nl + 1
+        tail = buf[start:]
+
+
+def _open_audit_log(path):
+    """Read-only file object for the audit log; refuses symlinks / anything but a regular file."""
+    return os.fdopen(open_nofollow(path, os.O_RDONLY), "rb")
+
+
+def _truncate_audit_log(path, read_stat):
+    """Truncate the audit log in place, but only the very file that was read (same inode, regular, one link)."""
+    fd = open_nofollow(path, os.O_WRONLY)
+    try:
+        now = os.fstat(fd)
+        if (now.st_dev, now.st_ino) != (read_stat.st_dev, read_stat.st_ino):
+            raise OSError(errno.ESTALE, "audit log was replaced", path)
+        os.ftruncate(fd, 0)
+    finally:
+        os.close(fd)
+
+
 def _run(quiet):
-    AUDIT_LOG = paths.AUDIT_LOG
-    if not os.path.exists(AUDIT_LOG):
+    audit_log = paths.AUDIT_LOG
+    if not os.path.lexists(audit_log):
         return 0
     st = _load_state()
     cfg = load_config()
-    s = os.stat(AUDIT_LOG)
-    offset = st.get("offset", 0)
-    if st.get("inode") != s.st_ino or s.st_size < offset:
-        offset = 0
-    if s.st_size == offset:
-        _maintenance(st, cfg)
-        _save_state(st)
-        return 0
     try:
-        from . import geo
+        f = _open_audit_log(audit_log)
+    except OSError as e:
+        LOG.error("not reading %s: %s", audit_log, e)
+        return 0
+    with f:
+        s = os.fstat(f.fileno())
+        offset = st.get("offset", 0)
+        if st.get("inode") != s.st_ino or s.st_size < offset:
+            offset = 0
+        if s.st_size == offset:
+            _maintenance(st, cfg)
+            _save_state(st)
+            return 0
+        try:
+            from . import geo
 
-        geo_lookup = geo.lookup
-    except Exception:
+            geo_lookup = geo.lookup
+        except ImportError:
 
-        def geo_lookup(ip):
-            return ""
+            def geo_lookup(ip):
+                return ""
 
-    db = open_db()
-    n = 0
-    dec = json.JSONDecoder()
-    with open(AUDIT_LOG, "rb") as f:
+        n = 0
+        dec = json.JSONDecoder()
         f.seek(offset)
-        buf = b""
-        while True:
-            chunk = f.read(1024 * 1024)
-            if not chunk:
-                break
-            buf += chunk
-            while True:
-                nl = buf.find(b"\n")
-                if nl < 0:
-                    break
-                line = buf[:nl].strip()
-                buf = buf[nl + 1 :]
+        with closing(open_db()) as db:
+            for raw, end in iter_lines(f):
+                offset = end
+                line = raw.strip()
                 if not line:
                     continue
                 try:
@@ -433,20 +474,18 @@ def _run(quiet):
                     continue
                 if store(db, entry, cfg, geo_lookup):
                     n += 1
-                if n and n % 500 == 0:
-                    db.commit()
-        offset = f.tell() - len(buf)
-    db.commit()
-    db.close()
-    st.update({"inode": s.st_ino, "offset": offset, "last_run": int(time.time())})
-    # rotate: once everything is read and the file is big, truncate it in place
-    try:
-        s2 = os.stat(AUDIT_LOG)
-        if s2.st_size >= ROTATE_BYTES and s2.st_size == offset:
-            os.truncate(AUDIT_LOG, 0)
-            st["offset"] = 0
-    except OSError:
-        pass
+                    if n % 500 == 0:
+                        db.commit()
+            db.commit()
+        st.update({"inode": s.st_ino, "offset": offset, "last_run": int(time.time())})
+        # rotate: once everything is read and the file is big, truncate it in place
+        try:
+            s2 = os.fstat(f.fileno())
+            if s2.st_size >= ROTATE_BYTES and s2.st_size == offset:
+                _truncate_audit_log(audit_log, s2)
+                st["offset"] = 0
+        except OSError as e:
+            LOG.error("not rotating %s: %s", audit_log, e)
     _maintenance(st, cfg)
     _save_state(st)
     if not quiet:

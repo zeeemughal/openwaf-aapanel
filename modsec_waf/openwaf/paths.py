@@ -14,7 +14,12 @@ DB_FILE = DATA_DIR + "/db/waf.db"
 GEO_DIR = DATA_DIR + "/geo"
 CONFIG_FILE = DATA_DIR + "/config.json"
 CRS_DIR = DATA_DIR + "/crs/current"
+# LOG_DIR is root-owned (0750): Apache opens audit.log in its root parent process; everything else there is written by
+# root (panel, cron), so the web server user must not be able to plant symlinks in it (see util.secure_root_dir).
 AUDIT_LOG = LOG_DIR + "/audit.log"
+BUILD_LOG = LOG_DIR + "/build.log"
+GEO_LOG = LOG_DIR + "/geo.log"
+ANON_LOG = LOG_DIR + "/anon.log"
 MODES_FILE = STATE_DIR + "/site_modes.json"
 ENGINE_STATE = STATE_DIR + "/engine.json"
 

@@ -17,6 +17,7 @@ except Exception:  # tests / CI
     public = None
 
 from . import paths
+from .util import open_log
 
 
 def shell(cmd):
@@ -25,6 +26,30 @@ def shell(cmd):
         return (out[0] or "") + (out[1] or "")
     p = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return p.stdout.decode("utf-8", "replace")
+
+
+def script_running(name):
+    """Is lib/<name> (e.g. "geo.py", "build_modsec.sh") running? The [x] keeps pgrep from matching its own shell."""
+    return bool(shell(f"pgrep -f '[m]odsec_waf/lib/{name}' || true").strip())
+
+
+def start_script(name, args=(), log=None):
+    """Start lib/<name> detached (own session, survives the panel), output to `log` (no shell, no symlink following)."""
+    exe = ["bash"] if name.endswith(".sh") else [paths.PANEL_PY]
+    out = open_log(log, truncate=True) if log else subprocess.DEVNULL
+    try:
+        subprocess.Popen(
+            exe + [os.path.join(paths.PLUGIN_DIR, "lib", name), *args],
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            close_fds=True,
+            cwd="/",
+        )
+    finally:
+        if log:
+            os.close(out)
 
 
 def write_log(msg):

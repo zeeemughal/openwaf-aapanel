@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Small helpers shared by the plugin (pure Python)."""
 
+import errno
 import ipaddress
+import os
 import re
+import stat
 
 
 def ok(msg="Success", **extra):
@@ -68,3 +71,67 @@ def esc(s):
 
 def rx_escape(s):
     return re.sub(r"([.^$*+?(){}\[\]|\\/])", r"\\\1", s)
+
+
+# ---------------------------------------------------------------- files written by root
+# Root (panel, cron) writes logs. Never follow a symlink or write through a hard link there: whoever could create one
+# (e.g. the web server user, if it ever owned the directory) could otherwise make root overwrite any file.
+
+
+def open_nofollow(path, flags, mode=0o640):
+    """os.open() that refuses symlinks (O_NOFOLLOW), FIFOs/devices and files with more than one hard link."""
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0), mode)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise OSError(errno.EPERM, "not a regular file with a single link", path)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def open_log(path, truncate=False):
+    """File descriptor for appending to (or rewriting) a log file, created 0640 if missing. Refuses symlinks."""
+    fd = open_nofollow(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+    if truncate:
+        os.ftruncate(fd, 0)  # after the checks: O_TRUNC would act before them
+    return fd
+
+
+def redirect_output(path):
+    """Send this process's stdout/stderr to `path` (used by the cron/background scripts instead of a shell `>`)."""
+    fd = open_log(path, truncate=True)
+    for stream in (1, 2):
+        os.dup2(fd, stream)
+    os.close(fd)
+
+
+def pop_log_arg(argv):
+    """Remove `--log FILE` from argv (in place) and return FILE or None."""
+    if "--log" in argv:
+        i = argv.index("--log")
+        if i + 1 < len(argv):
+            path = argv[i + 1]
+            del argv[i : i + 2]
+            return path
+        del argv[i]
+    return None
+
+
+def secure_root_dir(path, mode=0o750):
+    """Make a directory that only root writes: owned by root (when running as root), `mode`, no symlinks inside."""
+    os.makedirs(path, exist_ok=True)
+    if stat.S_ISLNK(os.lstat(path).st_mode):
+        raise OSError(errno.ELOOP, "is a symlink", path)
+    as_root = os.geteuid() == 0
+    if as_root:
+        os.chown(path, 0, 0)
+    os.chmod(path, mode)
+    for top, dirs, files in os.walk(path):
+        for name in dirs + files:
+            p = os.path.join(top, name)
+            if os.path.islink(p):
+                os.unlink(p)
+            elif as_root:
+                os.lchown(p, 0, 0)

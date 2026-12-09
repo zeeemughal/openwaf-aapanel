@@ -28,7 +28,8 @@ mkdir -p $D/geo/cc && echo 127.0.0.4 > $D/geo/cc/XA.txt && echo 127.0.0.5 > $D/g
 mkdir -p $D/anon && echo 127.0.0.10 > $D/anon/tor.txt && echo 127.0.0.11 > $D/anon/vpn.txt \
   && printf '127.0.0.11\n127.0.0.12\n127.0.0.13\n' > $D/anon/datacenter.txt && echo 127.0.0.13 > $D/anon/crawlers.txt
 python3 "$ROOT/tools/ci/render.py"
-sudo chown www-data:www-data $D/logs $D/tmp $D/data
+sudo chown www-data:www-data $D/tmp $D/data
+sudo chown root:root $D/logs && sudo chmod 750 $D/logs     # root only, as install.sh sets it: Apache's root parent writes audit.log
 
 # ModSecurity: only our configuration (Debian's default includes its own recommended config + CRS)
 sudo tee /etc/apache2/mods-available/security2.conf >/dev/null <<CONF
@@ -115,8 +116,8 @@ check "body: attack after a 20 MB upload" 403 -H 'Expect:' -H 'Host: site-a.test
 rm -rf "$T"
 
 echo "::group::collector labels"
-sudo chmod -R a+rX $D/logs && sudo chown -R "$USER" $D/db $D/state
-python3 - <<PY
+# the collector runs as root (cron), like on a panel host; logs/ is root-only
+sudo OPENWAF_NO_PANEL=1 python3 - <<PY
 import os, sys
 sys.path.insert(0, "$ROOT/modsec_waf")
 from openwaf import collector
