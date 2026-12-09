@@ -1,0 +1,62 @@
+#!/bin/bash
+PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:~/bin
+export PATH
+
+install_path=/www/server/panel/plugin/modsec_waf
+data_path=/www/server/modsec_waf
+include_file=/www/server/panel/vhost/apache/0.modsec_waf.conf
+apache=/www/server/apache
+pybin=/www/server/panel/pyenv/bin/python3
+
+Install()
+{
+	echo 'Installing ModSecurity WAF...'
+	mkdir -p $data_path/{conf,state,logs,db,geo,tmp,data,src}
+	chmod 755 $data_path
+	if id www >/dev/null 2>&1; then
+		chown www:www $data_path/{logs,tmp,data}
+		chmod 750 $data_path/{logs,tmp,data}
+	fi
+	chmod 700 $data_path/{state,db,src}
+	# panel imports the plugin with mode 600; scripts are run through bash/python explicitly
+	chmod 700 $install_path/lib/*.sh 2>/dev/null
+
+	cat > /etc/cron.d/modsec_waf <<EOF
+# ModSecurity WAF (aaPanel plugin)
+* * * * * root $pybin $install_path/lib/collector.py >/dev/null 2>&1
+23 4 5 * * root $pybin $install_path/lib/geo.py update > $data_path/logs/geo.log 2>&1
+EOF
+	chmod 644 /etc/cron.d/modsec_waf
+
+	# Build the engine in the background (takes a few minutes) unless it is already there
+	if [ -x $apache/bin/apxs ] && { [ ! -f $apache/modules/mod_security2.so ] || [ ! -d $data_path/crs/current/rules ]; }; then
+		nohup bash $install_path/lib/build_modsec.sh all > $data_path/logs/build.log 2>&1 &
+		echo 'Engine build started in the background - open the plugin to follow progress.'
+	fi
+	echo '================================================'
+	echo 'The installation is complete'
+}
+
+Uninstall()
+{
+	# 1. detach from Apache first so a half-removed plugin can never break the web server
+	if [ -f $include_file ]; then
+		rm -f $include_file
+		if $apache/bin/httpd -t >/dev/null 2>&1; then
+			/etc/init.d/httpd reload >/dev/null 2>&1 || $apache/bin/apachectl -k graceful >/dev/null 2>&1
+		fi
+	fi
+	rm -f /etc/cron.d/modsec_waf
+	pkill -f 'modsec_waf/lib/' >/dev/null 2>&1
+	rm -f $apache/modules/mod_security2.so
+	rm -rf $data_path
+	rm -rf $install_path
+}
+
+if [ "${1}" == 'install' ];then
+	Install
+elif [ "${1}" == 'uninstall' ];then
+	Uninstall
+else
+	echo 'Error!';
+fi
