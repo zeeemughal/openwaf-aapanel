@@ -1582,7 +1582,10 @@
                         function () { $('#mw-geo-src').val(st.geo_source); });
                 });
                 $('#mw-s-crs').on('click',
-                    function () { confirmBox('Download the latest OWASP Core Rule Set 4.x?', function () { build('crs'); }); });
+                    function () {
+                        confirmBox('Install the OWASP Core Rule Set version this plugin release was tested with '
+                            + '(checksum-verified)?', function () { build('crs'); });
+                    });
                 $('#mw-s-mod').on('click',
                     function () { confirmBox('Rebuild the ModSecurity module for the installed Apache?',
                         function () { build('module'); }); });

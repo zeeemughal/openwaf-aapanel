@@ -4,6 +4,7 @@
 PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:~/bin
 export PATH
 
+# paths: keep in sync with openwaf/paths.py and lib/build_modsec.sh
 install_path=/www/server/panel/plugin/modsec_waf
 data_path=/www/server/modsec_waf
 include_file=/www/server/panel/vhost/apache/0.modsec_waf.conf
