@@ -9,4 +9,4 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from openwaf import collector  # noqa: E402
 
 if __name__ == "__main__":
-    print("stored {} events".format(collector.run(quiet=True, block=False)))
+    print(f"stored {collector.run(quiet=True, block=False)} events")

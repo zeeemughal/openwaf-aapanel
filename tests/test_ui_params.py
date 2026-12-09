@@ -20,5 +20,5 @@ def test_api_calls_avoid_reserved_parameter_names():
     for fn, body in calls:
         for key in re.findall(r"(?:^|[,{\s])(\w+)\s*:", body):
             if key in FORBIDDEN:
-                bad.append("{}: {}".format(fn, key))
+                bad.append(f"{fn}: {key}")
     assert bad == []

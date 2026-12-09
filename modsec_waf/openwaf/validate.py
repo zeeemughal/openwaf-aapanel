@@ -33,7 +33,7 @@ def check_url(url, match, site=None, known_sites=None):
         try:
             re.compile(url)
         except re.error as e:
-            return "Invalid regular expression: {}".format(e)
+            return f"Invalid regular expression: {e}"
     elif not PATH_SAFE_RE.match(url or ""):
         return "The path must start with / and contain only URL-safe characters"
     if site and known_sites is not None and site not in known_sites:
@@ -66,8 +66,8 @@ def check_custom_rules(body):
         for lo, hi in RESERVED_ID_RANGES:
             if lo <= i <= hi:
                 return (
-                    "Rule id {} is reserved (4100000-4199999 plugin, 900000-999999 CRS, 200000-200002 engine). "
-                    "Use 1-99999 or 1000000-3999999.".format(i)
+                    f"Rule id {i} is reserved (4100000-4199999 plugin, 900000-999999 CRS, 200000-200002 engine). "
+                    "Use 1-99999 or 1000000-3999999."
                 )
     if FORBIDDEN_CUSTOM_RE.search(body):
         return "Include/LoadModule and engine/log path directives are not allowed in custom rules"

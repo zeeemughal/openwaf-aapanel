@@ -101,7 +101,7 @@ def merge(entries):
 
 
 def path(name):
-    return "{}/{}.txt".format(ANON_DIR, name)
+    return f"{ANON_DIR}/{name}.txt"
 
 
 def counts():
@@ -132,7 +132,7 @@ def update_one(name):
     for url in src["urls"]:
         entries += parse(src["parser"], _fetch(url))
     if len(entries) < MIN_ENTRIES.get(name, 1):
-        raise RuntimeError("{}: only {} entries - keeping the previous list".format(name, len(entries)))
+        raise RuntimeError(f"{name}: only {len(entries)} entries - keeping the previous list")
     entries = merge(entries)
     os.makedirs(ANON_DIR, exist_ok=True)
     tmp = path(name) + ".tmp"
@@ -148,9 +148,9 @@ def update(names=None):
     for name in names or SOURCES:
         try:
             ok[name] = update_one(name)
-            log("{}: {} entries".format(name, ok[name]))
+            log(f"{name}: {ok[name]} entries")
         except Exception as e:
-            log("ERROR {}: {}".format(name, e))
+            log(f"ERROR {name}: {e}")
     state = paths.STATE_DIR + "/anon.json"
     try:
         with open(state) as f:

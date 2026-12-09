@@ -128,7 +128,7 @@ def main():
         with open(os.path.join(paths.CONF_DIR, name), "w") as f:
             f.write(text)
     engine.write_json(paths.MODES_FILE, generator.site_modes(cfg, SITES))
-    print("rendered {} files for ModSecurity {}".format(len(files), modsec))
+    print(f"rendered {len(files)} files for ModSecurity {modsec}")
 
 
 if __name__ == "__main__":

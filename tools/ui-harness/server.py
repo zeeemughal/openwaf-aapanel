@@ -6,7 +6,14 @@ forwards /plugin?action=a&name=modsec_waf&s=<fn> to the real panel API (signed w
 Usage: SK_FILE=<path to panel API secret> PANEL=https://<panel-host>:<port> python3 server.py [port]
 """
 
-import hashlib, http.server, os, ssl, sys, time, urllib.parse, urllib.request
+import hashlib
+import http.server
+import os
+import ssl
+import sys
+import time
+import urllib.parse
+import urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.join(ROOT, "..", "..", "modsec_waf")

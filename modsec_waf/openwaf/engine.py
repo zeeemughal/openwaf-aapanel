@@ -57,7 +57,7 @@ def httpd_signature():
     try:
         st = os.stat(paths.HTTPD)
         ver = panel.shell(paths.HTTPD + " -v 2>/dev/null | head -1").strip()
-        return "{}|{}|{}".format(ver, int(st.st_mtime), st.st_size)
+        return f"{ver}|{int(st.st_mtime)}|{st.st_size}"
     except OSError:
         return ""
 
@@ -93,7 +93,7 @@ def context():
     custom = paths.CONF_DIR + "/custom.conf"
 
     def geo_nets(cc):
-        f = "{}/cc/{}.txt".format(paths.GEO_DIR, cc)
+        f = f"{paths.GEO_DIR}/cc/{cc}.txt"
         try:
             with open(f) as fh:
                 return [l.strip() for l in fh if l.strip()]
@@ -142,7 +142,7 @@ def apply(cfg, sites=None):
     sites = panel.sites() if sites is None else sites
     for d in (paths.DATA_DIR + "/tmp", paths.DATA_DIR + "/data", paths.LOG_DIR):
         os.makedirs(d, exist_ok=True)
-        panel.shell("chown www:www {d} 2>/dev/null; chmod 750 {d}".format(d=d))
+        panel.shell(f"chown www:www {d} 2>/dev/null; chmod 750 {d}")
     new_dir, bak_dir = paths.CONF_DIR + ".new", paths.CONF_DIR + ".bak"
     shutil.rmtree(new_dir, ignore_errors=True)
     try:
@@ -152,7 +152,7 @@ def apply(cfg, sites=None):
             shutil.copy(paths.CONF_DIR + "/unicode.mapping", new_dir + "/unicode.mapping")
     except Exception as e:
         shutil.rmtree(new_dir, ignore_errors=True)
-        return err("Config generation failed: {}".format(e))
+        return err(f"Config generation failed: {e}")
     include_before = _read(paths.INCLUDE_FILE)
     shutil.rmtree(bak_dir, ignore_errors=True)
     if os.path.exists(paths.CONF_DIR):
@@ -192,7 +192,7 @@ def apply(cfg, sites=None):
 
 def apache_running():
     # "[/]..." keeps pgrep from matching the shell that runs it
-    return bool(panel.shell("pgrep -f '[{}]{}' || true".format(paths.HTTPD[0], paths.HTTPD[1:])).strip())
+    return bool(panel.shell(f"pgrep -f '[{paths.HTTPD[0]}]{paths.HTTPD[1:]}' || true").strip())
 
 
 def ensure_apache_running():

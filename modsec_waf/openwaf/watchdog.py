@@ -42,7 +42,7 @@ def panel_installer_running():
 def _start_rebuild(st, now):
     if engine.build_running():
         return
-    panel.shell("nohup bash {}/lib/build_modsec.sh module > {}/build.log 2>&1 &".format(paths.PLUGIN_DIR, paths.LOG_DIR))
+    panel.shell(f"nohup bash {paths.PLUGIN_DIR}/lib/build_modsec.sh module > {paths.LOG_DIR}/build.log 2>&1 &")
     st["last_rebuild"] = now
     panel.write_log("Rebuilding the ModSecurity module after an Apache change")
 

@@ -57,11 +57,11 @@ def overview(args, cfg, sites, db=None):
     site = (arg(args, "site_name", "") or "").strip()
     if site:
         hosts = site_hosts(sites, site)
-        w += " AND site IN ({})".format(_in(len(hosts)))
+        w += f" AND site IN ({_in(len(hosts))})"
         pr = pr + tuple(hosts)
     sel = "action IN ('blocked','server','monitored')"
-    totals = dict((r[0], r[1]) for r in q("SELECT action, COUNT(*) FROM events WHERE {} GROUP BY action".format(w), pr))
-    uniq = q("SELECT COUNT(DISTINCT ip) FROM events WHERE {} AND {}".format(w, sel), pr)[0][0]
+    totals = dict((r[0], r[1]) for r in q(f"SELECT action, COUNT(*) FROM events WHERE {w} GROUP BY action", pr))
+    uniq = q(f"SELECT COUNT(DISTINCT ip) FROM events WHERE {w} AND {sel}", pr)[0][0]
     fmt = "%Y-%m-%d %H:00" if gran == "hour" else "%Y-%m-%d"
     step = 3600 if gran == "hour" else 86400
     buckets, t = [], start - (start % 3600 if gran == "hour" else 0)
@@ -69,7 +69,7 @@ def overview(args, cfg, sites, db=None):
         buckets.append(time.strftime(fmt, time.localtime(t)))
         t += step
     series = {"blocked": {}, "monitored": {}}
-    for ts, action in q("SELECT ts, action FROM events WHERE {} AND {}".format(w, sel), pr):
+    for ts, action in q(f"SELECT ts, action FROM events WHERE {w} AND {sel}", pr):
         k = time.strftime(fmt, time.localtime(ts))
         a = "blocked" if action == "server" else action
         series[a][k] = series[a].get(k, 0) + 1
@@ -78,9 +78,7 @@ def overview(args, cfg, sites, db=None):
         return [
             {"key": r[0] or "-", "count": r[1]}
             for r in q(
-                "SELECT {c}, COUNT(*) c FROM events WHERE {w} AND {s} GROUP BY {c} ORDER BY c DESC LIMIT {n}".format(
-                    c=col, w=w, s=sel, n=n
-                ),
+                f"SELECT {col}, COUNT(*) c FROM events WHERE {w} AND {sel} GROUP BY {col} ORDER BY c DESC LIMIT {n}",
                 pr,
             )
         ]
@@ -107,16 +105,16 @@ def overview(args, cfg, sites, db=None):
         "top_ips": [
             {"key": r[0], "country": r[1] or "", "count": r[2], "blocked": r[3]}
             for r in q(
-                "SELECT ip, MAX(country), COUNT(*) c, SUM(action='blocked') FROM events WHERE {} AND {} "
-                "GROUP BY ip ORDER BY c DESC LIMIT 10".format(w, sel),
+                f"SELECT ip, MAX(country), COUNT(*) c, SUM(action='blocked') FROM events WHERE {w} AND {sel} "
+                "GROUP BY ip ORDER BY c DESC LIMIT 10",
                 pr,
             )
         ],
         "top_rules": [
             {"key": r[0], "msg": r[1], "count": r[2]}
             for r in q(
-                "SELECT rule_id, MAX(rule_msg), COUNT(*) c FROM events WHERE {} AND {} "
-                "GROUP BY rule_id ORDER BY c DESC LIMIT 10".format(w, sel),
+                f"SELECT rule_id, MAX(rule_msg), COUNT(*) c FROM events WHERE {w} AND {sel} "
+                "GROUP BY rule_id ORDER BY c DESC LIMIT 10",
                 pr,
             )
         ],
@@ -155,12 +153,12 @@ def log_where(args, sites):
     site = (arg(args, "site_name", "") or "").strip()
     if site:
         hosts = site_hosts(sites, site)
-        where.append("site IN ({})".format(_in(len(hosts))))
+        where.append(f"site IN ({_in(len(hosts))})")
         params += hosts
     for key, col in (("ip", "ip"), ("category", "category"), ("country", "country")):
         v = (arg(args, key, "") or "").strip()
         if v:
-            where.append("{}=?".format(col))
+            where.append(f"{col}=?")
             params.append(v)
     rule = (arg(args, "rule_id", "") or "").strip()
     if rule:
@@ -182,7 +180,7 @@ def logs(args, sites):
     data = []
     for r in db.execute(
         "SELECT id, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, score, ua "
-        "FROM events WHERE {} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?".format(where),
+        f"FROM events WHERE {where} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
         params + [rows, (p - 1) * rows],
     ):
         data.append(
@@ -273,7 +271,7 @@ def export_csv(args, sites):
     )
     for r in db.execute(
         "SELECT ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, rule_ids, "
-        "score, ua FROM events WHERE {} ORDER BY ts DESC LIMIT 100000".format(where),
+        f"score, ua FROM events WHERE {where} ORDER BY ts DESC LIMIT 100000",
         params,
     ):
         # neutralise spreadsheet formula injection from attacker-controlled values

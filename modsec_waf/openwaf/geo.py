@@ -56,7 +56,7 @@ def _months():
     y, m = t.tm_year, t.tm_mon
     out = []
     for _ in range(3):
-        out.append("{:04d}-{:02d}".format(y, m))
+        out.append(f"{y:04d}-{m:02d}")
         m -= 1
         if m == 0:
             y, m = y - 1, 12
@@ -81,7 +81,7 @@ def download_dbip(have=""):
             if len(data) > 1000000:
                 return ym, gzip.decompress(data).decode("utf-8")
         except Exception as e:
-            log("  failed: {}".format(e))
+            log(f"  failed: {e}")
     raise RuntimeError("Could not download the DB-IP country database")
 
 
@@ -100,7 +100,7 @@ def download_user(have=""):
         log("Downloading " + url)
         data, _ = _get(url)
         if len(data) < 1000000:
-            raise RuntimeError("{} is too small ({} bytes)".format(url, len(data)))
+            raise RuntimeError(f"{url} is too small ({len(data)} bytes)")
         parts.append(data.decode("utf-8"))
     return version, "\n".join(parts)
 
@@ -136,7 +136,7 @@ def build(ym, text, source="dbip"):
             rows6.append(("%032x" % int(a), "%032x" % int(b), cc))
         f = files.get(cc)
         if f is None:
-            f = files[cc] = open("{}/cc/{}.txt".format(tmp_dir, cc), "w")
+            f = files[cc] = open(f"{tmp_dir}/cc/{cc}.txt", "w")
         for net in ipaddress.summarize_address_range(a, b):
             f.write((str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)) + "\n")
         n += 1
@@ -153,7 +153,7 @@ def build(ym, text, source="dbip"):
     for f in files.values():
         f.close()
     if n < 100000:
-        raise RuntimeError("Database looks incomplete ({} ranges)".format(n))
+        raise RuntimeError(f"Database looks incomplete ({n} ranges)")
     os.chmod(tmp_dir, 0o755)
     old = GEO_DIR + ".old"
     shutil.rmtree(old, ignore_errors=True)
@@ -171,7 +171,7 @@ def build(ym, text, source="dbip"):
 
 def _state(name):
     try:
-        with open("{}/{}".format(STATE_DIR, name)) as f:
+        with open(f"{STATE_DIR}/{name}") as f:
             return f.read().strip()
     except OSError:
         return ""
@@ -249,7 +249,7 @@ _db = None
 def _conn():
     global _db
     if _db is None:
-        _db = sqlite3.connect("file:{}?mode=ro".format(GEO_DB), uri=True, timeout=10)
+        _db = sqlite3.connect(f"file:{GEO_DB}?mode=ro", uri=True, timeout=10)
     return _db
 
 
@@ -282,7 +282,7 @@ def main(argv):
             log("Done")
         except Exception as e:
             _write_error("{}: {}".format(SOURCES.get(source, {}).get("name", source), e))
-            log("ERROR: {} - the country database in use was kept".format(e))
+            log(f"ERROR: {e} - the country database in use was kept")
             return 1
     elif len(argv) > 2 and argv[1] == "lookup":
         print(lookup(argv[2]))

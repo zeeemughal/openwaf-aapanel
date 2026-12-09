@@ -444,7 +444,7 @@ def _run(quiet):
     _maintenance(st, cfg)
     _save_state(st)
     if not quiet:
-        print("stored {} events".format(n))
+        print(f"stored {n} events")
     return n
 
 

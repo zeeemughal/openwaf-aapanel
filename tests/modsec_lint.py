@@ -29,7 +29,7 @@ def lint(files):
             s = line.strip()
             if not s or s.startswith("#"):
                 continue
-            where = "{}:{}".format(name, no)
+            where = f"{name}:{no}"
             if _unescaped_quotes(s) % 2:
                 problems.append(where + " unbalanced quotes: " + s[:120])
             is_rule = s.startswith("SecRule ") or s.startswith("SecAction ")
@@ -50,7 +50,7 @@ def lint(files):
                         problems.append(where + " rule without id")
                     else:
                         if m.group(1) in ids:
-                            problems.append(where + " duplicate id {} (also {})".format(m.group(1), ids[m.group(1)]))
+                            problems.append(where + f" duplicate id {m.group(1)} (also {ids[m.group(1)]})")
                         ids[m.group(1)] = where
                 elif m:
                     problems.append(where + " id inside a chained rule")

@@ -1,6 +1,9 @@
 """Draws the plugin icon (shield + check) as a PNG without third-party libraries."""
 
-import zlib, struct, sys, math
+import zlib
+import struct
+import sys
+import math
 
 W = H = 128
 SS = 4  # supersampling

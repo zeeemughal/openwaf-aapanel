@@ -1,5 +1,4 @@
 #!/usr/bin/python
-# coding: utf-8
 # SPDX-License-Identifier: Apache-2.0
 # +-------------------------------------------------------------------
 # | OpenWAF for aaPanel - web application firewall (ModSecurity 2 + OWASP CRS)
@@ -142,8 +141,8 @@ class modsec_waf_main:
         what = arg(args, "what", "all")
         if what not in ("all", "module", "crs"):
             what = "all"
-        panel.shell("nohup bash {}/lib/build_modsec.sh {} > {}/build.log 2>&1 &".format(paths.PLUGIN_DIR, what, paths.LOG_DIR))
-        panel.write_log("Started engine build/update ({})".format(what))
+        panel.shell(f"nohup bash {paths.PLUGIN_DIR}/lib/build_modsec.sh {what} > {paths.LOG_DIR}/build.log 2>&1 &")
+        panel.write_log(f"Started engine build/update ({what})")
         return ok("Started. This takes a few minutes; progress is shown below.")
 
     def get_build_log(self, args):
@@ -238,7 +237,7 @@ class modsec_waf_main:
         if until:
             entry["monitor_until"] = until
         cfg["sites"][site] = entry
-        msg = "Site {} set to {}".format(site, mode)
+        msg = f"Site {site} set to {mode}"
         if until:
             msg += ", Protection from " + time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
         return self._save_apply(cfg, msg)
@@ -319,7 +318,7 @@ class modsec_waf_main:
                 cfg[key].append({"ip": ip, "note": note, "time": int(time.time())})
                 existing.add(ip)
                 added += 1
-        r = self._save_apply(cfg, "{} IP(s) added to the {} list".format(added, lst))
+        r = self._save_apply(cfg, f"{added} IP(s) added to the {lst} list")
         if bad and r.get("status"):
             r["msg"] += " (ignored invalid: {})".format(", ".join(bad[:10]))
         return r
@@ -333,7 +332,7 @@ class modsec_waf_main:
         key = "ip_" + lst
         before = len(cfg[key])
         cfg[key] = [x for x in cfg[key] if x["ip"] not in ips]
-        return self._save_apply(cfg, "{} removed".format(before - len(cfg[key])))
+        return self._save_apply(cfg, f"{before - len(cfg[key])} removed")
 
     # ------------------------------------------------------------------ country
     def get_country(self, args):
@@ -451,7 +450,7 @@ class modsec_waf_main:
         cfg["country_sites"] = cs
         if countries.effective(cfg, site)["mode"] != "off" and not os.path.isdir(paths.GEO_DIR + "/cc"):
             return err("The country database is not downloaded yet. Click 'Update database' first.")
-        return self._save_apply(cfg, "Country rule for {}: {}".format(site, countries.describe(countries.effective(cfg, site))))
+        return self._save_apply(cfg, f"Country rule for {site}: {countries.describe(countries.effective(cfg, site))}")
 
     def _start_geo_update(self, force=False):
         panel.shell(
@@ -465,7 +464,7 @@ class modsec_waf_main:
             return err("The country database update is already running")
         self._start_geo_update(force=True)
         name = geo.SOURCES.get(config.load().get("geo_source", "dbip"), {}).get("name", "country database")
-        return ok("Downloading {} in the background (1-2 minutes)".format(name))
+        return ok(f"Downloading {name} in the background (1-2 minutes)")
 
     def set_geo_source(self, args):
         source = arg(args, "geo_source", "")
@@ -593,7 +592,7 @@ class modsec_waf_main:
             if len(rules) >= 50:
                 return err("Maximum 50 rate rules")
             rules.append(rule)
-        return self._save_apply(cfg, "Rate rule '{}' saved".format(name))
+        return self._save_apply(cfg, f"Rate rule '{name}' saved")
 
     def del_rate_rule(self, args):
         rid = arg(args, "rule_id", "")
@@ -680,7 +679,7 @@ class modsec_waf_main:
                 return err("Maximum 199 access rules")
             rules.append(rule)
         cfg["access_rules"] = rules
-        return self._save_apply(cfg, "Access rule '{}' saved".format(name))
+        return self._save_apply(cfg, f"Access rule '{name}' saved")
 
     def del_access_rule(self, args):
         rid = arg(args, "rule_id", "")
@@ -752,7 +751,7 @@ class modsec_waf_main:
     def update_anon(self, args):
         if panel.shell("pgrep -f '[m]odsec_waf/lib/anon.py' || true").strip():
             return err("An update is already running")
-        panel.shell("nohup {} {}/lib/anon.py update > {}/anon.log 2>&1 &".format(paths.PANEL_PY, paths.PLUGIN_DIR, paths.LOG_DIR))
+        panel.shell(f"nohup {paths.PANEL_PY} {paths.PLUGIN_DIR}/lib/anon.py update > {paths.LOG_DIR}/anon.log 2>&1 &")
         return ok("Downloading the lists in the background (about a minute)")
 
     # ------------------------------------------------------------------ exclusions

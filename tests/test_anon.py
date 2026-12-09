@@ -7,7 +7,7 @@ from openwaf import anon, collector, config, generator
 from modsec_lint import lint
 
 SITES = {"a.com": {"domains": ["a.com", "www.a.com"]}, "b.com": {"domains": ["b.com"]}}
-FILES = {k: "/www/server/modsec_waf/anon/{}.txt".format(k) for k in ("tor", "vpn", "datacenter", "crawlers", "relay")}
+FILES = {k: f"/www/server/modsec_waf/anon/{k}.txt" for k in ("tor", "vpn", "datacenter", "crawlers", "relay")}
 
 
 def test_parsers():

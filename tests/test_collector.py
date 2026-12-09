@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 import os
-import sqlite3
 import zlib
 
-import pytest
 
 from openwaf import collector, paths
 
