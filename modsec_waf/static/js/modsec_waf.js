@@ -647,11 +647,16 @@
     /* per-site country rules ("inherit plus changes") */
     var CSET = { 'default': 'Default', changes: 'Default + changes', own: 'Own rule', off: 'No country rule' };
     function countrySitesHtml(d) {
+        var names = {};
+        d.countries.forEach(function (x) { names[x.code] = x.name; });
         var g = d.config, gOn = (g.mode === 'block' || g.mode === 'allow') && (g.list || []).length;
-        var h = '<div class="mw-help" style="margin-top:0">Global rule: <b>' + (gOn ? (g.mode === 'block' ? 'blocks ' : 'allows only ') + esc(g.list.join(', ')) : 'off') + '</b>. '
-            + 'Each site follows the global rule unless you change it here. <b>Default + changes</b> keeps following the global rule, '
-            + 'plus the countries you add or remove for this site - later changes to the global list apply automatically. '
-            + '<b>Own rule</b> ignores the global rule. <b>No country rule</b> turns the country check off for the site (the rest of the WAF still protects it).</div>';
+        var gTxt = gOn ? (g.mode === 'block' ? 'blocks ' : 'allows only ') + g.list.map(function (c) { return names[c] || c; }).join(', ') : 'is off';
+        var h = '<div class="mw-help" style="margin-top:0">Sites without their own setting follow the global rule, which ' + esc(gTxt) + '. '
+            + '<span class="mw-link" id="mw-cs-help-t">What do the settings mean?</span></div>'
+            + '<div class="mw-help" id="mw-cs-help" style="display:none;margin-top:-4px">'
+            + '<b>Default</b> - the global rule. &nbsp; <b>Default + changes</b> - the global rule plus countries you add or remove for this site; '
+            + 'later changes to the global rule still apply. &nbsp; <b>Own rule</b> - the site\'s own list, ignores the global rule. &nbsp; '
+            + '<b>No country rule</b> - no country check for this site (the rest of the WAF still protects it).</div>';
         h += '<table class="mw-tbl"><thead><tr><th style="width:26%">Site</th><th style="width:150px">Setting</th><th>Effective rule</th><th style="width:70px"></th></tr></thead><tbody>';
         if (!d.sites.length) h += '<tr><td colspan="4" class="mw-empty">No websites yet</td></tr>';
         d.sites.forEach(function (s) {
@@ -698,6 +703,7 @@
         var byName = {};
         d.sites.forEach(function (s) { byName[s.name] = s; });
         $body.find('.mw-cs-edit').on('click', function () { countrySiteForm(d, byName[$(this).closest('tr').data('cs')]); });
+        $('#mw-cs-help-t').on('click', function () { $('#mw-cs-help').toggle(); });
     }
     function countrySiteForm(d, s) {
         var g = d.config, gOn = (g.mode === 'block' || g.mode === 'allow') && (g.list || []).length;
