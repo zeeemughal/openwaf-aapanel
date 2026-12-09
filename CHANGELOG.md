@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.5.1] - 2026-12-10
+
+### Changed
+- VPN & Datacenter page: the list status and the **Download now** / **Update now** button are at the top (a banner when
+  the lists are not downloaded yet), the page refreshes itself while downloading, and the sources are one line of links.
+
 ## [1.5.0] - 2026-12-10
 
 ### Added
