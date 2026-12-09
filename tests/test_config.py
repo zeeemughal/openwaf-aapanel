@@ -45,3 +45,20 @@ def test_save_is_atomic_and_private(tmp_path):
     config.save({"x": 1}, str(p))
     assert json.loads(p.read_text()) == {"x": 1}
     assert oct(p.stat().st_mode & 0o777) == "0o600"
+
+
+def test_migrate_v15_body_limit(tmp_path):
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps({"enabled": True, "body_limit_mb": 12}))  # 1.5 default: bodies were only partly inspected
+    cfg = config.load(str(p))
+    assert cfg["body_limit_mb"] == config.LIMITS["body_limit_mb"][2] and cfg["body_nofiles_limit_mb"] == 1
+    assert json.loads(p.read_text())["body_nofiles_limit_mb"] == 1  # persisted once
+    p.write_text(json.dumps({"enabled": True, "body_limit_mb": 200}))  # a chosen limit is kept
+    assert config.load(str(p))["body_limit_mb"] == 200
+    p.write_text(json.dumps({"body_limit_mb": 12, "body_nofiles_limit_mb": 2}))  # already migrated: 12 is a choice
+    assert config.load(str(p))["body_limit_mb"] == 12
+
+
+def test_clamp_uses_limits():
+    assert config.clamp("paranoia", "9") == 4 and config.clamp("paranoia", "x") == 1
+    assert config.clamp("body_nofiles_limit_mb", "0") == 1 and config.clamp("deny_status", 200) == 400

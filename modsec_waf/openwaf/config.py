@@ -7,6 +7,7 @@ import json
 import os
 
 from . import paths
+from .util import to_int
 from .validate import RATE_WINDOWS
 
 # (key, title, description, CRS 4 rule files)
@@ -75,15 +76,36 @@ DEFAULT_RATE_RULE = {
     "status": 429,
 }
 
+# Numeric settings: (min, max, default). The panel clamps input to these and the UI reads them (get_config "limits").
+LIMITS = {
+    "paranoia": (1, 4, 1),
+    "inbound_threshold": (1, 1000, 5),
+    "outbound_threshold": (1, 1000, 4),
+    "body_limit_mb": (1, 1024, 64),  # whole request body incl. file uploads; larger bodies are rejected (413)
+    "body_nofiles_limit_mb": (1, 64, 1),  # request body without files (forms, JSON, XML); larger bodies are rejected (413)
+    "deny_status": (400, 599, 403),
+    "log_days": (1, 365, 30),
+    "log_max_mb": (50, 102400, 1024),
+}
+OLD_BODY_LIMIT_MB = 12  # default up to 1.5.1, when bodies over the limit were only partly inspected (ProcessPartial)
+
+
+def clamp(key, value):
+    """Clamp a numeric setting to LIMITS[key]; invalid input gives the default."""
+    lo, hi, default = LIMITS[key]
+    return to_int(value, default, lo, hi)
+
+
 DEFAULTS = {
     "enabled": False,
     "mode": "detect",  # detect (monitor) | block
-    "paranoia": 1,
-    "inbound_threshold": 5,
-    "outbound_threshold": 4,
-    "body_limit_mb": 12,
+    "paranoia": LIMITS["paranoia"][2],
+    "inbound_threshold": LIMITS["inbound_threshold"][2],
+    "outbound_threshold": LIMITS["outbound_threshold"][2],
+    "body_limit_mb": LIMITS["body_limit_mb"][2],
+    "body_nofiles_limit_mb": LIMITS["body_nofiles_limit_mb"][2],
     "response_inspection": False,
-    "deny_status": 403,
+    "deny_status": LIMITS["deny_status"][2],
     "categories": dict((c[0], c[0] != "leakage") for c in CATEGORIES),
     "ip_allow": [],
     "ip_block": [],
@@ -95,11 +117,11 @@ DEFAULTS = {
     "access_rules": [],  # IP rules per site / path, see generator.access_rules
     "monitor_until": 0,  # global Monitor mode switches to Protection at this time (0 = never)
     "sites": {},
-    "log_days": 30,
-    "log_max_mb": 1024,  # hard cap for the attack log database
+    "log_days": LIMITS["log_days"][2],
+    "log_max_mb": LIMITS["log_max_mb"][2],  # hard cap for the attack log database
     "log_lowscore": False,
-    "auto_rebuild": True,
-    "block_direct_ip": True,
+    "auto_rebuild": True,  # rebuild the module automatically after Apache is reinstalled/upgraded
+    "block_direct_ip": True,  # reject requests to the server's IP address / without a Host header (scanners)
     "geo_source": "user",  # country database: user (ip-location-db user-country, daily) | dbip (DB-IP Lite, monthly)
     # anonymous networks (see anon.py): per category off|monitor|block, optional exemptions, scope
     "anon": {
@@ -109,7 +131,7 @@ DEFAULTS = {
         "paths": [],
         "exempt_sites": [],
         "status": 403,
-    },  # reject requests to the server's IP address / without a Host header (scanners)        # rebuild the module automatically after Apache is reinstalled/upgraded
+    },
 }
 
 
@@ -143,11 +165,17 @@ def migrate(cfg, user):
     (same limits; the old ban time is kept as the rule's penalty so behaviour does not change silently).
     v1.4 -> v1.5: an install that already has a DB-IP country database keeps DB-IP (new installs use user-country),
     so country rules do not change after an upgrade until the owner switches.
+    v1.5 -> v1.6: request bodies over the limits are rejected instead of partly inspected; an install that still has the
+    old default body limit (12 MB) gets the new default, so uploads that passed before keep passing.
     """
     changed = "cc" in cfg or any("cc_limit" in sc for sc in (cfg.get("sites") or {}).values())
     if user and "geo_source" not in user:
         if os.path.exists(os.path.join(paths.STATE_DIR, "geo_version")):
             cfg["geo_source"] = "dbip"
+        changed = True
+    if user and "body_nofiles_limit_mb" not in user:
+        if int(user.get("body_limit_mb", OLD_BODY_LIMIT_MB) or 0) == OLD_BODY_LIMIT_MB:
+            cfg["body_limit_mb"] = LIMITS["body_limit_mb"][2]
         changed = True
     old = cfg.pop("cc", None)
     if old is not None and "rate_rules" not in (user or {}):

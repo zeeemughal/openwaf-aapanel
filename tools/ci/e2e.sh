@@ -99,6 +99,21 @@ echo "rate limit codes:$codes"
 check "rate limit blocks (429)"        429 -H 'Host: site-a.test' "http://127.0.0.1/rl/"
 curl -s -D - -o /dev/null -H 'Host: site-a.test' http://127.0.0.1/rl/ | grep -qi '^Retry-After: 60' && echo "PASS  Retry-After header" || { echo "FAIL  Retry-After header"; fail=1; }
 
+# request body limits (Reject, never ProcessPartial): an attack after >1 MB of urlencoded padding must not slip through
+T=$(mktemp -d)
+{ printf 'a='; head -c 1300000 /dev/zero | tr '\0' A; printf '&%s' "$SQLI"; } > "$T/padded.txt"
+head -c 20000000 /dev/urandom > "$T/upload-20m.bin"           # above the old 12 MB default, below the new 64 MB one
+FORM=(-H 'Content-Type: application/x-www-form-urlencoded' --data-binary "@$T/padded.txt")
+check "body: padded urlencoded attack rejected (413)" 413 -H 'Host: site-a.test' "${FORM[@]}" "http://127.0.0.1/"
+check "body: also in Monitor mode"     413 -H 'Host: site-b.test' "${FORM[@]}" "http://127.0.0.1/"
+check "body: site switched off"        200 -H 'Host: site-c.test' "${FORM[@]}" "http://127.0.0.1/"
+check "body: allow-listed IP"          200 --interface 127.0.0.3 -H 'Host: site-a.test' "${FORM[@]}" "http://127.0.0.1/"
+check "body: small form still works"   200 -H 'Host: site-a.test' -d 'a=b' "http://127.0.0.1/"
+check "body: 20 MB upload still works" 200 -H 'Expect:' -H 'Host: site-a.test' -F "f=@$T/upload-20m.bin" -F 'x=y' "http://127.0.0.1/"
+check "body: attack after a 20 MB upload" 403 -H 'Expect:' -H 'Host: site-a.test' -F "f=@$T/upload-20m.bin" \
+    -F "q=1' UNION SELECT password FROM users--" "http://127.0.0.1/"
+rm -rf "$T"
+
 echo "::group::collector labels"
 sudo chmod -R a+rX $D/logs && sudo chown -R "$USER" $D/db $D/state
 python3 - <<PY
@@ -110,7 +125,8 @@ db = collector.open_db()
 got = dict(db.execute("SELECT action || '/' || category, COUNT(*) FROM events GROUP BY 1").fetchall())
 print(n, "events:", got)
 need = ["blocked/SQL injection", "monitored/SQL injection", "blocked/IP block list", "blocked/Rate limit", "blocked/Country block",
-        "blocked/Access rule", "blocked/Direct IP access", "blocked/Tor", "blocked/VPN", "monitored/Datacenter"]
+        "blocked/Access rule", "blocked/Direct IP access", "blocked/Tor", "blocked/VPN", "monitored/Datacenter",
+        "blocked/Request body too large"]
 missing = [k for k in need if k not in got]
 rate = sum(v for k, v in got.items() if k.endswith("/Rate limit"))
 if missing or rate > 3:

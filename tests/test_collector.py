@@ -3,6 +3,8 @@ import json
 import os
 import zlib
 
+import pytest
+
 
 from openwaf import collector, paths
 
@@ -120,3 +122,21 @@ def test_run_reads_audit_log_incrementally_and_rotates(monkeypatch, tmp_path, ev
         f.write("\n")
     collector.run(quiet=True)
     assert log.stat().st_size == 0  # fully read -> truncated in place
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "Request body no files data length is larger than the configured limit (1048576).. Deny with code (413)",
+        "Request body (Content-Length) is larger than the configured limit (67108864).",
+    ],
+)
+def test_body_over_limit_is_labelled(msg):
+    """Bodies over the limits are rejected by the engine (413) without a rule id; they must still show up as blocked."""
+    entry = {
+        "audit_data": {"messages": [msg], "action": {}},
+        "request": {"headers": {"Host": "a.org"}},
+        "response": {"status": 413},
+    }
+    act, cat, rid, rmsg = collector.classify(entry, MODES)[:4]
+    assert (act, cat, rid) == ("blocked", "Request body too large", "") and rmsg.startswith("Request body")

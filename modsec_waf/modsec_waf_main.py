@@ -245,6 +245,7 @@ class modsec_waf_main:
     # ------------------------------------------------------------------ global settings
     def get_config(self, args):
         cfg = config.load()
+        cfg["limits"] = {k: list(v) for k, v in config.LIMITS.items()}
         cfg["category_info"] = [{"key": c[0], "title": c[1], "desc": c[2]} for c in CATEGORIES]
         custom = paths.CONF_DIR + "/custom.conf"
         cfg["custom_rules"] = open(custom).read() if os.path.exists(custom) else ""
@@ -259,18 +260,21 @@ class modsec_waf_main:
         if until is None:
             return err("Invalid monitor period")
         cfg["mode"], cfg["monitor_until"] = mode, until
-        cfg["paranoia"] = to_int(arg(args, "paranoia", cfg["paranoia"]), 1, 1, 4)
-        cfg["inbound_threshold"] = to_int(arg(args, "inbound_threshold", cfg["inbound_threshold"]), 5, 1, 1000)
-        cfg["outbound_threshold"] = to_int(arg(args, "outbound_threshold", cfg["outbound_threshold"]), 4, 1, 1000)
-        cfg["body_limit_mb"] = to_int(arg(args, "body_limit_mb", cfg["body_limit_mb"]), 12, 1, 1024)
-        cfg["deny_status"] = to_int(arg(args, "deny_status", cfg["deny_status"]), 403, 400, 599)
+        for key in (
+            "paranoia",
+            "inbound_threshold",
+            "outbound_threshold",
+            "body_limit_mb",
+            "body_nofiles_limit_mb",
+            "deny_status",
+        ):
+            cfg[key] = config.clamp(key, arg(args, key, cfg.get(key)))
         for key in ("response_inspection", "log_lowscore", "auto_rebuild", "block_direct_ip"):
             if arg(args, key) is not None:
                 cfg[key] = to_bool(arg(args, key))
-        if arg(args, "log_days") is not None:
-            cfg["log_days"] = to_int(arg(args, "log_days"), 30, 1, 365)
-        if arg(args, "log_max_mb") is not None:
-            cfg["log_max_mb"] = to_int(arg(args, "log_max_mb"), 1024, 50, 102400)
+        for key in ("log_days", "log_max_mb"):
+            if arg(args, key) is not None:
+                cfg[key] = config.clamp(key, arg(args, key))
         if arg(args, "categories") is not None:
             try:
                 import json

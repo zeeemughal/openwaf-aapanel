@@ -32,6 +32,7 @@ SEVERITY_NUM = {
     "6": "INFO",
     "7": "DEBUG",
 }
+BODY_LIMIT_MSG = "larger than the configured limit"
 SUMMARY_IDS = {"949110", "959100", "980170", "980099", "949111", "959101", "200002"}
 
 CATEGORY_TAGS = [
@@ -218,7 +219,10 @@ def classify(entry, cfg):
     ad = entry.get("audit_data", {}) or {}
     msgs = parse_messages(ad.get("messages", []))
     action = ad.get("action", {}) or {}
-    intercepted = bool(action.get("intercepted"))
+    status = int((entry.get("response") or {}).get("status") or 0)
+    # request body over SecRequestBodyLimit / SecRequestBodyNoFilesLimit: rejected by the engine itself (413), no rule id
+    too_large = status == 413 and any(BODY_LIMIT_MSG in m["msg"] for m in msgs)
+    intercepted = bool(action.get("intercepted")) or too_large
     real = [m for m in msgs if m["id"] and m["id"] not in SUMMARY_IDS]
     plugin_hit = any(m["id"].startswith("41") for m in real)
     in_score = 0
@@ -234,7 +238,6 @@ def classify(entry, cfg):
         elif 950000 <= i < 959000:
             out_score += pts
     rate_hit = any("modsec_waf/ratelimit" in m["tags"] for m in real)
-    status = int((entry.get("response") or {}).get("status") or 0)
     host = header((entry.get("request") or {}).get("headers"), "host").lower().split(":")[0]
     thr_in = int(((cfg.get("_modes") or {}).get("thresholds") or {}).get(host) or cfg.get("inbound_threshold", 5) or 5)
     thr_out = int(cfg.get("outbound_threshold", 4) or 4)
@@ -268,6 +271,9 @@ def classify(entry, cfg):
             return (SEVERITY_POINTS.get(m["severity"].upper(), 0), 1 if m["id"].startswith("41") else 0)
 
         top = max(pool, key=rank) if pool else (msgs[0] if msgs else {"id": "", "msg": "", "tags": []})
+    if too_large:
+        top = next(m for m in msgs if BODY_LIMIT_MSG in m["msg"])
+        return act, "Request body too large", "", top["msg"], "", 0
     cat = categorize([top] if top.get("tags") else []) if top.get("tags") else ""
     if not cat or cat == "Other":
         cat = categorize(pool or msgs)

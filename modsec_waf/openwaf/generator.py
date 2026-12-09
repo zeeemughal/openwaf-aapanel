@@ -231,16 +231,24 @@ def rate_rules(cfg, sites):
     return out
 
 
+def body_limits(cfg):
+    """(total, without files) request body limits in bytes. The no-files limit can never exceed the total limit."""
+    total = max(1, int(cfg.get("body_limit_mb") or 1)) * 1024 * 1024
+    nofiles = max(1, int(cfg.get("body_nofiles_limit_mb") or 1)) * 1024 * 1024
+    return total, min(total, nofiles)
+
+
 def main_conf(cfg, ctx):
     conf_dir, data_dir, log_dir = ctx["conf_dir"], ctx["data_dir"], ctx["log_dir"]
-    body_limit = int(cfg["body_limit_mb"]) * 1024 * 1024
+    body_limit, nofiles_limit = body_limits(cfg)
     m = [
         HEADER,
         "SecRuleEngine On",
         "SecRequestBodyAccess On",
         f"SecRequestBodyLimit {body_limit}",
-        f"SecRequestBodyNoFilesLimit {min(body_limit, 1024 * 1024)}",
-        "SecRequestBodyLimitAction ProcessPartial",
+        f"SecRequestBodyNoFilesLimit {nofiles_limit}",
+        # Reject, never ProcessPartial: a partly inspected body lets an attack hide behind padding
+        "SecRequestBodyLimitAction Reject",
     ]
     if _version_at_least(ctx.get("modsec_version", ""), "2.9.6"):
         m.append("SecRequestBodyJsonDepthLimit 512")

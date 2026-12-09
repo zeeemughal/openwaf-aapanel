@@ -214,3 +214,13 @@ def test_site_modes_map(sites):
     m = generator.site_modes(full_cfg(), sites)
     assert m["global"] == "block" and m["hosts"]["second.example.org"] == "detect"
     assert m["hosts"]["www.waftest.example.org"] == "block"
+
+
+def test_oversized_bodies_are_rejected_not_partly_inspected(sites, ctx):
+    """ProcessPartial let an attack hide behind >1 MB of padding; bodies over a limit must be rejected (413)."""
+    main = generator.generate(config.defaults(), sites, ctx)["main.conf"]
+    assert "SecRequestBodyLimitAction Reject" in main and "ProcessPartial" not in main.split("SecResponseBody")[0]
+    assert "SecRequestBodyNoFilesLimit 1048576" in main and "SecRequestBodyLimit 67108864" in main
+    cfg = dict(config.defaults(), body_limit_mb=2, body_nofiles_limit_mb=8)
+    main = generator.generate(cfg, sites, ctx)["main.conf"]
+    assert "SecRequestBodyLimit 2097152" in main and "SecRequestBodyNoFilesLimit 2097152" in main  # never above the total
