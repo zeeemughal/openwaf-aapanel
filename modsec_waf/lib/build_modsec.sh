@@ -2,49 +2,112 @@
 # SPDX-License-Identifier: Apache-2.0
 # OpenWAF for aaPanel - build / install helper
 #   build_modsec.sh module   : build mod_security2.so against aaPanel Apache
-#   build_modsec.sh crs      : download/refresh OWASP Core Rule Set
+#   build_modsec.sh crs      : install the OWASP Core Rule Set
 #   build_modsec.sh all      : both
-# Progress goes to stdout (caller redirects to /www/server/modsec_waf/logs/build.log)
-# Result is written to /www/server/modsec_waf/state/build.json
+#
+# Versions: the pins in lib/versions.sh (the versions CI tests), verified with sha256sum -c. Override with
+# MODSEC_VERSION / CRS_VERSION=<x.y.z> or =latest (explicit opt-in; checked against the published .sha256 where the
+# project publishes one). An installed version is never replaced by an older one unless ALLOW_DOWNGRADE=1.
+# A new CRS is switched in only if `httpd -t` still passes, otherwise the previous one is restored.
+#
+# Paths follow openwaf/paths.py (keep the three in sync: paths.py, this file, install.sh):
+#   OPENWAF_DATA (default /www/server/modsec_waf), OPENWAF_APACHE (default /www/server/apache)
+# Progress goes to stdout (the caller redirects it to $DATA/logs/build.log); results go to $DATA/state/build.json.
 
 PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
 export PATH LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-DATA=/www/server/modsec_waf
-APACHE=/www/server/apache
+HERE=$(cd "$(dirname "$0")" && pwd)
+DATA=${OPENWAF_DATA:-/www/server/modsec_waf}
+APACHE=${OPENWAF_APACHE:-/www/server/apache}
 STATE=$DATA/state
 SRC=$DATA/src
-FALLBACK_MODSEC=2.9.8
-FALLBACK_CRS=4.8.0
-mkdir -p $STATE $SRC
+LOCK=$STATE/openwaf.lock # the plugin's settings/apply lock (openwaf/config.py lock())
+PYBIN=${OPENWAF_PYTHON:-/www/server/panel/pyenv/bin/python3}
+[ -x "$PYBIN" ] || PYBIN=$(command -v python3)
+# shellcheck source=modsec_waf/lib/versions.sh
+. "$HERE/versions.sh"
+mkdir -p "$STATE" "$SRC"
 
 say() { echo "[$(date '+%F %T')] $*"; }
 
 write_state() { # key status msg
-    python3 - "$STATE/build.json" "$1" "$2" "$3" <<'PY'
-import json, sys, time, os
+    "$PYBIN" - "$STATE/build.json" "$1" "$2" "$3" <<'PY'
+import json, os, sys, tempfile, time
 f, key, status, msg = sys.argv[1:5]
-d = {}
-if os.path.exists(f):
-    try: d = json.load(open(f))
-    except Exception: d = {}
+try:
+    with open(f) as fh:
+        d = json.load(fh)
+except (OSError, ValueError):
+    d = {}
 d[key] = {"status": status, "msg": msg, "time": int(time.time())}
-json.dump(d, open(f, "w"), indent=1)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(f))
+with os.fdopen(fd, "w") as fh:
+    json.dump(d, fh, indent=1)
+os.replace(tmp, f)
 PY
 }
 
-latest_tag() { # repo prefix fallback
-    local t
-    t=$(curl -fsSL -m 20 "https://api.github.com/repos/$1/releases?per_page=50" 2>/dev/null |
-        python3 -c "
-import json,sys,re
-try: rel=json.load(sys.stdin)
-except Exception: sys.exit(0)
-tags=[r['tag_name'] for r in rel if not r.get('prerelease') and not r.get('draft') and re.match(r'^v$2\.\d+\.\d+$', r['tag_name'])]
-def k(t): return [int(x) for x in t[1:].split('.')]
-print(sorted(tags,key=k)[-1][1:] if tags else '')
-" 2>/dev/null)
-    [ -n "$t" ] && echo "$t" || echo "$3"
+latest_tag() { # repo major -> newest stable x.y.z, or nothing (no silent fallback)
+    curl -fsSL -m 20 "https://api.github.com/repos/$1/releases?per_page=50" 2>/dev/null |
+        "$PYBIN" -c "
+import json, re, sys
+try:
+    rel = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+tags = [r['tag_name'] for r in rel if not r.get('prerelease') and not r.get('draft') and re.match(r'^v$2\.\d+\.\d+$', r['tag_name'])]
+print(sorted(tags, key=lambda t: [int(x) for x in t[1:].split('.')])[-1][1:] if tags else '')
+" 2>/dev/null
+}
+
+version_lt() { # a < b (x.y.z)
+    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]
+}
+
+# pick_version NAME REQUESTED PIN CURRENT REPO MAJOR -> echoes the version to install, or fails with a message
+pick_version() {
+    local name=$1 want=$2 pin=$3 cur=$4 v
+    case "$want" in
+        "") v=$pin ;;
+        latest)
+            v=$(latest_tag "$5" "$6")
+            if [ -z "$v" ]; then
+                say "ERROR: could not look up the latest $name release (GitHub API) - keeping the installed version" >&2
+                return 1
+            fi
+            ;;
+        *) v=$want ;;
+    esac
+    if ! [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        say "ERROR: invalid $name version '$v'" >&2
+        return 1
+    fi
+    if [ -n "$cur" ] && version_lt "$v" "$cur"; then
+        if [ -z "$want" ]; then
+            v=$cur # the pin is older than what is installed (installed with an explicit version): keep it
+        elif [ "${ALLOW_DOWNGRADE:-0}" != 1 ]; then
+            say "ERROR: $name $cur is installed; $v would be a downgrade (set ALLOW_DOWNGRADE=1 to do that)" >&2
+            return 1
+        fi
+    fi
+    echo "$v"
+}
+
+# fetch URL FILE: download and verify the checksum (pinned table, or the project's published .sha256)
+fetch() {
+    local url=$1 file=$2 sum
+    curl -fSL -m 300 -o "$file" "$url" || return 1
+    if printf '%s\n' "$SHA256SUMS" | awk -v f="$(basename "$file")" '$2 == f {found=1} END {exit !found}'; then
+        verify_sha256 "$file"
+        return
+    fi
+    sum=$(curl -fsSL -m 30 "$url.sha256" 2>/dev/null | awk '{print $1; exit}')
+    if [ -n "$sum" ]; then
+        EXPECTED_SHA256=$sum verify_sha256 "$file"
+        return
+    fi
+    say "WARNING: no checksum published for $(basename "$file"); sha256 $(sha256sum "$file" | awk '{print $1}')"
 }
 
 install_deps() {
@@ -56,71 +119,117 @@ install_deps() {
             libxml2-dev libyajl-dev libcurl4-openssl-dev libpcre2-dev zlib1g-dev curl tar >/dev/null || return 1
     elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
         Y=$(command -v dnf || command -v yum)
-        $Y install -y epel-release dnf-plugins-core >/dev/null 2>&1
+        "$Y" install -y epel-release dnf-plugins-core >/dev/null 2>&1
         # yajl-devel lives in CRB (EL9) / PowerTools (EL8), which are disabled by default
         if command -v dnf >/dev/null 2>&1 && ! dnf repolist enabled 2>/dev/null | grep -qiE "^(crb|powertools)"; then
             say "Enabling the CRB/PowerTools repository for yajl-devel"
             dnf config-manager --set-enabled crb >/dev/null 2>&1 || dnf config-manager --set-enabled powertools >/dev/null 2>&1
         fi
-        $Y install -y gcc gcc-c++ make autoconf automake libtool pkgconfig \
+        "$Y" install -y gcc gcc-c++ make autoconf automake libtool pkgconfig \
             libxml2-devel yajl-devel libcurl-devel pcre2-devel zlib-devel curl tar >/dev/null || return 1
     else
-        say "Unsupported package manager"; return 1
+        say "Unsupported package manager"
+        return 1
     fi
 }
 
 build_module() {
     write_state module running "Building ModSecurity"
-    if [ ! -x $APACHE/bin/apxs ]; then
+    if [ ! -x "$APACHE/bin/apxs" ]; then
         say "ERROR: $APACHE/bin/apxs not found - install Apache from the aaPanel App Store first"
-        write_state module failed "Apache (aaPanel) not installed"; return 1
+        write_state module failed "Apache (aaPanel) not installed"
+        return 1
     fi
+    local cur V
+    cur=$(cat "$STATE/modsec_version" 2>/dev/null)
+    [ -f "$APACHE/modules/mod_security2.so" ] || cur="" # nothing installed: any version is fine
+    V=$(pick_version ModSecurity "${MODSEC_VERSION:-}" "$MODSEC_PIN" "$cur" owasp-modsecurity/ModSecurity 2) ||
+        { write_state module failed "Version check failed (see build log)"; return 1; }
     install_deps || { write_state module failed "Dependency installation failed"; return 1; }
-    V=${MODSEC_VERSION:-$(latest_tag owasp-modsecurity/ModSecurity 2 $FALLBACK_MODSEC)}
     say "ModSecurity version: $V"
-    cd $SRC || return 1
-    rm -rf modsecurity-v$V
-    curl -fSL -m 300 -o modsecurity-v$V.tar.gz \
-        "https://github.com/owasp-modsecurity/ModSecurity/releases/download/v$V/modsecurity-v$V.tar.gz" ||
-        { write_state module failed "Download of ModSecurity $V failed"; return 1; }
-    tar xzf modsecurity-v$V.tar.gz && cd modsecurity-v$V || { write_state module failed "Extract failed"; return 1; }
+    cd "$SRC" || return 1
+    rm -rf "modsecurity-v$V"
+    fetch "$(modsec_url "$V")" "$SRC/modsecurity-v$V.tar.gz" ||
+        { write_state module failed "Download or checksum of ModSecurity $V failed"; return 1; }
+    if ! { tar xzf "modsecurity-v$V.tar.gz" && cd "modsecurity-v$V"; }; then
+        write_state module failed "Extract failed"
+        return 1
+    fi
     say "Configuring"
-    ./configure --with-apxs=$APACHE/bin/apxs \
-        --with-apr=$APACHE/bin/apr-1-config --with-apu=$APACHE/bin/apu-1-config \
+    ./configure --with-apxs="$APACHE/bin/apxs" \
+        --with-apr="$APACHE/bin/apr-1-config" --with-apu="$APACHE/bin/apu-1-config" \
         --with-pcre2 --with-yajl --without-lua --disable-mlogc >configure.log 2>&1 ||
         { tail -30 configure.log; write_state module failed "configure failed (see build log)"; return 1; }
     if ! grep -qiE "using yajl" configure.log 2>/dev/null; then
         say "ERROR: yajl development files not found - they are required for the JSON audit log (install yajl-devel / libyajl-dev)"
-        write_state module failed "yajl (libyajl-dev / yajl-devel) not found"; return 1
+        write_state module failed "yajl (libyajl-dev / yajl-devel) not found"
+        return 1
     fi
     say "Compiling"
     make -j"$(nproc)" >make.log 2>&1 || { tail -40 make.log; write_state module failed "make failed (see build log)"; return 1; }
     SO=apache2/.libs/mod_security2.so
-    [ -f $SO ] || { write_state module failed "mod_security2.so not produced"; return 1; }
-    install -m 755 $SO $APACHE/modules/mod_security2.so.new && mv -f $APACHE/modules/mod_security2.so.new $APACHE/modules/mod_security2.so
-    mkdir -p $DATA/conf
-    cp -f unicode.mapping $DATA/conf/unicode.mapping 2>/dev/null
-    echo "$V" > $STATE/modsec_version
+    [ -f "$SO" ] || { write_state module failed "mod_security2.so not produced"; return 1; }
+    mkdir -p "$APACHE/modules"
+    install -m 755 "$SO" "$APACHE/modules/mod_security2.so.new" &&
+        mv -f "$APACHE/modules/mod_security2.so.new" "$APACHE/modules/mod_security2.so"
+    mkdir -p "$DATA/conf"
+    cp -f unicode.mapping "$DATA/conf/unicode.mapping" 2>/dev/null
+    echo "$V" >"$STATE/modsec_version"
     # signature of the Apache build this module was compiled for (checked by the watchdog)
-    printf '%s|%s|%s' "$($APACHE/bin/httpd -v 2>/dev/null | head -1)" "$(stat -c %Y $APACHE/bin/httpd)" "$(stat -c %s $APACHE/bin/httpd)" > $STATE/httpd_sig_built
+    printf '%s|%s|%s' "$("$APACHE/bin/httpd" -v 2>/dev/null | head -1)" "$(stat -c %Y "$APACHE/bin/httpd" 2>/dev/null)" \
+        "$(stat -c %s "$APACHE/bin/httpd" 2>/dev/null)" >"$STATE/httpd_sig_built"
     say "Installed $APACHE/modules/mod_security2.so (ModSecurity $V)"
     write_state module ok "ModSecurity $V"
 }
 
+configtest() {
+    [ -x "$APACHE/bin/httpd" ] || return 0 # no Apache yet: nothing that could break
+    "$APACHE/bin/httpd" -t 2>&1 | tail -5
+    "$APACHE/bin/httpd" -t >/dev/null 2>&1
+}
+
 install_crs() {
-    write_state crs running "Downloading Core Rule Set"
-    V=${CRS_VERSION:-$(latest_tag coreruleset/coreruleset 4 $FALLBACK_CRS)}
+    write_state crs running "Installing Core Rule Set"
+    local cur V prev
+    cur=$(cat "$STATE/crs_version" 2>/dev/null)
+    [ -d "$DATA/crs/current/rules" ] || cur=""
+    V=$(pick_version "OWASP CRS" "${CRS_VERSION:-}" "$CRS_PIN" "$cur" coreruleset/coreruleset 4) ||
+        { write_state crs failed "Version check failed (see build log)"; return 1; }
     say "OWASP CRS version: $V"
-    mkdir -p $DATA/crs && cd $DATA/crs || return 1
-    curl -fSL -m 300 -o crs-$V.tar.gz "https://github.com/coreruleset/coreruleset/archive/refs/tags/v$V.tar.gz" ||
-        { write_state crs failed "Download of CRS $V failed"; return 1; }
-    rm -rf coreruleset-$V && tar xzf crs-$V.tar.gz && rm -f crs-$V.tar.gz
-    [ -d coreruleset-$V/rules ] || { write_state crs failed "CRS archive layout unexpected"; return 1; }
-    ln -sfn coreruleset-$V current
-    echo "$V" > $STATE/crs_version
-    # keep the newest 2 versions only
-    ls -1dt coreruleset-*/ 2>/dev/null | tail -n +3 | xargs -r rm -rf
-    say "CRS $V ready in $DATA/crs/current"
+    if [ "$V" = "$cur" ]; then
+        say "CRS $V is already installed"
+        write_state crs ok "CRS $V"
+        return 0
+    fi
+    mkdir -p "$DATA/crs" && cd "$DATA/crs" || return 1
+    fetch "$(crs_url "$V")" "$DATA/crs/coreruleset-$V-minimal.tar.gz" ||
+        { write_state crs failed "Download or checksum of CRS $V failed"; return 1; }
+    rm -rf "coreruleset-$V.new" && mkdir "coreruleset-$V.new" &&
+        tar xzf "coreruleset-$V-minimal.tar.gz" -C "coreruleset-$V.new" --strip-components=1 &&
+        rm -f "coreruleset-$V-minimal.tar.gz"
+    [ -d "coreruleset-$V.new/rules" ] || { write_state crs failed "CRS archive layout unexpected"; return 1; }
+    # switch under the plugin's lock (no apply in between) and keep it only if Apache still accepts the config
+    exec 9>>"$LOCK"
+    flock -w 300 9 || { write_state crs failed "Another change is being applied - try again"; return 1; }
+    prev=$(readlink current 2>/dev/null)
+    [ "$prev" = "coreruleset-$V" ] && prev="" # re-installing a broken copy of the same version: nothing to go back to
+    rm -rf "coreruleset-$V" && mv "coreruleset-$V.new" "coreruleset-$V"
+    ln -sfn "coreruleset-$V" current.new && mv -Tf current.new current
+    if ! configtest; then
+        say "ERROR: Apache rejects the configuration with CRS $V - the previous rule set stays in use"
+        if [ -n "$prev" ] && [ -d "$prev" ]; then
+            ln -sfn "$prev" current.new && mv -Tf current.new current
+        fi
+        flock -u 9
+        write_state crs failed "CRS $V failed the Apache config test - kept ${cur:-the previous version}"
+        return 1
+    fi
+    echo "$V" >"$STATE/crs_version"
+    flock -u 9
+    # keep the newest 2 versions only (and never the one in use)
+    find . -maxdepth 1 -type d -name 'coreruleset-*' ! -name "coreruleset-$V" -printf '%T@ %f\n' | sort -rn |
+        tail -n +2 | cut -d' ' -f2- | while read -r old; do rm -rf -- "./$old"; done
+    say "CRS $V ready in $DATA/crs/current - click 'Regenerate config' to load it"
     write_state crs ok "CRS $V"
 }
 
@@ -128,7 +237,10 @@ case "$1" in
     module) build_module ;;
     crs) install_crs ;;
     all) build_module && install_crs ;;
-    *) echo "usage: $0 module|crs|all"; exit 2 ;;
+    *)
+        echo "usage: $0 module|crs|all"
+        exit 2
+        ;;
 esac
 rc=$?
 say "Finished (rc=$rc)"

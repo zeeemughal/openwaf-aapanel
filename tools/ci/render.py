@@ -155,11 +155,15 @@ def scenario():
 
 
 def main():
-    modsec = (
-        subprocess.run("dpkg-query -W -f='${Version}' libapache2-mod-security2", shell=True, stdout=subprocess.PIPE)
-        .stdout.decode()
-        .split("-")[0]
-    )
+    try:  # ModSecurity built by lib/build_modsec.sh (E2E_ENGINE=pinned)
+        with open(os.path.join(paths.STATE_DIR, "modsec_version")) as f:
+            modsec = f.read().strip()
+    except OSError:  # the distribution's package
+        modsec = (
+            subprocess.run("dpkg-query -W -f='${Version}' libapache2-mod-security2", shell=True, stdout=subprocess.PIPE)
+            .stdout.decode()
+            .split("-")[0]
+        )
     cfg = scenario()
     config.save(cfg)
     ctx = engine.context()

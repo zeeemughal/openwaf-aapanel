@@ -2,23 +2,62 @@
 # SPDX-License-Identifier: Apache-2.0
 # End-to-end test on a Debian/Ubuntu host (GitHub Actions runner): real Apache + ModSecurity 2 + OWASP CRS 4.
 # Renders the plugin's configuration with every feature enabled, checks `apache2ctl -t`, then sends real requests.
+#
+#   E2E_ENGINE=debian  (default) the distribution's mod_security2
+#   E2E_ENGINE=pinned  ModSecurity $MODSEC_PIN built from source by the plugin's own lib/build_modsec.sh
+# The OWASP CRS is always installed by lib/build_modsec.sh crs: the pinned version from lib/versions.sh, sha256-checked.
 set -euo pipefail
-CRS_VERSION=${CRS_VERSION:-4.31.0}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=modsec_waf/lib/versions.sh
+. "$ROOT/modsec_waf/lib/versions.sh"
+ENGINE=${E2E_ENGINE:-debian}
 D=/www/server/modsec_waf
+A=/opt/aapanel-apache # aaPanel-like Apache prefix (bin/apxs, bin/httpd, modules/) for build_modsec.sh
 export OPENWAF_NO_PANEL=1
+build_engine() { # what [VAR=value...]: run the plugin's build script as root against the aaPanel-like layout
+    local what=$1
+    shift
+    sudo env OPENWAF_DATA="$D" OPENWAF_APACHE="$A" "$@" bash "$ROOT/modsec_waf/lib/build_modsec.sh" "$what"
+}
 
-echo "::group::install Apache + ModSecurity"
+echo "::group::checksums of the pinned downloads"
+T=$(mktemp -d)
+curl -fsSL -o "$T/modsecurity-v$MODSEC_PIN.tar.gz" "$(modsec_url "$MODSEC_PIN")"
+curl -fsSL -o "$T/coreruleset-$CRS_PIN-minimal.tar.gz" "$(crs_url "$CRS_PIN")"
+verify_sha256 "$T/modsecurity-v$MODSEC_PIN.tar.gz"
+verify_sha256 "$T/coreruleset-$CRS_PIN-minimal.tar.gz"
+rm -rf "$T"
+echo "::endgroup::"
+
+echo "::group::install Apache + ModSecurity ($ENGINE)"
 sudo apt-get update -qq
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 libapache2-mod-security2 curl >/dev/null
+if [ "$ENGINE" = pinned ]; then
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 apache2-dev curl >/dev/null
+else
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 libapache2-mod-security2 curl >/dev/null
+fi
+sudo mkdir -p $A/bin $A/modules
+# wrappers, not symlinks: apr-1-config reports source-tree paths when it is not run from its own directory
+for b in apxs apr-1-config apu-1-config; do
+    printf '#!/bin/sh\nexec /usr/bin/%s "$@"\n' "$b" | sudo tee "$A/bin/$b" >/dev/null
+done
+printf '#!/bin/sh\nexec apache2ctl "$@"\n' | sudo tee $A/bin/httpd >/dev/null
+sudo chmod 755 "$A"/bin/*
+sudo mkdir -p $D/crs $D/conf $D/state $D/logs $D/db $D/tmp $D/data
+if [ "$ENGINE" = pinned ]; then
+    build_engine module
+    echo "LoadModule security2_module $A/modules/mod_security2.so" | sudo tee /etc/apache2/mods-available/security2.load >/dev/null
+fi
 sudo a2enmod -q security2 unique_id headers >/dev/null
 echo "::endgroup::"
 
-echo "::group::OWASP CRS $CRS_VERSION"
-sudo mkdir -p $D/crs $D/conf $D/state $D/logs $D/db $D/tmp $D/data
-curl -fsSL "https://github.com/coreruleset/coreruleset/archive/refs/tags/v$CRS_VERSION.tar.gz" | sudo tar xz -C $D/crs
-sudo ln -sfn $D/crs/coreruleset-$CRS_VERSION $D/crs/current
-echo "$CRS_VERSION" | sudo tee $D/state/crs_version >/dev/null
+echo "::group::OWASP CRS $CRS_PIN"
+build_engine crs
+test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
+if build_engine crs CRS_VERSION=invalid; then echo "FAIL  build_modsec.sh accepted an invalid version"; exit 1; fi
+if build_engine crs CRS_VERSION=4.0.0; then echo "FAIL  build_modsec.sh downgraded the CRS"; exit 1; fi
+test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
+echo "PASS  build_modsec.sh: pinned CRS installed, invalid version and downgrade refused"
 sudo chown -R "$USER" $D
 echo "::endgroup::"
 
@@ -122,11 +161,12 @@ check "path: allowlist /healthz/../ no bypass" 403 "${P[@]}" -H 'Host: site-a.te
 refused "path: allowlist /healthz%2f..%2f no bypass" "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/healthz%2f..%2f?$SQLI"
 check "threshold 25: one SQLi passes"  200 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI"
 check "threshold: site-d blocks 2 attacks" 403 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI&x=%3Cscript%3Ealert(1)%3C/script%3E"
-codes=""; for i in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/rl/)"; done
+codes=""; for _ in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/rl/)"; done
 echo "rate limit codes:$codes"
-[ "$(echo $codes | tr ' ' '\n' | grep -c 200)" = "10" ] && echo "PASS  rate limit allows 10" || { echo "FAIL  rate limit allowance"; fail=1; }
+if [ "$(tr ' ' '\n' <<<"$codes" | grep -c 200)" = "10" ]; then echo "PASS  rate limit allows 10"; else echo "FAIL  rate limit allowance"; fail=1; fi
 check "rate limit blocks (429)"        429 -H 'Host: site-a.test' "http://127.0.0.1/rl/"
-curl -s -D - -o /dev/null -H 'Host: site-a.test' http://127.0.0.1/rl/ | grep -qi '^Retry-After: 60' && echo "PASS  Retry-After header" || { echo "FAIL  Retry-After header"; fail=1; }
+headers=$(curl -s -D - -o /dev/null -H 'Host: site-a.test' http://127.0.0.1/rl/)
+if grep -qi '^Retry-After: 60' <<<"$headers"; then echo "PASS  Retry-After header"; else echo "FAIL  Retry-After header"; fail=1; fi
 
 # request body limits (Reject, never ProcessPartial): an attack after >1 MB of urlencoded padding must not slip through
 T=$(mktemp -d)
