@@ -122,3 +122,12 @@ def test_site_or_domain_change_reapplies(env):
     env["sites"] = dict(env["sites"], **{"b.org": {"domains": ["b.org"]}})
     watchdog.run(now=1180)
     assert env["applied"] == 2
+
+
+def test_monitor_deadline_switches_to_protection(env, monkeypatch):
+    cfg = dict(config.defaults(), enabled=True, mode="detect", monitor_until=900)
+    saved = []
+    monkeypatch.setattr(config, "load", lambda: cfg)
+    monkeypatch.setattr(config, "save", lambda c: saved.append(c["mode"]))
+    st = watchdog.run(now=1000)
+    assert saved == ["block"] and env["applied"] >= 1 and st["monitor_switched"]["what"] == ["global"]

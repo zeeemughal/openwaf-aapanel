@@ -12,7 +12,8 @@ from openwaf import config, engine, generator, paths  # noqa: E402
 
 SITES = {"site-a.test": {"id": 1, "domains": ["site-a.test", "www.site-a.test"]},
          "site-b.test": {"id": 2, "domains": ["site-b.test"]},
-         "site-c.test": {"id": 3, "domains": ["site-c.test"]}}
+         "site-c.test": {"id": 3, "domains": ["site-c.test"]},
+         "site-d.test": {"id": 4, "domains": ["site-d.test"]}}
 
 
 def scenario():
@@ -23,7 +24,16 @@ def scenario():
         "url_allow": [{"id": "u1", "url": "/healthz", "match": "prefix", "site": ""}],
         "exclusions": [{"id": "x1", "rules": ["tag:attack-sqli"], "target": "ARGS:q", "url": "/excl", "match": "exact",
                         "site": "site-a.test"}],
-        "sites": {"site-b.test": {"mode": "detect"}, "site-c.test": {"mode": "off"}},
+        "sites": {"site-b.test": {"mode": "detect"}, "site-c.test": {"mode": "off"},
+                  "site-d.test": {"mode": "block", "inbound_threshold": 25}},
+        "access_rules": [
+            {"id": "a1", "name": "API lock", "enabled": True, "site": "site-a.test", "path": "/api/", "match": "prefix",
+             "ips": ["127.0.0.6"], "action": "only", "status": 403},
+            {"id": "a2", "name": "Block on off site", "enabled": True, "site": "site-c.test", "path": "", "match": "",
+             "ips": ["127.0.0.7"], "action": "block", "status": 403},
+            {"id": "a3", "name": "Trust partner", "enabled": True, "site": "site-a.test", "path": "", "match": "",
+             "ips": ["127.0.0.8"], "action": "trust", "status": 403},
+        ],
         # fake country codes from tools/ci/e2e.sh: XA = 127.0.0.4, XB = 127.0.0.5
         "country": {"mode": "block", "list": ["XA"], "exempt_paths": ["/.well-known/"]},
         "country_sites": {"site-b.test": {"setting": "changes", "base_mode": "block", "add": ["XB"], "remove": ["XA"]}},

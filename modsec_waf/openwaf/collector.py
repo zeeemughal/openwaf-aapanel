@@ -27,6 +27,7 @@ SUMMARY_IDS = {"949110", "959100", "980170", "980099", "949111", "959101", "2000
 CATEGORY_TAGS = [
     ("modsec_waf/ip-block", "IP block list"),
     ("modsec_waf/country", "Country block"),
+    ("modsec_waf/access", "Access rule"),
     ("modsec_waf/ratelimit", "Rate limit"),
     ("modsec_waf/cc", "CC attack"),
     ("attack-sqli", "SQL injection"),
@@ -207,11 +208,11 @@ def classify(entry, cfg):
             in_score += pts
         elif 950000 <= i < 959000:
             out_score += pts
-    thr_in = int(cfg.get("inbound_threshold", 5) or 5)
-    thr_out = int(cfg.get("outbound_threshold", 4) or 4)
     rate_hit = any("modsec_waf/ratelimit" in m["tags"] for m in real)
     status = int((entry.get("response") or {}).get("status") or 0)
     host = header((entry.get("request") or {}).get("headers"), "host").lower().split(":")[0]
+    thr_in = int(((cfg.get("_modes") or {}).get("thresholds") or {}).get(host) or cfg.get("inbound_threshold", 5) or 5)
+    thr_out = int(cfg.get("outbound_threshold", 4) or 4)
     if intercepted:
         act = "blocked"
     elif rate_hit:

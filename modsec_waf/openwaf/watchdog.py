@@ -65,6 +65,12 @@ def run(now=None):
         if not cfg.get("enabled"):
             _set(st, None, now)
             return st
+        switched = config.expire_monitors(cfg, now)
+        if switched:
+            config.save(cfg)
+            engine.apply(cfg)
+            panel.write_log("Monitor period ended, switched to Protection: " + ", ".join(switched))
+            st["monitor_switched"] = {"time": now, "what": switched}
         if engine.build_running() or panel_installer_running():
             return st          # wait until aaPanel has finished (re)installing Apache before touching anything
         sig_now = engine.httpd_signature()

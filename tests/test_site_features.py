@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Access rules (IP rules per site / path), Monitor-until and per-site anomaly threshold."""
+from openwaf import collector, config, generator, validate
+from modsec_lint import lint
+
+SITES = {"mysite.com": {"domains": ["mysite.com", "www.mysite.com"]}, "shop.com": {"domains": ["shop.com"]}}
+
+
+def rule(name, action, ips, site="", path="", match="prefix", enabled=True):
+    return {"id": name.replace(" ", ""), "name": name, "enabled": enabled, "site": site, "path": path, "match": match,
+            "ips": ips, "action": action, "status": 403}
+
+
+def test_access_rules_generation_and_order(ctx):
+    cfg = config.defaults()
+    cfg["ip_allow"] = [{"ip": "198.51.100.1"}]
+    cfg["url_allow"] = [{"id": "u", "url": "/api/health", "match": "prefix", "site": ""}]
+    cfg["sites"] = {"shop.com": {"mode": "off"}}
+    cfg["access_rules"] = [
+        rule("Trust office", "trust", ["203.0.113.0/24"], site="mysite.com"),
+        rule("API lock", "only", ["203.0.113.10", "2001:db8::/32"], site="mysite.com", path="/api/"),
+        rule("Shop block", "block", ["192.0.2.7"], site="shop.com"),
+        rule("Disabled", "block", ["192.0.2.9"], enabled=False),
+    ]
+    files = generator.generate(cfg, SITES, ctx)
+    assert lint(files) == []
+    pre = files["pre.conf"]
+    i_global_allow = pre.index("id:4100100")
+    i_block, i_only, i_trust = pre.index("Shop block"), pre.index("API lock"), pre.index("id:4106015")
+    i_url_allow, i_site_off = pre.index("id:4102001"), pre.index("id:4101001")
+    assert i_global_allow < i_block < i_only < i_trust < i_url_allow < i_site_off   # global trusted wins; access before URL allow / Off
+    assert files["access-2.txt"] == "203.0.113.10\n2001:db8::/32\n"
+    assert '"!@ipMatchFromFile /www/server/modsec_waf/conf/access-2.txt"' in pre                    # only-these-IPs = deny others
+    assert "Access rule [API lock]: IP not allowed" in pre and "Access rule [Shop block]: IP blocked" in pre
+    assert "192.0.2.9" not in "".join(files.values())                                                   # disabled rule not generated
+    trust = [l for l in pre.splitlines() if "id:4106015" in l][0]
+    assert "allow,nolog,ctl:ruleEngine=Off" in trust
+
+
+def test_access_rule_for_unknown_site_is_skipped(ctx):
+    cfg = config.defaults()
+    cfg["access_rules"] = [rule("Gone", "block", ["192.0.2.1"], site="deleted.com")]
+    assert "Access rule" not in generator.generate(cfg, SITES, ctx)["pre.conf"]
+
+
+def test_parse_ips():
+    assert validate.parse_ips("1.2.3.4, 10.0.0.0/8 1.2.3.4/32\n2001:db8::1") == (["1.2.3.4", "10.0.0.0/8", "2001:db8::1"], [])
+    assert validate.parse_ips("1.2.3.4 nope 999.1.1.1")[1] == ["nope", "999.1.1.1"]
+
+
+def test_per_site_threshold(ctx, events):
+    cfg = config.defaults()
+    cfg["sites"] = {"mysite.com": {"mode": "block", "inbound_threshold": 15}}
+    pre = generator.generate(cfg, SITES, ctx)["pre.conf"]
+    assert "setvar:tx.inbound_anomaly_score_threshold=15" in pre
+    assert pre.index("setvar:tx.inbound_anomaly_score_threshold=15") < pre.index("id:4100002")         # monitor mode still wins
+    modes = generator.site_modes(cfg, SITES)
+    assert modes["thresholds"] == {"mysite.com": 15, "www.mysite.com": 15}
+    # the collector uses the site's threshold: a score-10 request on that site is not "let through"
+    ev = next(e for e in events if e["expect_action"] == "monitored" and e["expect_category"] == "Local file inclusion")
+    entry = dict(ev["entry"], request=dict(ev["entry"]["request"], headers={"Host": "mysite.com"}))
+    c = {"_modes": {"global": "detect", "hosts": {}, "thresholds": {"mysite.com": 50}}, "inbound_threshold": 5}
+    assert collector.classify(entry, c)[0] == "logged"
+    c["_modes"]["thresholds"] = {}
+    assert collector.classify(entry, c)[0] == "monitored"
+
+
+def test_monitor_until_expiry():
+    cfg = config.merge({"mode": "detect", "monitor_until": 1000,
+                        "sites": {"a.com": {"mode": "detect", "monitor_until": 2000}, "b.com": {"mode": "detect"},
+                                  "c.com": {"mode": "block", "monitor_until": 500}}})
+    assert config.expire_monitors(cfg, 900) == []
+    assert config.expire_monitors(cfg, 1500) == ["global"] and cfg["mode"] == "block" and cfg["monitor_until"] == 0
+    assert "monitor_until" not in cfg["sites"]["c.com"]                     # stale deadline on a non-monitor site is cleared
+    assert config.expire_monitors(cfg, 2500) == ["a.com"] and cfg["sites"]["a.com"]["mode"] == "block"
+    assert cfg["sites"]["b.com"]["mode"] == "detect"                         # no deadline = monitor until changed

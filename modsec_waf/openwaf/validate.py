@@ -66,3 +66,22 @@ def check_custom_rules(body):
     if FORBIDDEN_CUSTOM_RE.search(body):
         return "Include/LoadModule and engine/log path directives are not allowed in custom rules"
     return None
+
+
+ACCESS_ACTIONS = ("only", "block", "trust")
+
+
+def parse_ips(raw, limit=1000):
+    """'1.2.3.4, 10.0.0.0/8 ...' -> (normalised list, invalid list)."""
+    from .util import norm_ip
+    good, bad = [], []
+    for x in re.split(r"[\s,;]+", raw or ""):
+        if not x:
+            continue
+        n = norm_ip(x)
+        if n:
+            if n not in good:
+                good.append(n)
+        else:
+            bad.append(x)
+    return good[:limit], bad

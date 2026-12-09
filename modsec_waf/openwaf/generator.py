@@ -10,6 +10,7 @@ Rule id allocation (all inside the plugin's reserved 4100000-4199999 range):
   4101001-4101499  sites switched off    4101501-4101999  per-site mode / paranoia
   4102001-         URL allowlist         4103001-         scoped exclusions
   4104001-4104999  rate limiting (10 ids per rule)
+  4106005-4106995  access rules (5 ids per rule)
   4105000-4105900  country rules (4105001-099 exempt paths, 4105100-589 site selectors, 4105590 skip,
                    4105601-899 per-site lists, 4105900 global rule)
 """
@@ -57,6 +58,48 @@ def url_rule(rid, u, disruptive, extra, sites):
         return ['SecRule REQUEST_FILENAME "{}" "id:{},phase:1,t:none,{},nolog,chain"'.format(op, rid, disruptive),
                 '    SecRule SERVER_NAME "@rx {}" "t:none,t:lowercase,{}"'.format(esc(srx), extra)]
     return ['SecRule REQUEST_FILENAME "{}" "id:{},phase:1,t:none,{},nolog,{}"'.format(op, rid, disruptive, extra)]
+
+
+ACCESS_ORDER = {"block": 0, "only": 1, "trust": 2}
+
+
+def access_rules(cfg, sites, conf_dir, files):
+    """IP access rules per site / path. Order: block, then only-these-IPs, then trust (skip the WAF).
+
+    They run right after the global trusted-IP list (which always wins) and before the URL allowlist and sites switched
+    Off, so an "only these IPs" lock on a path cannot be undone by those. IP lists go to access-<n>.txt files.
+    """
+    rules = [r for r in cfg.get("access_rules", []) if r.get("enabled") and r.get("ips")]
+    rules.sort(key=lambda r: ACCESS_ORDER.get(r.get("action"), 9))
+    out = []
+    for n, r in enumerate(rules[:199], start=1):
+        conds = []
+        if r.get("site"):
+            srx = site_rx(sites.get(r["site"], {}).get("domains", []))
+            if not srx:
+                continue
+            conds.append(("SERVER_NAME", "@rx " + esc(srx), "t:none,t:lowercase"))
+        if r.get("path"):
+            op = {"exact": "@streq", "regex": "@rx"}.get(r.get("match"), "@beginsWith")
+            conds.insert(0, ("REQUEST_FILENAME", "{} {}".format(op, esc(r["path"])), "t:none"))
+        fname = "access-{}.txt".format(n)
+        files[fname] = "".join(ip + "\n" for ip in r["ips"])
+        neg = "!" if r["action"] == "only" else ""
+        conds.append(("REMOTE_ADDR", "{}@ipMatchFromFile {}/{}".format(neg, conf_dir, fname), "t:none"))
+        label = r["name"].replace("'", "").replace('"', "")
+        if r["action"] == "trust":
+            disruptive = "allow,nolog,ctl:ruleEngine=Off"
+        else:
+            disruptive = ("deny,status:{st},log,auditlog,msg:'Access rule [{n}]: {w}',logdata:'%{{REMOTE_ADDR}}',"
+                          "tag:'modsec_waf',tag:'modsec_waf/access',severity:2").format(
+                st=int(r.get("status") or 403), n=label, w="IP blocked" if r["action"] == "block" else "IP not allowed")
+        for k, (var, op, tf) in enumerate(conds):
+            last = k == len(conds) - 1
+            if k == 0:
+                out.append('SecRule {} "{}" "id:{},phase:1,{},{}{}"'.format(var, op, 4106000 + n * 5, tf, disruptive, "" if last else ",chain"))
+            else:
+                out.append('    SecRule {} "{}" "{}{}"'.format(var, op, tf, "" if last else ",chain"))
+    return out
 
 
 def rate_rules(cfg, sites):
@@ -239,6 +282,8 @@ def generate(cfg, sites, ctx):
     # 1. IP allow list: bypass the WAF completely
     if cfg["ip_allow"]:
         p.append('SecRule REMOTE_ADDR "@ipMatchFromFile {}/ip_allow.txt" "id:4100100,phase:1,t:none,allow,nolog,ctl:ruleEngine=Off"'.format(conf_dir))
+    # 1b. access rules (site / path IP rules) - before the URL allowlist and sites switched off
+    p += access_rules(cfg, sites, conf_dir, files)
     # 2. URL allowlist
     for i, u in enumerate(cfg["url_allow"], start=1):
         p += url_rule(4102000 + i, u, "allow", "ctl:ruleEngine=Off", sites)
@@ -290,6 +335,8 @@ def generate(cfg, sites, ctx):
             acts.append("setvar:tx.modsec_waf_monitor=0")
         if int(sc.get("paranoia") or 0) > 0:
             acts.append("setvar:tx.blocking_paranoia_level={}".format(int(sc["paranoia"])))
+        if int(sc.get("inbound_threshold") or 0) > 0:
+            acts.append("setvar:tx.inbound_anomaly_score_threshold={}".format(int(sc["inbound_threshold"])))
         if acts:
             rid += 1
             p.append('SecRule SERVER_NAME "@rx {}" "id:{},phase:1,t:none,t:lowercase,pass,nolog,{}"'.format(esc(srx), rid, ",".join(acts)))
@@ -352,11 +399,14 @@ def include_conf(module_so, conf_dir):
 
 
 def site_modes(cfg, sites):
-    """host -> effective CRS mode (block|detect), for the log collector's labelling."""
-    hosts = {}
+    """host -> effective CRS mode (block|detect) and per-site inbound threshold, for the log collector's labelling."""
+    hosts, thresholds = {}, {}
     for name, s in sites.items():
-        m = (cfg["sites"].get(name) or {}).get("mode", "inherit")
-        if m in ("block", "detect"):
-            for d in s.get("domains", []):
+        sc = cfg["sites"].get(name) or {}
+        m = sc.get("mode", "inherit")
+        for d in s.get("domains", []):
+            if m in ("block", "detect"):
                 hosts[d.lower()] = m
-    return {"global": cfg.get("mode", "detect"), "hosts": hosts}
+            if int(sc.get("inbound_threshold") or 0) > 0:
+                thresholds[d.lower()] = int(sc["inbound_threshold"])
+    return {"global": cfg.get("mode", "detect"), "hosts": hosts, "thresholds": thresholds}

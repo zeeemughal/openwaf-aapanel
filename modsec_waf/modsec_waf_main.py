@@ -152,9 +152,25 @@ class modsec_waf_main:
                 for k, v in counts.get(d, {}).items():
                     c[k] = c.get(k, 0) + v
             out.append({"id": s["id"], "name": name, "domains": s["domains"], "mode": sc.get("mode", "inherit"),
-                        "paranoia": sc.get("paranoia", 0), "blocked_24h": c.get("blocked", 0) + c.get("server", 0),
+                        "paranoia": sc.get("paranoia", 0), "inbound_threshold": sc.get("inbound_threshold", 0),
+                        "monitor_until": sc.get("monitor_until", 0), "blocked_24h": c.get("blocked", 0) + c.get("server", 0),
                         "monitored_24h": c.get("monitored", 0)})
-        return {"sites": out, "global_mode": cfg["mode"], "global_paranoia": cfg["paranoia"], "enabled": cfg["enabled"]}
+        return {"sites": out, "global_mode": cfg["mode"], "global_paranoia": cfg["paranoia"], "enabled": cfg["enabled"],
+                "global_threshold": cfg["inbound_threshold"], "global_monitor_until": cfg.get("monitor_until", 0), "now": int(time.time())}
+
+    MONITOR_DAYS = (0, 3, 7, 14, 30)
+
+    def _monitor_until(self, args, mode, current=0):
+        """monitor_days: 0 = until changed, N = switch to Protection after N days, 'keep' = keep the current deadline."""
+        if mode != "detect":
+            return 0
+        days = arg(args, "monitor_days", "keep")
+        if days == "keep":
+            return int(current or 0)
+        days = to_int(days, 0)
+        if days not in self.MONITOR_DAYS:
+            return None
+        return int(time.time()) + days * 86400 if days else 0
 
     def set_site(self, args):
         site = arg(args, "site_name", "")
@@ -164,8 +180,21 @@ class modsec_waf_main:
         if mode not in ("inherit", "block", "detect", "off"):
             return err("Invalid mode")
         cfg = config.load()
-        cfg["sites"][site] = {"mode": mode, "paranoia": to_int(arg(args, "paranoia", 0), 0, 0, 4)}
-        return self._save_apply(cfg, "Site {} set to {}".format(site, mode))
+        old = cfg["sites"].get(site) or {}
+        until = self._monitor_until(args, mode, old.get("monitor_until") if old.get("mode") == "detect" else 0)
+        if until is None:
+            return err("Invalid monitor period")
+        thr = to_int(arg(args, "inbound_threshold", old.get("inbound_threshold", 0)), 0, 0, 1000)
+        entry = {"mode": mode, "paranoia": to_int(arg(args, "paranoia", 0), 0, 0, 4)}
+        if thr:
+            entry["inbound_threshold"] = thr
+        if until:
+            entry["monitor_until"] = until
+        cfg["sites"][site] = entry
+        msg = "Site {} set to {}".format(site, mode)
+        if until:
+            msg += ", Protection from " + time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
+        return self._save_apply(cfg, msg)
 
     # ------------------------------------------------------------------ global settings
     def get_config(self, args):
@@ -180,7 +209,10 @@ class modsec_waf_main:
         mode = arg(args, "mode", cfg["mode"])
         if mode not in ("detect", "block"):
             return err("Invalid mode")
-        cfg["mode"] = mode
+        until = self._monitor_until(args, mode, cfg.get("monitor_until") if cfg["mode"] == "detect" else 0)
+        if until is None:
+            return err("Invalid monitor period")
+        cfg["mode"], cfg["monitor_until"] = mode, until
         cfg["paranoia"] = to_int(arg(args, "paranoia", cfg["paranoia"]), 1, 1, 4)
         cfg["inbound_threshold"] = to_int(arg(args, "inbound_threshold", cfg["inbound_threshold"]), 5, 1, 1000)
         cfg["outbound_threshold"] = to_int(arg(args, "outbound_threshold", cfg["outbound_threshold"]), 4, 1, 1000)
@@ -467,6 +499,73 @@ class modsec_waf_main:
                     os.remove(os.path.join(d, fn))
         panel.write_log("Rate limit counters reset")
         return ok("All rate-limit counters and bans reset")
+
+    # ------------------------------------------------------------------ access rules (IP rules per site / path)
+    def get_access_rules(self, args):
+        cfg = config.load()
+        return {"rules": cfg.get("access_rules", []), "sites": sorted(self._sites())}
+
+    def save_access_rule(self, args):
+        cfg = config.load()
+        rules = list(cfg.get("access_rules") or [])
+        rid = (arg(args, "rule_id", "") or "").strip()
+        name = (arg(args, "rule_name", "") or "").strip()
+        if not V.RATE_NAME_RE.match(name):
+            return err("Name: 1-60 letters, digits, spaces, - _ . ( ) /")
+        if any(r["name"] == name and r["id"] != rid for r in rules):
+            return err("A rule with this name already exists")
+        action = arg(args, "rule_action", "only")
+        if action not in V.ACCESS_ACTIONS:
+            return err("Invalid action")
+        sites = self._sites()
+        site = arg(args, "site_name", "") or ""
+        # NB: not called "path" - aaPanel rewrites any parameter named `path` (\ -> /, // -> /)
+        path = (arg(args, "rule_path", "") or "").strip()
+        match = arg(args, "match", "prefix") if path else ""
+        if path:
+            e = V.check_url(path, match, site, sites)
+            if e:
+                return err(e)
+        elif site and site not in sites:
+            return err("Unknown site")
+        ips, bad = V.parse_ips(arg(args, "ips", ""))
+        if bad:
+            return err("Invalid IP / CIDR: " + ", ".join(bad[:10]))
+        if not ips:
+            return err("Enter at least one IP address or CIDR range")
+        if action == "only" and not site and not path:
+            return err("'Only these IPs' for all sites and all paths would lock everyone else out of every site. "
+                       "Limit it to a site or a path (or use the global allow list for trusted IPs).")
+        rule = {"id": rid or panel.random_id(), "name": name, "enabled": to_bool(arg(args, "enabled", "1")), "site": site,
+                "path": path, "match": match, "ips": ips, "action": action,
+                "status": to_int(arg(args, "status", 403), 403, 400, 599), "note": (arg(args, "note", "") or "")[:200]}
+        if not re.match(r"^[A-Za-z0-9]{1,16}$", rule["id"]):
+            return err("Invalid rule id")
+        for k, r in enumerate(rules):
+            if r["id"] == rule["id"]:
+                rules[k] = rule
+                break
+        else:
+            if len(rules) >= 199:
+                return err("Maximum 199 access rules")
+            rules.append(rule)
+        cfg["access_rules"] = rules
+        return self._save_apply(cfg, "Access rule '{}' saved".format(name))
+
+    def del_access_rule(self, args):
+        rid = arg(args, "rule_id", "")
+        cfg = config.load()
+        cfg["access_rules"] = [r for r in cfg.get("access_rules", []) if r["id"] != rid]
+        return self._save_apply(cfg, "Access rule removed")
+
+    def toggle_access_rule(self, args):
+        rid = arg(args, "rule_id", "")
+        cfg = config.load()
+        for r in cfg.get("access_rules", []):
+            if r["id"] == rid:
+                r["enabled"] = to_bool(arg(args, "enabled", "0"))
+                return self._save_apply(cfg, "Access rule '{}' {}".format(r["name"], "enabled" if r["enabled"] else "disabled"))
+        return err("Rule not found")
 
     # ------------------------------------------------------------------ exclusions
     def add_exclusion(self, args):

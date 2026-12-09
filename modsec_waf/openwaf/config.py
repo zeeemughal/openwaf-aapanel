@@ -50,6 +50,8 @@ DEFAULTS = {
     "url_allow": [],
     "rate_rules": [DEFAULT_RATE_RULE],
     "exclusions": [],
+    "access_rules": [],          # IP rules per site / path, see generator.access_rules
+    "monitor_until": 0,          # global Monitor mode switches to Protection at this time (0 = never)
     "sites": {},
     "log_days": 30,
     "log_max_mb": 1024,          # hard cap for the attack log database
@@ -128,3 +130,22 @@ def save(cfg, path=None):
         json.dump(cfg, f, indent=1, ensure_ascii=False)
     os.chmod(tmp, 0o600)
     os.rename(tmp, path)
+
+
+def expire_monitors(cfg, now):
+    """Switch Monitor mode to Protection where its 'monitor until' time has passed. Returns a list of what changed."""
+    changed = []
+    if cfg.get("mode") == "detect" and 0 < int(cfg.get("monitor_until") or 0) <= now:
+        cfg["mode"], cfg["monitor_until"] = "block", 0
+        changed.append("global")
+    elif cfg.get("mode") != "detect" and cfg.get("monitor_until"):
+        cfg["monitor_until"] = 0
+    for name, sc in (cfg.get("sites") or {}).items():
+        until = int(sc.get("monitor_until") or 0)
+        if sc.get("mode") == "detect" and 0 < until <= now:
+            sc["mode"] = "block"
+            sc.pop("monitor_until", None)
+            changed.append(name)
+        elif sc.get("mode") != "detect" and until:
+            sc.pop("monitor_until", None)
+    return changed

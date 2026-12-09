@@ -36,9 +36,9 @@ sudo tee /etc/apache2/mods-available/security2.conf >/dev/null <<CONF
     Header always set Retry-After "%{MODSEC_WAF_RETRY}e" env=MODSEC_WAF_RETRY
 </IfModule>
 CONF
-for s in site-a site-b site-c; do
-    sudo mkdir -p /var/www/$s/healthz /var/www/$s/rl
-    echo ok | sudo tee /var/www/$s/index.html /var/www/$s/excl /var/www/$s/healthz/index.html /var/www/$s/rl/index.html >/dev/null
+for s in site-a site-b site-c site-d; do
+    sudo mkdir -p /var/www/$s/healthz /var/www/$s/rl /var/www/$s/api
+    echo ok | sudo tee /var/www/$s/index.html /var/www/$s/excl /var/www/$s/healthz/index.html /var/www/$s/rl/index.html /var/www/$s/api/index.html >/dev/null
     sudo tee /etc/apache2/sites-available/$s.conf >/dev/null <<VH
 <VirtualHost *:80>
     ServerName $s.test
@@ -74,6 +74,14 @@ check "country: XB allowed by global"  200 --interface 127.0.0.5 -H 'Host: site-
 check "country: site removes XA"       200 --interface 127.0.0.4 -H 'Host: site-b.test' "http://127.0.0.1/"
 check "country: site adds XB"          403 --interface 127.0.0.5 -H 'Host: site-b.test' "http://127.0.0.1/"
 check "country: exempt path"           404 --interface 127.0.0.4 -H 'Host: site-a.test' "http://127.0.0.1/.well-known/x"
+check "access: /api/ others blocked"   403 -H 'Host: site-a.test' "http://127.0.0.1/api/"
+check "access: /api/ listed IP"        200 --interface 127.0.0.6 -H 'Host: site-a.test' "http://127.0.0.1/api/"
+check "access: global allow wins"      200 --interface 127.0.0.3 -H 'Host: site-a.test' "http://127.0.0.1/api/"
+check "access: rest of site open"      200 -H 'Host: site-a.test' "http://127.0.0.1/"
+check "access: block on site that is Off" 403 --interface 127.0.0.7 -H 'Host: site-c.test' "http://127.0.0.1/"
+check "access: trusted IP skips WAF"   200 --interface 127.0.0.8 -H 'Host: site-a.test' "http://127.0.0.1/?$SQLI"
+check "threshold 25: one SQLi passes"  200 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI"
+check "threshold: site-d blocks 2 attacks" 403 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI&x=%3Cscript%3Ealert(1)%3C/script%3E"
 codes=""; for i in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/rl/)"; done
 echo "rate limit codes:$codes"
 [ "$(echo $codes | tr ' ' '\n' | grep -c 200)" = "10" ] && echo "PASS  rate limit allows 10" || { echo "FAIL  rate limit allowance"; fail=1; }
@@ -90,7 +98,8 @@ n = collector.run(quiet=True)
 db = collector.open_db()
 got = dict(db.execute("SELECT action || '/' || category, COUNT(*) FROM events GROUP BY 1").fetchall())
 print(n, "events:", got)
-need = ["blocked/SQL injection", "monitored/SQL injection", "blocked/IP block list", "blocked/Rate limit", "blocked/Country block"]
+need = ["blocked/SQL injection", "monitored/SQL injection", "blocked/IP block list", "blocked/Rate limit", "blocked/Country block",
+        "blocked/Access rule"]
 missing = [k for k in need if k not in got]
 rate = sum(v for k, v in got.items() if k.endswith("/Rate limit"))
 if missing or rate > 3:
