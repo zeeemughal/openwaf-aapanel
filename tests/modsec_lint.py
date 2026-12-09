@@ -3,6 +3,8 @@
 
 import re
 
+from openwaf.ids import ENGINE_IDS, range_of
+
 ID_RE = re.compile(r"\bid:(\d+)")
 
 
@@ -49,6 +51,11 @@ def lint(files):
                     if not m:
                         problems.append(where + " rule without id")
                     else:
+                        i = int(m.group(1))
+                        if name == "pre.conf" and range_of(i) is None:
+                            problems.append(f"{where} id {i} is not in a range of openwaf/ids.py")
+                        if name == "main.conf" and not ENGINE_IDS[0] <= i <= ENGINE_IDS[1]:
+                            problems.append(f"{where} id {i} is not an engine id")
                         if m.group(1) in ids:
                             problems.append(where + f" duplicate id {m.group(1)} (also {ids[m.group(1)]})")
                         ids[m.group(1)] = where

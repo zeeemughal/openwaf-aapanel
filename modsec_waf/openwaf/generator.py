@@ -5,23 +5,20 @@ Pure functions: no filesystem writes, no aaPanel imports. `generate()` returns {
 for the files in the conf directory. Everything user-controlled must already be validated
 (see validate.py); values are additionally escaped here.
 
-Rule id allocation (all inside the plugin's reserved 4100000-4199999 range):
-  4100001-4100002  protection mode       4100100/4100110  IP allow / block lists
-  4100120-4100123  direct IP access (requests to the server IP / without Host)
-  4101001-4101499  sites switched off    4101501-4101999  per-site mode / paranoia
-  4102001-         URL allowlist         4103001-         scoped exclusions
-  4104001-4104999  rate limiting (10 ids per rule)
-  4106005-4106995  access rules (5 ids per rule)
-  4107001-4107099  anonymous networks (Tor / VPN / datacenter)
-  4105000-4105900  country rules (4105001-099 exempt paths, 4105100-589 site selectors, 4105590 skip,
-                   4105601-899 per-site lists, 4105900 global rule)
+Rule ids come from the table in ids.py (all inside the plugin's reserved 4100000-4199999 range); rule_id() raises
+when a range is exhausted instead of running into the next one. The sections of pre.conf, in order, are listed in
+generate().
 """
+
+from __future__ import annotations
 
 import re
 from urllib.parse import unquote_plus
 
 from . import countries
 from .config import CATEGORIES
+from .ids import rule_id
+from .rules import MAX_ACCESS_RULES, MAX_RATE_RULES
 from .util import esc, rx_escape
 from .validate import DOMAIN_RE
 
@@ -106,6 +103,16 @@ def chain(rid, conds, first, last=""):
     return out
 
 
+def label(name: str) -> str:
+    """A user-chosen name, safe inside msg:'...'."""
+    return name.replace("'", "").replace('"', "")
+
+
+def logged(msg: str, tag: str, logdata: str = "%{REMOTE_ADDR}") -> str:
+    """The log part of a plugin deny/monitor rule: message, logged data and the tags the collector labels by."""
+    return f"log,auditlog,msg:'{msg}',logdata:'{logdata}',tag:'modsec_waf',tag:'modsec_waf/{tag}',severity:2"
+
+
 def site_cond(sites, name):
     """SERVER_NAME condition for a panel site, or None when the site (or all its domains) no longer exists."""
     srx = site_rx(sites.get(name, {}).get("domains", []))
@@ -135,8 +142,10 @@ def access_rules(cfg, sites, conf_dir, files):
     """
     rules = [r for r in cfg.get("access_rules", []) if r.get("enabled") and r.get("ips")]
     rules.sort(key=lambda r: ACCESS_ORDER.get(r.get("action"), 9))
+    if len(rules) > MAX_ACCESS_RULES:
+        raise ValueError(f"At most {MAX_ACCESS_RULES} access rules can be enabled")
     out = []
-    for n, r in enumerate(rules[:199], start=1):
+    for n, r in enumerate(rules, start=1):
         conds = []
         if r.get("path"):
             conds.append(("REQUEST_FILENAME", *url_op(r.get("match"), r["path"], enforce=True)))
@@ -149,21 +158,22 @@ def access_rules(cfg, sites, conf_dir, files):
         files[fname] = "".join(ip + "\n" for ip in r["ips"])
         neg = "!" if r["action"] == "only" else ""
         conds.append(("REMOTE_ADDR", f"{neg}@ipMatchFromFile {conf_dir}/{fname}", "t:none"))
-        label = r["name"].replace("'", "").replace('"', "")
         last_extra = ""
         if r["action"] == "trust":
             disruptive = "allow,nolog"
             last_extra = "ctl:ruleEngine=Off"
         else:
-            disruptive = (
-                "deny,status:{st},log,auditlog,msg:'Access rule [{n}]: {w}',logdata:'%{{REMOTE_ADDR}}',"
-                "tag:'modsec_waf',tag:'modsec_waf/access',severity:2"
-            ).format(st=int(r.get("status") or 403), n=label, w="IP blocked" if r["action"] == "block" else "IP not allowed")
-        out += chain(4106000 + n * 5, conds, disruptive, last_extra)
+            what = "IP blocked" if r["action"] == "block" else "IP not allowed"
+            disruptive = f"deny,status:{int(r.get('status') or 403)}," + logged(
+                f"Access rule [{label(r['name'])}]: {what}", "access"
+            )
+        out += chain(rule_id("access", n * 5), conds, disruptive, last_extra)
     return out
 
 
-ANON_IDS = {"tor": 4107051, "vpn": 4107052, "datacenter": 4107053}  # fixed, so log filters and exclusions keep working
+ANON_IDS = {
+    c: rule_id("anon", k) for k, c in enumerate(("tor", "vpn", "datacenter"), start=1)
+}  # fixed, so log filters and exclusions keep working
 ANON_MSG = {"tor": "Tor exit node", "vpn": "VPN network", "datacenter": "Datacenter / hosting network"}
 
 
@@ -177,35 +187,27 @@ def anon_rules(cfg, sites, ctx):
     if not cats:
         return []
     out = ["SecMarker MODSEC_WAF_ANON_BEGIN"]
-    rid = 4107000
-    exempt = [n for n in (a.get("exempt_sites") or []) if n in sites]
-    rx = site_rx([d for n in exempt for d in sites[n].get("domains", [])]) if exempt else None
+    skip = "pass,nolog,skipAfter:MODSEC_WAF_ANON_END"
+    n = 0
+    exempt = [name for name in (a.get("exempt_sites") or []) if name in sites]
+    rx = site_rx([d for name in exempt for d in sites[name].get("domains", [])]) if exempt else None
     if rx:
-        rid += 1
-        out.append(
-            f'SecRule SERVER_NAME "@rx {esc(rx)}" "id:{rid},phase:1,t:none,t:lowercase,pass,nolog,skipAfter:MODSEC_WAF_ANON_END"'
-        )
+        n += 1
+        out += chain(rule_id("anon_skip", n), [("SERVER_NAME", "@rx " + esc(rx), "t:none,t:lowercase")], skip)
     if a.get("paths"):
         # scope = these paths only: compared like an enforcing rule (decoded, normalised, any case)
         rx = "^(?:" + "|".join(rx_escape(norm_path(p).lower()) for p in a["paths"]) + ")"
-        rid += 1
-        out.append(
-            f'SecRule REQUEST_FILENAME "!@rx {esc(rx)}" "id:{rid},phase:1,{PATH_TF},t:lowercase,pass,nolog,'
-            'skipAfter:MODSEC_WAF_ANON_END"'
-        )
+        n += 1
+        out += chain(rule_id("anon_skip", n), [("REQUEST_FILENAME", "!@rx " + esc(rx), PATH_TF + ",t:lowercase")], skip)
     for key, flag in (("crawlers", "allow_crawlers"), ("relay", "allow_relay")):
         if a.get(flag, True) and key in files:
-            rid += 1
-            out.append(
-                f'SecRule REMOTE_ADDR "@ipMatchFromFile {files[key]}" "id:{rid},phase:1,t:none,pass,nolog,skipAfter:MODSEC_WAF_ANON_END"'
-            )
+            n += 1
+            out += chain(rule_id("anon_skip", n), [("REMOTE_ADDR", f"@ipMatchFromFile {files[key]}", "t:none")], skip)
     status = int(a.get("status") or 403)
     for cat, act in cats:
         action = f"deny,status:{status}" if act == "block" else "pass"
-        out.append(
-            f'SecRule REMOTE_ADDR "@ipMatchFromFile {files[cat]}" "id:{ANON_IDS[cat]},phase:1,t:none,{action},log,auditlog,msg:\'Anonymous network: {ANON_MSG[cat]}\','
-            f"logdata:'%{{REMOTE_ADDR}}',tag:'modsec_waf',tag:'modsec_waf/anon-{cat}',severity:2\""
-        )
+        cond = ("REMOTE_ADDR", f"@ipMatchFromFile {files[cat]}", "t:none")
+        out += chain(ANON_IDS[cat], [cond], f"{action}," + logged(f"Anonymous network: {ANON_MSG[cat]}", f"anon-{cat}"))
     out.append("SecMarker MODSEC_WAF_ANON_END")
     return out
 
@@ -219,13 +221,16 @@ def rate_rules(cfg, sites):
     rules = [r for r in cfg.get("rate_rules", []) if r.get("enabled")]
     if not rules:
         return []
-    out = ["SecMarker MODSEC_WAF_RATE_BEGIN", 'SecAction "id:4104001,phase:1,t:none,pass,nolog,initcol:ip=%{REMOTE_ADDR}"']
+    out = [
+        "SecMarker MODSEC_WAF_RATE_BEGIN",
+        f'SecAction "id:{rule_id("rate", 1)},phase:1,t:none,pass,nolog,initcol:ip=%{{REMOTE_ADDR}}"',
+    ]
     if any(not r.get("count_static") for r in rules):
         # a static file: GET/HEAD for a static extension, and no script earlier in the path. A POST, or
         # /wp-login.php/x.css (PATH_INFO: PHP runs wp-login.php), is never "static", so it cannot skip the limit.
-        out.append('SecAction "id:4104002,phase:1,t:none,pass,nolog,setvar:tx.modsec_waf_static=0"')
+        out.append(f'SecAction "id:{rule_id("rate", 2)},phase:1,t:none,pass,nolog,setvar:tx.modsec_waf_static=0"')
         out += chain(
-            4104003,
+            rule_id("rate", 3),
             [
                 ("REQUEST_METHOD", "@rx ^(?:GET|HEAD)$", "t:none"),
                 ("REQUEST_FILENAME", "@rx " + STATIC_RX, PATH_TF + ",t:lowercase"),
@@ -234,8 +239,10 @@ def rate_rules(cfg, sites):
             "pass,nolog",
             "setvar:tx.modsec_waf_static=1",
         )
-    for n, r in enumerate(rules[:50], start=1):
-        base = 4104000 + n * 10
+    if len(rules) > MAX_RATE_RULES:
+        raise ValueError(f"At most {MAX_RATE_RULES} rate rules can be enabled")
+    for n, r in enumerate(rules, start=1):
+        base = rule_id("rate", n * 10 + 5) - 5  # the rule's 6 ids must fit
         key = "rl" + re.sub(r"[^A-Za-z0-9]", "", r["id"]).lower()
         K = key.upper()
         limit, window = int(r["limit"]), int(r["window"])
@@ -258,7 +265,6 @@ def rate_rules(cfg, sites):
         if not conds:
             out.append(f'SecAction "id:{base},phase:1,t:none,pass,nolog,{setv}"')
         out += chain(base, conds, "pass,nolog", setv)
-        label = r["name"].replace("'", "").replace('"', "")
         if penalty:
             out.append(f'SecRule TX:{K} "@eq 1" "id:{base + 1},phase:1,t:none,{act},nolog,noauditlog,chain"')
             out.append(f'    SecRule IP:{K}_BAN "@eq 1" "t:none,ctl:auditEngine=Off,setenv:MODSEC_WAF_RETRY={penalty}"')
@@ -270,7 +276,7 @@ def rate_rules(cfg, sites):
             first += f",setvar:ip.{key}_ban=1,expirevar:ip.{key}_ban={penalty}"
         out.append(
             f'SecRule TX:{K} "@eq 1" "id:{base + 4},phase:1,t:none,{act},log,auditlog,'
-            f"msg:'Rate limit exceeded [{label}]: more than {limit} requests in {window} s',"
+            f"msg:'Rate limit exceeded [{label(r['name'])}]: more than {limit} requests in {window} s',"
             f"logdata:'%{{ip.{key}_c}} requests in the current window',"
             "tag:'modsec_waf',tag:'modsec_waf/ratelimit',severity:2,chain\""
         )
@@ -376,25 +382,9 @@ def crs_setup_conf(cfg, ctx):
     )
 
 
-def generate(cfg, sites, ctx):
-    """Return {filename: content} for the conf directory.
-
-    sites: {panel site name: {"domains": [...]}}
-    ctx:   conf_dir, data_dir, log_dir, crs_rules_dir, crs_files (set or None), unicode_map (bool),
-           crs_setup_version (int), modsec_version (str), custom_rules (str), geo_nets(cc) -> [cidr, ...]
-    """
-    conf_dir = ctx["conf_dir"]
-    deny = int(cfg.get("deny_status", 403))
-    files = {
-        "main.conf": main_conf(cfg, ctx),
-        "crs-setup.conf": crs_setup_conf(cfg, ctx),
-        "custom.conf": ctx.get("custom_rules") or "# Custom ModSecurity rules (managed from the panel)\n",
-        "ip_allow.txt": "".join(x["ip"] + "\n" for x in cfg["ip_allow"]),
-        "ip_block.txt": "".join(x["ip"] + "\n" for x in cfg["ip_block"]),
-    }
-
-    country = cfg["country"]
-    deny_msg = {"block": "Country blocked", "allow": "Country not in allow list"}
+def country_files(cfg: dict, sites: dict, ctx: dict, files: dict) -> tuple:
+    """geo.txt (global rule) and geo-<n>.txt (one per distinct per-site rule). Returns (global mode, site -> group n
+    (999 = no country rule for the site), {(mode, codes): n})."""
 
     def nets_for(mode, codes):
         nets = []
@@ -407,8 +397,9 @@ def generate(cfg, sites, ctx):
     gmode, glist = countries.global_rule(cfg)
     files["geo.txt"] = nets_for(gmode, glist) if gmode != "off" else ""
     # sites whose effective rule differs from the global one; identical lists share one file and one rule
-    overrides = dict((n, e) for n, e in countries.site_overrides(cfg, sites).items() if site_rx(sites[n].get("domains", [])))
-    groups, site_group = {}, {}
+    overrides = {n: e for n, e in countries.site_overrides(cfg, sites).items() if site_rx(sites[n].get("domains", []))}
+    groups: dict = {}
+    site_group: dict = {}
     for name, e in overrides.items():
         if e["mode"] == "off":
             site_group[name] = 999
@@ -418,96 +409,93 @@ def generate(cfg, sites, ctx):
             groups[key] = len(groups) + 1
             files[f"geo-{groups[key]}.txt"] = nets_for(e["mode"], e["list"])
         site_group[name] = groups[key]
-    country_on = gmode != "off" or bool(groups)
+    return gmode, site_group, groups
 
-    p = [HEADER]
-    # 1. IP allow list: bypass the WAF completely
-    if cfg["ip_allow"]:
-        p.append(
-            f'SecRule REMOTE_ADDR "@ipMatchFromFile {conf_dir}/ip_allow.txt" "id:4100100,phase:1,t:none,allow,nolog,ctl:ruleEngine=Off"'
-        )
-    # 1b. access rules (site / path IP rules) - before the URL allowlist and sites switched off
-    p += access_rules(cfg, sites, conf_dir, files)
-    # 1c. direct IP access: Host header missing or a bare IP address (scanners). Requests from the server itself,
-    #     the global allow list (above) and /.well-known/ are not affected. Enforced in Monitor mode too.
-    if cfg.get("block_direct_ip", True):
-        p += [
-            "SecMarker MODSEC_WAF_DIRECTIP_BEGIN",
-            'SecRule REMOTE_ADDR "@ipMatch 127.0.0.1,::1" "id:4100120,phase:1,t:none,pass,nolog,skipAfter:MODSEC_WAF_DIRECTIP_END"',
-            f'SecRule REQUEST_FILENAME "@beginsWith /.well-known/" "id:4100121,phase:1,{PATH_TF},pass,nolog,'
-            'skipAfter:MODSEC_WAF_DIRECTIP_END"',
-            f'SecRule &REQUEST_HEADERS:Host "@eq 0" "id:4100122,phase:1,t:none,deny,status:{deny},log,auditlog,'
-            "msg:'Direct IP access: no Host header',logdata:'%{REMOTE_ADDR}',tag:'modsec_waf',tag:'modsec_waf/direct-ip',severity:2\"",
-            f'SecRule REQUEST_HEADERS:Host "@rx {esc(DIRECT_IP_HOST_RX)}" "id:4100123,phase:1,t:none,t:lowercase,deny,status:{deny},'
-            "log,auditlog,"
-            "msg:'Direct IP access: Host is an IP address',logdata:'%{REQUEST_HEADERS.Host}',tag:'modsec_waf',tag:'modsec_waf/direct-ip',severity:2\"",
-            "SecMarker MODSEC_WAF_DIRECTIP_END",
-        ]
-    # 2. URL allowlist
-    for i, u in enumerate(cfg["url_allow"], start=1):
-        p += url_rule(4102000 + i, u, "allow", "ctl:ruleEngine=Off", sites)
-    # 3. sites switched off
-    rid = 4101000
-    for name, sc in sorted(cfg["sites"].items()):
-        srx = site_rx(sites.get(name, {}).get("domains", [])) if name in sites else None
-        if srx and sc.get("mode") == "off":
-            rid += 1
-            p.append(f'SecRule SERVER_NAME "@rx {esc(srx)}" "id:{rid},phase:1,t:none,t:lowercase,allow,nolog,ctl:ruleEngine=Off"')
-    # 4. IP block list
-    if cfg["ip_block"]:
-        p.append(
-            f'SecRule REMOTE_ADDR "@ipMatchFromFile {conf_dir}/ip_block.txt" "id:4100110,phase:1,t:none,deny,status:{deny},log,auditlog,'
-            "msg:'IP address in block list',logdata:'%{REMOTE_ADDR}',tag:'modsec_waf',tag:'modsec_waf/ip-block',severity:2\""
-        )
-    # 5. country: exempt paths, then per-site rules (site wins), then the global rule for every other site
-    if country_on:
-        p.append("SecMarker MODSEC_WAF_COUNTRY_BEGIN")
-        for i, path in enumerate(country.get("exempt_paths") or [], start=1):
-            p.append(
-                f'SecRule REQUEST_FILENAME "@beginsWith {esc(norm_path(path))}" "id:{4105000 + i},phase:1,{PATH_TF},pass,nolog,'
-                'skipAfter:MODSEC_WAF_COUNTRY_END"'
+
+COUNTRY_MSG = {"block": "Country blocked", "allow": "Country not in allow list"}
+
+
+def country_rules(cfg: dict, sites: dict, conf_dir: str, deny: int, gmode: str, site_group: dict, groups: dict) -> list:
+    """Exempt paths, then per-site rules (a site's own rule wins), then the global rule for every other site."""
+    if gmode == "off" and not groups:
+        return []
+    skip = "pass,nolog,skipAfter:MODSEC_WAF_COUNTRY_END"
+    p = ["SecMarker MODSEC_WAF_COUNTRY_BEGIN"]
+    for i, path in enumerate(cfg["country"].get("exempt_paths") or [], start=1):
+        p += chain(rule_id("country_exempt", i), [("REQUEST_FILENAME", "@beginsWith " + esc(norm_path(path)), PATH_TF)], skip)
+    if site_group:
+        p.append(f'SecAction "id:{rule_id("country_sites", 100)},phase:1,t:none,pass,nolog,setvar:tx.modsec_waf_geo=0"')
+        for i, name in enumerate(sorted(site_group), start=1):
+            cond = ("SERVER_NAME", "@rx " + esc(site_rx(sites[name]["domains"])), "t:none,t:lowercase")
+            p += chain(rule_id("country_sites", 100 + i), [cond], f"pass,nolog,setvar:tx.modsec_waf_geo={site_group[name]}")
+        for (mode, _codes), n in sorted(groups.items(), key=lambda x: x[1]):
+            p += chain(
+                rule_id("country_lists", 600 + n),
+                [
+                    ("TX:MODSEC_WAF_GEO", f"@eq {n}", "t:none"),
+                    (
+                        "REMOTE_ADDR",
+                        "{}@ipMatchFromFile {}/geo-{}.txt".format("" if mode == "block" else "!", conf_dir, n),
+                        "t:none",
+                    ),
+                ],
+                f"deny,status:{deny}," + logged(f"{COUNTRY_MSG[mode]} (site rule)", "country"),
             )
-        if site_group:
-            p.append('SecAction "id:4105100,phase:1,t:none,pass,nolog,setvar:tx.modsec_waf_geo=0"')
-            for i, name in enumerate(sorted(site_group), start=1):
-                p.append(
-                    'SecRule SERVER_NAME "@rx {}" "id:{},phase:1,t:none,t:lowercase,pass,nolog,setvar:tx.modsec_waf_geo={}"'.format(
-                        esc(site_rx(sites[name]["domains"])), 4105100 + i, site_group[name]
-                    )
-                )
-            for (mode, _codes), n in sorted(groups.items(), key=lambda x: x[1]):
-                p.append(
-                    f'SecRule TX:MODSEC_WAF_GEO "@eq {n}" "id:{4105600 + n},phase:1,t:none,deny,status:{deny},log,auditlog,'
-                    f"msg:'{deny_msg[mode]} (site rule)',logdata:'%{{REMOTE_ADDR}}',tag:'modsec_waf',tag:'modsec_waf/country',severity:2,chain\""
-                )
-                p.append(
-                    '    SecRule REMOTE_ADDR "{}@ipMatchFromFile {}/geo-{}.txt" "t:none"'.format(
-                        "" if mode == "block" else "!", conf_dir, n
-                    )
-                )
-            p.append('SecRule TX:MODSEC_WAF_GEO "!@eq 0" "id:4105590,phase:1,t:none,pass,nolog,skipAfter:MODSEC_WAF_COUNTRY_END"')
-        if gmode != "off":
-            p.append(
-                'SecRule REMOTE_ADDR "{}@ipMatchFromFile {}/geo.txt" "id:4105900,phase:1,t:none,deny,status:{},log,auditlog,'
-                "msg:'{} (global rule)',logdata:'%{{REMOTE_ADDR}}',tag:'modsec_waf',tag:'modsec_waf/country',severity:2\"".format(
-                    "" if gmode == "block" else "!", conf_dir, deny, deny_msg[gmode]
-                )
-            )
-        p.append("SecMarker MODSEC_WAF_COUNTRY_END")
-    # 5b. anonymous networks (Tor / VPN / datacenter)
-    p += anon_rules(cfg, sites, ctx)
-    # 6. rate limiting
-    p += rate_rules(cfg, sites)
-    # 7. protection mode + paranoia (global, then per site)
-    p.append(
-        'SecAction "id:4100001,phase:1,t:none,pass,nolog,setvar:tx.modsec_waf_monitor={}"'.format(
-            1 if cfg["mode"] == "detect" else 0
+        p += chain(rule_id("country_skip", 590), [("TX:MODSEC_WAF_GEO", "!@eq 0", "t:none")], skip)
+    if gmode != "off":
+        op = "{}@ipMatchFromFile {}/geo.txt".format("" if gmode == "block" else "!", conf_dir)
+        p += chain(
+            rule_id("country_global", 900),
+            [("REMOTE_ADDR", op, "t:none")],
+            f"deny,status:{deny}," + logged(f"{COUNTRY_MSG[gmode]} (global rule)", "country"),
         )
-    )
-    rid = 4101500
+    p.append("SecMarker MODSEC_WAF_COUNTRY_END")
+    return p
+
+
+def direct_ip_rules(cfg: dict, deny: int) -> list:
+    """Host header missing or a bare IP address (scanners). Requests from the server itself, the global allow list
+    (earlier) and /.well-known/ are not affected. Enforced in Monitor mode too."""
+    if not cfg.get("block_direct_ip", True):
+        return []
+    skip = "pass,nolog,skipAfter:MODSEC_WAF_DIRECTIP_END"
+    reject = f"deny,status:{deny},"
+    return [
+        "SecMarker MODSEC_WAF_DIRECTIP_BEGIN",
+        *chain(rule_id("direct_ip", 120), [("REMOTE_ADDR", "@ipMatch 127.0.0.1,::1", "t:none")], skip),
+        *chain(rule_id("direct_ip", 121), [("REQUEST_FILENAME", "@beginsWith /.well-known/", PATH_TF)], skip),
+        *chain(
+            rule_id("direct_ip", 122),
+            [("&REQUEST_HEADERS:Host", "@eq 0", "t:none")],
+            reject + logged("Direct IP access: no Host header", "direct-ip"),
+        ),
+        *chain(
+            rule_id("direct_ip", 123),
+            [("REQUEST_HEADERS:Host", "@rx " + esc(DIRECT_IP_HOST_RX), "t:none,t:lowercase")],
+            reject + logged("Direct IP access: Host is an IP address", "direct-ip", "%{REQUEST_HEADERS.Host}"),
+        ),
+        "SecMarker MODSEC_WAF_DIRECTIP_END",
+    ]
+
+
+def sites_off_rules(cfg: dict, sites: dict) -> list:
+    out, n = [], 0
     for name, sc in sorted(cfg["sites"].items()):
-        srx = site_rx(sites.get(name, {}).get("domains", [])) if name in sites else None
-        if not srx:
+        cond = site_cond(sites, name) if name in sites else None
+        if cond and sc.get("mode") == "off":
+            n += 1
+            out += chain(rule_id("sites_off", n), [cond], "allow,nolog", "ctl:ruleEngine=Off")
+    return out
+
+
+def mode_rules(cfg: dict, sites: dict) -> list:
+    """Protection / Monitor mode and paranoia: global, then per site; Monitor raises the thresholds out of reach."""
+    monitor = int(cfg["mode"] == "detect")
+    out = [f'SecAction "id:{rule_id("mode", 1)},phase:1,t:none,pass,nolog,setvar:tx.modsec_waf_monitor={monitor}"']
+    n = 0
+    for name, sc in sorted(cfg["sites"].items()):
+        cond = site_cond(sites, name) if name in sites else None
+        if not cond:
             continue
         acts = []
         if sc.get("mode") == "detect":
@@ -515,60 +503,93 @@ def generate(cfg, sites, ctx):
         elif sc.get("mode") == "block":
             acts.append("setvar:tx.modsec_waf_monitor=0")
         if int(sc.get("paranoia") or 0) > 0:
-            acts.append("setvar:tx.blocking_paranoia_level={}".format(int(sc["paranoia"])))
+            acts.append(f"setvar:tx.blocking_paranoia_level={int(sc['paranoia'])}")
         if int(sc.get("inbound_threshold") or 0) > 0:
-            acts.append("setvar:tx.inbound_anomaly_score_threshold={}".format(int(sc["inbound_threshold"])))
+            acts.append(f"setvar:tx.inbound_anomaly_score_threshold={int(sc['inbound_threshold'])}")
         if acts:
-            rid += 1
-            p.append(
-                'SecRule SERVER_NAME "@rx {}" "id:{},phase:1,t:none,t:lowercase,pass,nolog,{}"'.format(
-                    esc(srx), rid, ",".join(acts)
-                )
-            )
-    p.append(
-        'SecRule TX:MODSEC_WAF_MONITOR "@eq 1" "id:4100002,phase:1,t:none,pass,nolog,'
+            n += 1
+            out += chain(rule_id("site_mode", n), [cond], "pass,nolog," + ",".join(acts))
+    out.append(
+        f'SecRule TX:MODSEC_WAF_MONITOR "@eq 1" "id:{rule_id("mode", 2)},phase:1,t:none,pass,nolog,'
         'setvar:tx.inbound_anomaly_score_threshold=1000000,setvar:tx.outbound_anomaly_score_threshold=1000000"'
     )
-    # 8. exclusions: URL/site scoped ones need runtime ctl rules, global ones are config-time removals
-    post = [HEADER]
-    rid = 4103000
+    return out
+
+
+def exclusion_rules(cfg: dict, sites: dict) -> tuple:
+    """(pre.conf rules, post.conf lines): site/URL scoped exclusions need runtime ctl: rules, global ones are
+    config-time removals."""
+    pre, post, n = [], [], 0
     for ex in cfg["exclusions"]:
+        target = ex["target"]
         ctl = []
         for r in ex["rules"]:
-            if r.startswith("tag:"):
-                ctl.append(
-                    "ctl:ruleRemoveTargetByTag={};{}".format(r[4:], ex["target"])
-                    if ex["target"]
-                    else f"ctl:ruleRemoveByTag={r[4:]}"
-                )
-            else:
-                ctl.append(
-                    "ctl:ruleRemoveTargetById={};{}".format(r, ex["target"]) if ex["target"] else f"ctl:ruleRemoveById={r}"
-                )
+            kind, ref = ("Tag", r[4:]) if r.startswith("tag:") else ("Id", r)
+            ctl.append(f"ctl:ruleRemoveTargetBy{kind}={ref};{target}" if target else f"ctl:ruleRemoveBy{kind}={ref}")
         if ex.get("url") or ex.get("site"):
-            rid += 1
+            n += 1
             if ex.get("url"):
-                p += url_rule(rid, ex, "pass", ",".join(ctl), sites)
+                pre += url_rule(rule_id("exclusions", n), ex, "pass", ",".join(ctl), sites)
             else:
-                srx = site_rx(sites.get(ex["site"], {}).get("domains", []))
-                if srx:
-                    p.append(
-                        'SecRule SERVER_NAME "@rx {}" "id:{},phase:1,t:none,t:lowercase,pass,nolog,{}"'.format(
-                            esc(srx), rid, ",".join(ctl)
-                        )
-                    )
+                cond = site_cond(sites, ex["site"])
+                if cond:
+                    pre += chain(rule_id("exclusions", n), [cond], "pass,nolog," + ",".join(ctl))
             continue
         for r in ex["rules"]:
             if r.startswith("tag:"):
-                post.append(
-                    'SecRuleUpdateTargetByTag "{}" "!{}"'.format(esc(r[4:]), ex["target"])
-                    if ex["target"]
-                    else f'SecRuleRemoveByTag "{esc(r[4:])}"'
-                )
+                tag = esc(r[4:])
+                post.append(f'SecRuleUpdateTargetByTag "{tag}" "!{target}"' if target else f'SecRuleRemoveByTag "{tag}"')
             else:
-                post.append(
-                    'SecRuleUpdateTargetById {} "!{}"'.format(r, ex["target"]) if ex["target"] else f"SecRuleRemoveById {r}"
-                )
+                post.append(f'SecRuleUpdateTargetById {r} "!{target}"' if target else f"SecRuleRemoveById {r}")
+    return pre, post
+
+
+def generate(cfg: dict, sites: dict, ctx: dict) -> dict:
+    """Return {filename: content} for the conf directory.
+
+    sites: {panel site name: {"domains": [...]}}
+    ctx:   conf_dir, data_dir, log_dir, crs_rules_dir, crs_files (set or None), unicode_map (bool),
+           crs_setup_version (int), modsec_version (str), custom_rules (str), geo_nets(cc) -> [cidr, ...], anon_files
+
+    pre.conf, in this order (the first rule that allows / denies wins):
+      1. global IP allow list (skips the WAF)      2. access rules (block, only these IPs, trust)
+      3. direct IP access                          4. URL allowlist
+      5. sites switched off                        6. global IP block list
+      7. country rules                             8. anonymous networks (Tor / VPN / datacenter)
+      9. rate limiting                             10. protection mode / paranoia, global then per site
+      11. site / URL scoped exclusions
+    """
+    conf_dir = ctx["conf_dir"]
+    deny = int(cfg.get("deny_status", 403))
+    files = {
+        "main.conf": main_conf(cfg, ctx),
+        "crs-setup.conf": crs_setup_conf(cfg, ctx),
+        "custom.conf": ctx.get("custom_rules") or "# Custom ModSecurity rules (managed from the panel)\n",
+        "ip_allow.txt": "".join(x["ip"] + "\n" for x in cfg["ip_allow"]),
+        "ip_block.txt": "".join(x["ip"] + "\n" for x in cfg["ip_block"]),
+    }
+    gmode, site_group, groups = country_files(cfg, sites, ctx, files)
+    excl_pre, excl_post = exclusion_rules(cfg, sites)
+
+    p = [HEADER]
+    if cfg["ip_allow"]:
+        cond = ("REMOTE_ADDR", f"@ipMatchFromFile {conf_dir}/ip_allow.txt", "t:none")
+        p += chain(rule_id("ip_allow", 100), [cond], "allow,nolog", "ctl:ruleEngine=Off")
+    p += access_rules(cfg, sites, conf_dir, files)
+    p += direct_ip_rules(cfg, deny)
+    for i, u in enumerate(cfg["url_allow"], start=1):
+        p += url_rule(rule_id("url_allow", i), u, "allow", "ctl:ruleEngine=Off", sites)
+    p += sites_off_rules(cfg, sites)
+    if cfg["ip_block"]:
+        cond = ("REMOTE_ADDR", f"@ipMatchFromFile {conf_dir}/ip_block.txt", "t:none")
+        p += chain(rule_id("ip_block", 110), [cond], f"deny,status:{deny}," + logged("IP address in block list", "ip-block"))
+    p += country_rules(cfg, sites, conf_dir, deny, gmode, site_group, groups)
+    p += anon_rules(cfg, sites, ctx)
+    p += rate_rules(cfg, sites)
+    p += mode_rules(cfg, sites)
+    p += excl_pre
+
+    post = [HEADER, *excl_post]
     if deny != 403:
         post.append(f'SecRuleUpdateActionById 949110 "status:{deny}"')
         post.append(f'SecRuleUpdateActionById 959100 "status:{deny}"')

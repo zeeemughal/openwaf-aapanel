@@ -3,6 +3,8 @@
 
 import re
 
+from .ids import PLUGIN_ID_RANGES, RESERVED_ID_RANGES  # noqa: F401 - RESERVED_ID_RANGES is part of this module's API
+
 TARGET_RE = re.compile(
     r"^(ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|ARGS_GET_NAMES|ARGS_POST_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|"
     r"REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY|XML|FILES|FILES_NAMES|REQUEST_URI|REQUEST_FILENAME|"
@@ -16,8 +18,6 @@ RATE_NAME_RE = re.compile(r"^[A-Za-z0-9 _\-\.()/]{1,60}$")
 COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
 RATE_WINDOWS = (10, 30, 60, 120, 300, 600)
 RATE_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
-RESERVED_ID_RANGES = ((4100000, 4199999), (900000, 999999), (200000, 200002))
-PLUGIN_ID_RANGES = ((4100000, 4199999), (200000, 200002))  # rules the plugin generates: never removed/changed by hand
 
 # Custom rules: an ALLOWLIST of plain rule directives (Apache directive names are case-insensitive). Anything else -
 # Include, LoadModule, CustomLog "|cmd", <If...> sections, engine/log settings - is refused.

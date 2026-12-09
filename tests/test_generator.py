@@ -3,7 +3,7 @@ import re
 
 import pytest
 
-from openwaf import config, generator
+from openwaf import config, generator, ids
 from modsec_lint import lint
 
 
@@ -175,7 +175,7 @@ def test_rate_rules(sites, ctx):
     assert "expirevar:ip.rllogin1_ban=900" in pre and "setenv:MODSEC_WAF_RETRY=900" in pre
     assert "@within POST" in pre
     assert "ctl:auditEngine=Off" in pre  # repeat hits are not audit-logged
-    count_rule = [l for l in pre.splitlines() if "Rate limit exceeded [API (count)]" in l][0]
+    count_rule = [ln for ln in pre.splitlines() if "Rate limit exceeded [API (count)]" in ln][0]
     assert ",pass," in count_rule and "deny" not in count_rule
     assert "rlapi2_ban" not in pre  # count rules never ban
 
@@ -196,7 +196,7 @@ def test_custom_rules_and_crs_files(sites, ctx):
     )
     files = generator.generate(config.defaults(), sites, ctx)
     assert files["custom.conf"] == "# mine\n"
-    includes = [l for l in files["main.conf"].splitlines() if "/crs/current/rules/" in l]
+    includes = [ln for ln in files["main.conf"].splitlines() if "/crs/current/rules/" in ln]
     assert len(includes) == 2  # only files that exist are included
 
 
@@ -251,7 +251,7 @@ def test_path_rules_decode_and_normalise(sites, ctx):
     for line in pre.splitlines():
         if "SecRule REQUEST_FILENAME" in line:
             assert "t:urlDecodeUni,t:normalizePath" in line, line
-    allow = [l for l in pre.splitlines() if "id:4102001" in l][0]
+    allow = [ln for ln in pre.splitlines() if "id:4102001" in ln][0]
     assert "t:lowercase" not in allow  # an exemption stays exact
     cfg = full_cfg()
     cfg["access_rules"] = [
@@ -280,22 +280,22 @@ def test_path_rules_decode_and_normalise(sites, ctx):
     ]
     cfg["anon"].update(categories={"tor": "block"}, paths=["/Checkout"])
     pre = generator.generate(cfg, sites, dict(ctx, anon_files={"tor": "/x/tor.txt"}))["pre.conf"]
-    admin = [l for l in pre.splitlines() if "Access rule [Admin]" in l][0]
+    admin = [ln for ln in pre.splitlines() if "Access rule [Admin]" in ln][0]
     assert '"@beginsWith /wp-admin/"' in admin and "t:normalizePath,t:lowercase" in admin
-    rx = [l for l in pre.splitlines() if "Access rule [Rx]" in l][0]
+    rx = [ln for ln in pre.splitlines() if "Access rule [Rx]" in ln][0]
     assert "^/Api/\\\\D" in rx and "t:lowercase" not in rx  # a user regex is never lowercased
-    scope = [l for l in pre.splitlines() if "skipAfter:MODSEC_WAF_ANON_END" in l and "REQUEST_FILENAME" in l][0]
+    scope = [ln for ln in pre.splitlines() if "skipAfter:MODSEC_WAF_ANON_END" in ln and "REQUEST_FILENAME" in ln][0]
     assert "\\\\/checkout" in scope and "t:lowercase" in scope
 
 
 def test_rate_static_skip_only_for_get_head_without_path_info(sites, ctx):
     pre = generator.generate(full_cfg(), sites, ctx)["pre.conf"]
     lines = pre.splitlines()
-    k = [i for i, l in enumerate(lines) if "id:4104003" in l][0]
+    k = [i for i, ln in enumerate(lines) if "id:4104003" in ln][0]
     assert '"@rx ^(?:GET|HEAD)$"' in lines[k]
     assert generator.STATIC_RX in lines[k + 1] and generator.SCRIPT_SEGMENT_RX in lines[k + 2]
     assert "setvar:tx.modsec_waf_static=1" in lines[k + 2]  # side effect on the last link
-    login = [l for l in lines if "setvar:tx.rllogin1=1" in l][0]
+    login = [ln for ln in lines if "setvar:tx.rllogin1=1" in ln][0]
     assert 'TX:MODSEC_WAF_STATIC "!@eq 1"' in login
     script = re.compile(generator.SCRIPT_SEGMENT_RX)
     static = re.compile(generator.STATIC_RX)
@@ -311,3 +311,38 @@ def test_rate_static_skip_only_for_get_head_without_path_info(sites, ctx):
     for r in cfg["rate_rules"]:
         r["count_static"] = True
     assert "id:4104003" not in generator.generate(cfg, sites, ctx)["pre.conf"]  # not needed when every rule counts all
+
+
+def test_rule_id_ranges():
+    assert ids.rule_id("url_allow", 1) == 4102001
+    with pytest.raises(ValueError, match="URL allowlist"):
+        ids.rule_id("url_allow", 1000)  # would run into the exclusions' ids
+    names = list(ids.RANGES)
+    spans = sorted((r.first, r.last, n) for n, r in ids.RANGES.items())
+    assert all(a[1] < b[0] for a, b in zip(spans, spans[1:])), "ranges overlap"
+    assert all(ids.PLUGIN_RANGE[0] <= r.first <= r.last <= ids.PLUGIN_RANGE[1] for r in ids.RANGES.values())
+    assert len(names) == len(set(names))
+
+
+def test_too_many_rules_is_an_error_not_silent_truncation(sites, ctx):
+    cfg = config.defaults()
+    cfg["rate_rules"] = [dict(config.DEFAULT_RATE_RULE, id=f"r{i}", name=f"R{i}", enabled=True) for i in range(51)]
+    with pytest.raises(ValueError, match="50 rate rules"):
+        generator.generate(cfg, sites, ctx)
+    cfg = config.defaults()
+    cfg["access_rules"] = [
+        {
+            "id": f"a{i}",
+            "name": f"A{i}",
+            "enabled": True,
+            "site": "",
+            "path": "/x",
+            "match": "prefix",
+            "ips": ["192.0.2.1"],
+            "action": "block",
+            "status": 403,
+        }
+        for i in range(200)
+    ]
+    with pytest.raises(ValueError, match="199 access rules"):
+        generator.generate(cfg, sites, ctx)
