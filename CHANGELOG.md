@@ -3,19 +3,24 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.5.0] - 2026-12-10
 
 ### Added
 - **VPN & Datacenter:** block or monitor Tor exit nodes, VPN networks and datacenter / hosting networks (lists from the
   Tor Project and X4BNet lists_vpn, updated daily by each server), on whole sites or only on chosen paths, with sites
   that can be excluded. Optional allowances for Google/Bing crawlers and Apple iCloud Private Relay. Log types *Tor*,
-  *VPN*, *Datacenter*. CI loads the real lists into Apache and reports the memory cost.
+  *VPN*, *Datacenter*. Lists are merged into the fewest ranges (Apple's relay list 285k -> 14k), so all lists together
+  add about 12 MB to Apache. Off by default.
+- **Country database choice** (Settings): ip-location-db *user-country* (new default, updated daily, public domain) or
+  DB-IP Lite (monthly). No automatic fallback: a failed download keeps the database in use and shows the error.
+  Installs upgraded from 1.4 keep DB-IP until switched. The update job now runs daily and downloads only new versions.
+- README section *Data sources & credits* with links to every project and list used.
 
-- **Country database choice:** ip-location-db *user-country* (new default, updated daily, public domain) or DB-IP
-  Lite (monthly). No automatic fallback: a failed download keeps the database in use and shows the error. Installs
-  upgraded from 1.4 keep DB-IP until switched. The update job now runs daily and downloads only new versions.
+### Changed
+- Settings: longer explanations moved behind a **?** tooltip.
 
 ### Fixed
+- The country list showed St Lucia and St Vincent twice.
 - The panel's IP lookup kept using the previous country database after an update until the panel restarted.
 - A blocked request is labelled by the rule that blocked it (e.g. *SQL injection*), not by a plugin rule that only
   logged it (e.g. a monitored VPN match).
