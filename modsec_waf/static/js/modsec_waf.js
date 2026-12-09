@@ -649,10 +649,7 @@
                 + '<span class="l">Exempt paths</span><span class="r"><textarea class="mw-text" id="mw-cc-ex" rows="3" style="width:380px">' + esc((c.exempt_paths || []).join('\n')) + '</textarea>'
                 + '<div class="mw-help">URL prefixes that are reachable from every country (keep /.well-known/ for SSL certificate renewals).</div></span>'
                 + '<span class="l"></span><span class="r"><span class="mw-btn pri" id="mw-cc-save">Save</span></span>'
-                + '<span class="l">Database</span><span class="r">' + (d.geo_ready ? 'DB-IP Lite ' + esc(d.geo_version) : 'not downloaded')
-                + (d.geo_running ? ' <span class="mw-badge mw-b-orange">updating...</span>' : '')
-                + ' &nbsp;<span class="mw-btn sm" id="mw-geo-upd">Update database</span>'
-                + '<div class="mw-help">Updated automatically every month. <a href="https://db-ip.com" target="_blank" rel="noopener" class="mw-link">IP Geolocation by DB-IP</a> (CC BY 4.0).</div></span>'
+                + geoDbRow(d)
                 + '<span class="l">Look up an IP</span><span class="r"><input class="mw-input" id="mw-geo-ip" placeholder="IP address" style="width:180px"> <span class="mw-btn sm" id="mw-geo-look">Look up</span> <span id="mw-geo-res"></span></span>'
                 + '</div>';
             $body.html(h);
@@ -678,6 +675,11 @@
                 else go();
             });
             $('#mw-geo-upd,#mw-geo-upd2').on('click', function () { api('update_geo', {}, function (r) { done(r); }); });
+            $('#mw-geo-src').on('change', function () {
+                var v = $(this).val();
+                confirmBox('Switch the country database to <b>' + esc(d.geo_sources[v].name) + '</b>? It is downloaded now; country rules '
+                    + 'keep using the current database until the new one is ready.', function () { api('set_geo_source', { geo_source: v }, function (r) { done(r, country); }); });
+            });
             $('#mw-geo-look').on('click', function () {
                 api('lookup_ip', { ip: $('#mw-geo-ip').val() }, function (r) { $('#mw-geo-res').html('<b>' + esc(r.country || 'unknown') + '</b>'); });
             });
@@ -804,6 +806,27 @@
             });
             $body.find('[data-del]').on('click', function () { api('del_url_allow', { item_id: $(this).data('del') }, function (r) { done(r, urlallow); }); });
         });
+    }
+
+    function geoDbRow(d) {
+        var S = d.geo_sources || {}, sel = d.geo_source || 'user', built = d.geo_built_source;
+        var opts = ['user', 'dbip'].map(function (k) {
+            return '<option value="' + k + '"' + (sel === k ? ' selected' : '') + '>' + esc((S[k] || {}).name || k) + ' (updated ' + esc((S[k] || {}).updates || '') + ')</option>';
+        }).join('');
+        var cur = d.geo_ready ? esc((S[built] || {}).name || '') + ' ' + esc(d.geo_version) : 'not downloaded';
+        var pending = d.geo_ready && built && built !== sel;
+        var credit = Object.keys(S).filter(function (k) { return k === built || k === sel; }).map(function (k) {
+            return '<a href="' + esc(S[k].link) + '" target="_blank" rel="noopener" class="mw-link">' + esc(S[k].credit) + '</a> (' + esc(S[k].license) + ')';
+        }).join(' &middot; ');
+        return '<span class="l">Database</span><span class="r"><select class="mw-select" id="mw-geo-src">' + opts + '</select>'
+            + ' &nbsp;In use: <b>' + cur + '</b>'
+            + (d.geo_running ? ' <span class="mw-badge mw-b-orange">updating...</span>' : '')
+            + ' &nbsp;<span class="mw-btn sm" id="mw-geo-upd">' + (d.geo_ready && !pending ? 'Update now' : 'Download') + '</span>'
+            + (pending && !d.geo_running ? '<div class="mw-help" style="color:#c80">The selected database is not built yet - the one in use stays until the download succeeds.</div>' : '')
+            + (d.geo_error ? '<div class="mw-help" style="color:#c00">Last update failed: ' + esc(d.geo_error) + '</div>' : '')
+            + '<div class="mw-help"><b>user-country</b> is rebuilt daily from internet routing data and the locations networks publish themselves '
+            + '(e.g. Apple iCloud Private Relay), so it is usually more accurate for mobile, relay and cloud networks. Checked daily; a new '
+            + 'version is downloaded only when there is one. ' + credit + '.</div></span>';
     }
 
     /* ---------------------------------------------------------------- anonymous networks */
@@ -1153,7 +1176,7 @@
                     + '<div class="mw-sub">Engine</div><div class="mw-kv" style="grid-template-columns:170px 1fr">'
                     + '<span class="k">ModSecurity</span><span>' + (st.module_installed ? esc(st.modsec_version) : 'not installed') + (st.module_loaded ? ' <span class="mw-badge mw-b-green">loaded</span>' : '') + '</span>'
                     + '<span class="k">OWASP Core Rule Set</span><span>' + (st.crs_installed ? esc(st.crs_version) : 'not installed') + '</span>'
-                    + '<span class="k">Country database</span><span>' + (st.geo_version ? 'DB-IP Lite ' + esc(st.geo_version) : 'not downloaded') + '</span>'
+                    + '<span class="k">Country database</span><span>' + (st.geo_version ? esc(st.geo_name || 'DB-IP Lite') + ' ' + esc(st.geo_version) : 'not downloaded') + '</span>'
                     + '<span class="k">Plugin version</span><span>OpenWAF ' + esc(st.version) + ' &middot; <a class="mw-link" href="https://github.com/zeeemughal/openwaf-aapanel" target="_blank" rel="noopener">GitHub</a></span>'
                     + '</div><div class="mw-bar">'
                     + '<span class="mw-btn" id="mw-s-crs">Update rule set</span><span class="mw-btn" id="mw-s-mod">Rebuild ModSecurity module</span>'

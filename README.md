@@ -45,7 +45,8 @@ limiting.
 - **Block direct IP access** (on by default) – requests to the server's IP address or without a hostname are rejected;
   that is almost always scanners.
 - **Country rules** – block or allow-only selected countries globally, and **per site with inheritance**: follow the
-  global rule, add or remove countries, use an own rule, or no country rule. DB-IP Lite database, updated monthly.
+  global rule, add or remove countries, use an own rule, or no country rule. Choice of country database:
+  **ip-location-db user-country** (default, updated daily, public domain) or **DB-IP Lite** (updated monthly).
 - **Rate limiting** like AWS WAF rate-based rules – per client IP, blocked only while over the limit, optional ban,
   scoped by site / path / method, *Count* mode for safe tuning, `Retry-After` header, presets for login pages and APIs.
 
@@ -177,6 +178,22 @@ between *block* and *allow only*, a site's changes would change meaning, so they
 global rule) and flagged until you review them. Private / LAN addresses are always allowed in allow-only mode, and
 exempt paths (default `/.well-known/` for SSL renewals) are reachable from every country.
 
+## Country database
+
+Settings on the Country page let you pick the database used for country rules, log countries and IP lookups:
+
+| Database | Updated | License | Notes |
+|---|---|---|---|
+| **ip-location-db user-country** (default) | daily | public domain (PDDL) | Built from internet routing data and the locations networks publish themselves (RFC 8805 geofeeds), so mobile, Apple iCloud Private Relay and cloud networks are usually located correctly. |
+| **DB-IP Lite** | monthly | CC BY 4.0 | The database used up to v1.4. |
+
+Each server downloads the chosen database itself and checks for a new version daily. A failed download keeps the
+database in use and shows the error on the Country page; there is no automatic fallback to the other database.
+Installs upgraded from v1.4 keep DB-IP until you switch.
+
+In a check against Apple's published iCloud Private Relay locations (41,845 IPv4 ranges, December 2026),
+user-country matched 100%, DB-IP Lite 45% (Pakistan 0%, UK 17%).
+
 ## VPN & Datacenter
 
 | Type | Covers | Source |
@@ -271,5 +288,7 @@ OpenWAF for aaPanel is licensed under the [Apache License 2.0](LICENSE). See [NO
 
 It builds on [ModSecurity](https://github.com/owasp-modsecurity/ModSecurity) and the
 [OWASP Core Rule Set](https://github.com/coreruleset/coreruleset) (both Apache-2.0), and uses
-[IP Geolocation by DB-IP](https://db-ip.com) (CC BY 4.0). It is an independent project, not affiliated with aaPanel,
-OWASP, Trustwave or DB-IP.
+the country databases [ip-location-db](https://github.com/sapics/ip-location-db) user-country (PDDL) or
+[IP Geolocation by DB-IP](https://db-ip.com) (CC BY 4.0), and the Tor Project exit list and
+[X4BNet lists_vpn](https://github.com/X4BNet/lists_vpn) (MIT). It is an independent project, not affiliated with
+aaPanel, OWASP, Trustwave, DB-IP or the list maintainers.

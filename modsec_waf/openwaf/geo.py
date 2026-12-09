@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Country database.
+"""Country database. The user chooses the source (cfg["geo_source"]); there is no automatic fallback between them.
 
-Uses the free "IP to Country Lite" database by DB-IP (https://db-ip.com), licensed under CC BY 4.0.
+  dbip  "IP to Country Lite" by DB-IP (https://db-ip.com), CC BY 4.0, new version monthly.
+  user  "user-country" from ip-location-db (https://github.com/sapics/ip-location-db), public domain (PDDL),
+        rebuilt daily from BGP routing data and network operators' geofeeds (e.g. Apple iCloud Private Relay).
 
-  update   download the current monthly CSV, build the lookup DB and per-country CIDR lists,
-           then re-apply the WAF config
+  update [--force]  download the chosen source when there is a newer version (or the source was changed),
+                    build the lookup DB and per-country CIDR lists, then re-apply the WAF config.
+                    A failed download keeps the database that is in use and records the error.
   lookup IP
 """
 import csv
@@ -24,6 +27,13 @@ GEO_DIR = paths.GEO_DIR
 GEO_DB = GEO_DIR + "/geo.db"
 STATE_DIR = paths.STATE_DIR
 URL = "https://download.db-ip.com/free/dbip-country-lite-{}.csv.gz"
+UC_URL = "https://github.com/sapics/ip-location-db/releases/download/latest/user-country-ipv{}.csv"
+SOURCES = {
+    "dbip": {"name": "DB-IP Lite", "credit": "IP Geolocation by DB-IP", "link": "https://db-ip.com", "license": "CC BY 4.0",
+             "updates": "monthly"},
+    "user": {"name": "ip-location-db user-country", "credit": "ip-location-db (user-country)",
+             "link": "https://github.com/sapics/ip-location-db", "license": "public domain (PDDL)", "updates": "daily"},
+}
 
 
 def log(msg):
@@ -42,22 +52,52 @@ def _months():
     return out
 
 
-def download():
+def _get(url, method="GET"):
+    req = urllib.request.Request(url, headers={"User-Agent": "openwaf-aapanel"}, method=method)
+    with urllib.request.urlopen(req, timeout=180) as r:
+        return r.read(), r.headers.get("Last-Modified", "")
+
+
+def download_dbip(have=""):
+    """Return (version, csv text) of the newest DB-IP month, or (version, None) when that month is already built."""
     for ym in _months():
+        if ym == have:
+            return ym, None
         url = URL.format(ym)
         log("Downloading " + url)
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "openwaf-aapanel"})
-            with urllib.request.urlopen(req, timeout=120) as r:
-                data = r.read()
+            data, _ = _get(url)
             if len(data) > 1000000:
-                return ym, data
+                return ym, gzip.decompress(data).decode("utf-8")
         except Exception as e:
             log("  failed: {}".format(e))
     raise RuntimeError("Could not download the DB-IP country database")
 
 
-def build(ym, gz):
+def download_user(have=""):
+    """Return (version, csv text) of ip-location-db user-country (IPv4 + IPv6); version = file date (YYYY-MM-DD)."""
+    _, modified = _get(UC_URL.format(4), method="HEAD")          # just the date: no download when nothing changed
+    try:
+        version = time.strftime("%Y-%m-%d", time.strptime(modified, "%a, %d %b %Y %H:%M:%S %Z"))
+    except ValueError:
+        version = time.strftime("%Y-%m-%d %H:%M")
+    if version == have:
+        return version, None
+    parts = []
+    for v in (4, 6):
+        url = UC_URL.format(v)
+        log("Downloading " + url)
+        data, _ = _get(url)
+        if len(data) < 1000000:
+            raise RuntimeError("{} is too small ({} bytes)".format(url, len(data)))
+        parts.append(data.decode("utf-8"))
+    return version, "\n".join(parts)
+
+
+DOWNLOAD = {"dbip": download_dbip, "user": download_user}
+
+
+def build(ym, text, source="dbip"):
     tmp_dir = GEO_DIR + ".new"
     shutil.rmtree(tmp_dir, ignore_errors=True)
     os.makedirs(tmp_dir + "/cc")
@@ -67,8 +107,7 @@ def build(ym, gz):
     files = {}
     n = 0
     rows4, rows6 = [], []
-    text = io.TextIOWrapper(gzip.GzipFile(fileobj=io.BytesIO(gz)), encoding="utf-8")
-    for row in csv.reader(text):
+    for row in csv.reader(io.StringIO(text)):
         if len(row) < 3:
             continue
         s, e, cc = row[0].strip(), row[1].strip(), row[2].strip().upper()
@@ -112,11 +151,65 @@ def build(ym, gz):
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(STATE_DIR + "/geo_version", "w") as f:
         f.write(ym)
-    log("Built {} ranges for {} countries".format(n, len(files)))
+    with open(STATE_DIR + "/geo_source", "w") as f:
+        f.write(source)
+    log("Built {} ranges for {} countries ({} {})".format(n, len(files), SOURCES[source]["name"], ym))
+
+
+def _state(name):
+    try:
+        with open("{}/{}".format(STATE_DIR, name)) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def installed():
+    """(source, version) of the database that is built and in use; source "dbip" for databases built before 1.5."""
+    version = _state("geo_version")
+    return (_state("geo_source") or "dbip") if version else "", version
+
+
+def last_error():
+    return _state("geo_error")
+
+
+def update(source, force=False):
+    """Download + build `source` if needed. Raises on failure (the database in use is kept)."""
+    if source not in SOURCES:
+        raise RuntimeError("Unknown country database: " + source)
+    cur_source, cur_version = installed()
+    have = cur_version if (cur_source == source and not force) else ""
+    version, text = DOWNLOAD[source](have)
+    if text is None:
+        log("{} {} is already the newest version".format(SOURCES[source]["name"], version))
+        return False
+    build(version, text, source)
+    return True
+
+
+_stamp = None
+
+
+def lookup(ip):
+    """Country code of an IP. Notices a rebuilt database (the panel process lives across rebuilds)."""
+    global _db, _stamp
+    try:
+        st = os.stat(GEO_DB)
+        stamp = (st.st_ino, st.st_mtime)
+    except OSError:
+        stamp = None
+    if stamp != _stamp:
+        _stamp = stamp
+        if _db is not None:
+            _db.close()
+            _db = None
+        _lookup.cache_clear()
+    return _lookup(ip)
 
 
 @lru_cache(maxsize=50000)
-def lookup(ip):
+def _lookup(ip):
     if not ip or not os.path.exists(GEO_DB):
         return ""
     try:
@@ -147,6 +240,12 @@ def _conn():
     return _db
 
 
+def _write_error(msg):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(STATE_DIR + "/geo_error", "w") as f:
+        f.write(msg)
+
+
 def regenerate_config():
     """Re-apply the WAF config so country lists pick up the new database."""
     from . import config, engine
@@ -159,13 +258,16 @@ def regenerate_config():
 
 def main(argv):
     if len(argv) > 1 and argv[1] == "update":
+        from . import config
+        source = config.load().get("geo_source", "dbip")
         try:
-            ym, data = download()
-            build(ym, data)
-            regenerate_config()
+            if update(source, force="--force" in argv):
+                regenerate_config()
+            _write_error("")
             log("Done")
         except Exception as e:
-            log("ERROR: {}".format(e))
+            _write_error("{}: {}".format(SOURCES.get(source, {}).get("name", source), e))
+            log("ERROR: {} - the country database in use was kept".format(e))
             return 1
     elif len(argv) > 2 and argv[1] == "lookup":
         print(lookup(argv[2]))

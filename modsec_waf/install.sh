@@ -27,7 +27,7 @@ Install()
 # OpenWAF for aaPanel
 * * * * * root $pybin $install_path/lib/collector.py >/dev/null 2>&1
 * * * * * root $pybin $install_path/lib/watchdog.py >/dev/null 2>&1
-23 4 5 * * root $pybin $install_path/lib/geo.py update > $data_path/logs/geo.log 2>&1
+23 4 * * * root $pybin $install_path/lib/geo.py update > $data_path/logs/geo.log 2>&1
 41 4 * * * root $pybin $install_path/lib/anon.py update > $data_path/logs/anon.log 2>&1
 EOF
 	chmod 644 /etc/cron.d/modsec_waf

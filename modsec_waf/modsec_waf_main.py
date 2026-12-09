@@ -93,6 +93,7 @@ class modsec_waf_main:
             "crs_installed": engine.crs_installed(),
             "crs_version": engine.read_state("crs_version"),
             "geo_version": engine.read_state("geo_version"),
+            "geo_name": geo.SOURCES.get(geo.installed()[0], {}).get("name", ""),
             "building": engine.build_running(),
             "build": build,
             "enabled": bool(cfg.get("enabled")) and os.path.exists(paths.INCLUDE_FILE),
@@ -295,7 +296,7 @@ class modsec_waf_main:
         try:
             with open("/www/server/panel/BTPanel/static/js/countryCode.json") as f:
                 for c in json.load(f):
-                    if c.get("ab"):
+                    if c.get("ab") and c["ab"].upper() not in have:     # aaPanel's file lists LC and VC twice
                         codes.append({"code": c["ab"].upper(), "name": c.get("country_name_en", c["ab"])})
                         have.add(c["ab"].upper())
         except Exception:
@@ -322,7 +323,10 @@ class modsec_waf_main:
                         total += sum(1 for _ in fh)
         except OSError:
             pass
-        return {"config": cfg["country"], "countries": codes, "geo_version": engine.read_state("geo_version"), "geo_ready": ready,
+        built_source, built_version = geo.installed()
+        return {"config": cfg["country"], "countries": codes, "geo_version": built_version, "geo_ready": ready,
+                "geo_source": cfg.get("geo_source", "dbip"), "geo_built_source": built_source, "geo_sources": geo.SOURCES,
+                "geo_error": geo.last_error(),
                 "geo_running": bool(panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip()),
                 "sites": per_site, "change_base": countries.change_base(cfg), "ranges_loaded": total}
 
@@ -382,11 +386,31 @@ class modsec_waf_main:
             return err("The country database is not downloaded yet. Click 'Update database' first.")
         return self._save_apply(cfg, "Country rule for {}: {}".format(site, countries.describe(countries.effective(cfg, site))))
 
+    def _start_geo_update(self, force=False):
+        panel.shell("nohup {} {}/lib/geo.py update{} > {}/geo.log 2>&1 &".format(paths.PANEL_PY, paths.PLUGIN_DIR,
+                                                                                  " --force" if force else "", paths.LOG_DIR))
+
     def update_geo(self, args):
         if panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip():
             return err("The country database update is already running")
-        panel.shell("nohup {} {}/lib/geo.py update > {}/geo.log 2>&1 &".format(paths.PANEL_PY, paths.PLUGIN_DIR, paths.LOG_DIR))
-        return ok("Downloading the DB-IP country database in the background (1-2 minutes)")
+        self._start_geo_update(force=True)
+        name = geo.SOURCES.get(config.load().get("geo_source", "dbip"), {}).get("name", "country database")
+        return ok("Downloading {} in the background (1-2 minutes)".format(name))
+
+    def set_geo_source(self, args):
+        source = arg(args, "geo_source", "")
+        if source not in geo.SOURCES:
+            return err("Unknown country database")
+        if panel.shell("pgrep -f '[m]odsec_waf/lib/geo.py' || true").strip():
+            return err("A country database update is running - try again in a minute")
+        cfg = config.load()
+        cfg["geo_source"] = source
+        config.save(cfg)
+        if geo.installed()[0] == source:
+            return ok("{} is already in use".format(geo.SOURCES[source]["name"]))
+        self._start_geo_update(force=True)
+        return ok("Switching to {}: downloading in the background (1-2 minutes). Country rules keep using the current "
+                  "database until the new one is ready.".format(geo.SOURCES[source]["name"]))
 
     def lookup_ip(self, args):
         ip = norm_ip(arg(args, "ip", ""))

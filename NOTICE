@@ -15,13 +15,23 @@ It does not bundle third-party code. At install time it downloads, builds and us
     Licensed under the Apache License, Version 2.0.
     Copyright (c) 2006-2020 Trustwave and contributors; Copyright (c) 2021-present CRS project.
 
+Data downloaded by each server at runtime (not part of this repository):
+
+  ip-location-db "user-country" database (default country database)
+    https://github.com/sapics/ip-location-db
+    Published under the Open Data Commons Public Domain Dedication and License (PDDL) 1.0.
+
   IP to Country Lite database by DB-IP
     https://db-ip.com
     Licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0).
     The plugin shows the required attribution "IP Geolocation by DB-IP" wherever country data is used.
 
+  Tor exit node list by the Tor Project - https://check.torproject.org/torbulkexitlist
+  VPN and datacenter lists by X4BNet lists_vpn (MIT License) - https://github.com/X4BNet/lists_vpn
+  Crawler IP ranges published by Google and Microsoft; iCloud Private Relay egress ranges published by Apple.
+
 At runtime the plugin UI uses jQuery, layer and ECharts as shipped with aaPanel; they are not part of this repository.
 
 "aaPanel" is a trademark of its respective owner. OpenWAF for aaPanel is an independent project and is not
-affiliated with or endorsed by aaPanel, the OWASP Foundation, Trustwave or DB-IP.
+affiliated with or endorsed by aaPanel, the OWASP Foundation, Trustwave, DB-IP or the list maintainers.
 "ModSecurity" is a trademark of its respective owner and is used here only to describe the engine this plugin uses.

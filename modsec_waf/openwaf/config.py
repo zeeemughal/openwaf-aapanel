@@ -58,6 +58,7 @@ DEFAULTS = {
     "log_lowscore": False,
     "auto_rebuild": True,
     "block_direct_ip": True,
+    "geo_source": "user",          # country database: user (ip-location-db user-country, daily) | dbip (DB-IP Lite, monthly)
     # anonymous networks (see anon.py): per category off|monitor|block, optional exemptions, scope
     "anon": {"categories": {"tor": "off", "vpn": "off", "datacenter": "off"}, "allow_crawlers": True, "allow_relay": True,
              "paths": [], "exempt_sites": [], "status": 403},     # reject requests to the server's IP address / without a Host header (scanners)        # rebuild the module automatically after Apache is reinstalled/upgraded
@@ -92,8 +93,14 @@ def migrate(cfg, user):
 
     v1.0 -> v1.1: the single 'cc' block and per-site 'cc_limit' become rate_rules
     (same limits; the old ban time is kept as the rule's penalty so behaviour does not change silently).
+    v1.4 -> v1.5: an install that already has a DB-IP country database keeps DB-IP (new installs use user-country),
+    so country rules do not change after an upgrade until the owner switches.
     """
     changed = "cc" in cfg or any("cc_limit" in sc for sc in (cfg.get("sites") or {}).values())
+    if user and "geo_source" not in user:
+        if os.path.exists(os.path.join(paths.STATE_DIR, "geo_version")):
+            cfg["geo_source"] = "dbip"
+        changed = True
     old = cfg.pop("cc", None)
     if old is not None and "rate_rules" not in (user or {}):
         base = {"id": "default", "name": "All traffic", "enabled": bool(old.get("enabled")), "site": "", "path": "",

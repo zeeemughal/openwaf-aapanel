@@ -25,6 +25,7 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>modsec_waf UI 
 var q=new URLSearchParams(location.search);if(q.get('page'))setTimeout(function(){$('#mw-menu p[data-p="'+q.get('page')+'"]').click();},400);
 if(q.get('click'))setTimeout(function(){$(q.get('click')).first().click();},2200);
 if(q.get('val'))setTimeout(function(){var v=q.get('val').split('|');$(v[0]).val(v[1]).change();},2200);
+if(q.get('scroll'))setTimeout(function(){$('*').each(function(){if(this.scrollHeight>this.clientHeight+5)this.scrollTop=this.scrollHeight;});},2600);
 if(q.get('click2'))setTimeout(function(){$(q.get('click2')).first().click();},3800);});</script></body></html>"""
 
 

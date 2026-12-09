@@ -11,7 +11,12 @@ All notable changes to this project are documented here. The format follows
   that can be excluded. Optional allowances for Google/Bing crawlers and Apple iCloud Private Relay. Log types *Tor*,
   *VPN*, *Datacenter*. CI loads the real lists into Apache and reports the memory cost.
 
+- **Country database choice:** ip-location-db *user-country* (new default, updated daily, public domain) or DB-IP
+  Lite (monthly). No automatic fallback: a failed download keeps the database in use and shows the error. Installs
+  upgraded from 1.4 keep DB-IP until switched. The update job now runs daily and downloads only new versions.
+
 ### Fixed
+- The panel's IP lookup kept using the previous country database after an update until the panel restarted.
 - A blocked request is labelled by the rule that blocked it (e.g. *SQL injection*), not by a plugin rule that only
   logged it (e.g. a monitored VPN match).
 
