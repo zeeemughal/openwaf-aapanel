@@ -44,7 +44,9 @@ one-click false-positive fixes, IP and country lists, and AWS-style rate limitin
 
 - aaPanel 8.x (tested with 8.0.8)
 - **Apache 2.4** installed from the aaPanel App Store (Nginx is not supported yet)
-- Debian 12, Ubuntu 24.04 or AlmaLinux 9 (see [tested platforms](#tested-platforms))
+- Debian 12, Ubuntu 24.04 or AlmaLinux 9 (see [tested platforms](#tested-platforms)).
+  On AlmaLinux/Rocky 9 aaPanel compiles Apache from source and needs the **CRB** repository:
+  `dnf config-manager --set-enabled crb` before installing Apache from the App Store.
 - Internet access during installation (ModSecurity, CRS and the country database are downloaded) and ~300 MB free disk
 - Build tools are installed automatically (`build-essential`/`gcc`, libxml2, yajl, curl and pcre2 development packages)
 
@@ -110,9 +112,9 @@ counters). Visitors behind one shared IP (offices, mobile carriers) count as one
 
 | OS | aaPanel | Apache | Result |
 |---|---|---|---|
-| Ubuntu 24.04 | 8.0.8 | 2.4.71 (App Store) | ✅ |
-| Debian 12 | 8.0.8 | 2.4.71 (App Store) | pending |
-| AlmaLinux 9 | 8.0.8 | 2.4.71 (App Store) | pending |
+| Ubuntu 24.04 | 8.0.8 | 2.4.71 (App Store, prebuilt) | ✅ incl. upgrade from 1.1 and automatic recovery after an Apache reinstall |
+| Debian 12 | 8.0.8 | 2.4.71 (App Store, prebuilt) | ✅ install, build, blocking, rate limiting, uninstall |
+| AlmaLinux 9 | 8.0.8 | 2.4.71 (App Store, compiled from source) | ✅ install (build enables CRB for yajl itself), blocking, rate limiting, uninstall |
 
 CI additionally runs every change on a real Apache + ModSecurity (Ubuntu 24.04 packages) + OWASP CRS with live attacks.
 

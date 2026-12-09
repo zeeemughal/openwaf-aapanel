@@ -56,7 +56,12 @@ install_deps() {
             libxml2-dev libyajl-dev libcurl4-openssl-dev libpcre2-dev zlib1g-dev curl tar >/dev/null || return 1
     elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
         Y=$(command -v dnf || command -v yum)
-        $Y install -y epel-release >/dev/null 2>&1
+        $Y install -y epel-release dnf-plugins-core >/dev/null 2>&1
+        # yajl-devel lives in CRB (EL9) / PowerTools (EL8), which are disabled by default
+        if command -v dnf >/dev/null 2>&1 && ! dnf repolist enabled 2>/dev/null | grep -qiE "^(crb|powertools)"; then
+            say "Enabling the CRB/PowerTools repository for yajl-devel"
+            dnf config-manager --set-enabled crb >/dev/null 2>&1 || dnf config-manager --set-enabled powertools >/dev/null 2>&1
+        fi
         $Y install -y gcc gcc-c++ make autoconf automake libtool pkgconfig \
             libxml2-devel yajl-devel libcurl-devel pcre2-devel zlib-devel curl tar >/dev/null || return 1
     else
@@ -84,7 +89,10 @@ build_module() {
         --with-apr=$APACHE/bin/apr-1-config --with-apu=$APACHE/bin/apu-1-config \
         --with-pcre2 --with-yajl --without-lua --disable-mlogc >configure.log 2>&1 ||
         { tail -30 configure.log; write_state module failed "configure failed (see build log)"; return 1; }
-    grep -qiE "using yajl" configure.log 2>/dev/null || say "WARNING: yajl not detected - JSON audit logs unavailable"
+    if ! grep -qiE "using yajl" configure.log 2>/dev/null; then
+        say "ERROR: yajl development files not found - they are required for the JSON audit log (install yajl-devel / libyajl-dev)"
+        write_state module failed "yajl (libyajl-dev / yajl-devel) not found"; return 1
+    fi
     say "Compiling"
     make -j"$(nproc)" >make.log 2>&1 || { tail -40 make.log; write_state module failed "make failed (see build log)"; return 1; }
     SO=apache2/.libs/mod_security2.so

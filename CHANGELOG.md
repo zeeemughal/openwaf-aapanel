@@ -16,6 +16,14 @@ All notable changes to this project are documented here. The format follows
 - Automated tests (pytest) and CI: unit tests on Python 3.8 and 3.12, syntax checks, and an end-to-end job that runs
   the generated configuration on a real Apache + ModSecurity + OWASP CRS and sends real attacks.
 - Apache-2.0 license, NOTICE, README, SECURITY policy.
+- Tested on Ubuntu 24.04, Debian 12 and AlmaLinux 9 (aaPanel 8.0.8; prebuilt and source-compiled Apache 2.4.71).
+
+### Fixed
+- Rate-rule paths/regexes containing `\` were corrupted: aaPanel rewrites any request parameter named `path`
+  (`\` → `/`). The parameter is now `rule_path`, and a test guards against reserved/rewritten parameter names.
+- The engine build now fails clearly when yajl is missing (required for the JSON audit log) and enables the
+  CRB/PowerTools repository on AlmaLinux/Rocky to install it.
+- The watchdog waits for aaPanel's installer to finish before rebuilding the module.
 
 ### Changed
 - Renamed to **OpenWAF** (the internal plugin id stays `modsec_waf`, so upgrades keep working).
