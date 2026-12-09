@@ -23,7 +23,11 @@ All notable changes to this project are documented here. The format follows
   (`\` → `/`). The parameter is now `rule_path`, and a test guards against reserved/rewritten parameter names.
 - The engine build now fails clearly when yajl is missing (required for the JSON audit log) and enables the
   CRB/PowerTools repository on AlmaLinux/Rocky to install it.
-- The watchdog waits for aaPanel's installer to finish before rebuilding the module.
+- The watchdog waits for aaPanel's installer to finish before rebuilding the module, rebuilds at once for a new
+  problem (repeats are throttled to every 30 min), and makes sure Apache is running after it detaches the WAF.
+- Plugin upgrades: the panel kept the old `openwaf` modules in memory; they are now reloaded when their files change.
+- The log size cap now really shrinks the database file (incremental vacuum was only freeing one page).
+- The "Protection is OFF" banner is shown on every page (it was overwritten on pages that render later).
 
 ### Changed
 - Renamed to **OpenWAF** (the internal plugin id stays `modsec_waf`, so upgrades keep working).

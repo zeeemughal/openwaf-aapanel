@@ -186,15 +186,33 @@ def apply(cfg, sites=None):
     return {"status": True, "msg": "ok", "reloaded": reloaded}
 
 
-def detach():
-    """Emergency: take the WAF out of Apache (used when Apache would not start with it)."""
-    if os.path.exists(paths.INCLUDE_FILE):
-        os.remove(paths.INCLUDE_FILE)
-        ok_, _ = configtest()
-        if ok_:
-            panel.reload_apache()
+def apache_running():
+    # "[/]..." keeps pgrep from matching the shell that runs it
+    return bool(panel.shell("pgrep -f '[{}]{}' || true".format(paths.HTTPD[0], paths.HTTPD[1:])).strip())
+
+
+def ensure_apache_running():
+    """Start Apache if it is not running (e.g. it crashed while an incompatible module was loaded)."""
+    if apache_running():
         return True
-    return False
+    if os.path.exists("/etc/init.d/httpd"):
+        panel.shell("/etc/init.d/httpd start >/dev/null 2>&1")
+    else:
+        panel.shell(paths.APACHE + "/bin/apachectl -k start >/dev/null 2>&1")
+    time.sleep(2)
+    return apache_running()
+
+
+def detach():
+    """Emergency: take the WAF out of Apache so the sites keep running (used when Apache rejects the module)."""
+    if not os.path.exists(paths.INCLUDE_FILE):
+        return False
+    os.remove(paths.INCLUDE_FILE)
+    if configtest()[0]:
+        if apache_running():
+            panel.reload_apache()
+        ensure_apache_running()
+    return True
 
 
 def apache_error_log():

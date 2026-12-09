@@ -18,17 +18,43 @@ import re
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
 
-from openwaf import VERSION, collector, config, engine, geo, panel, paths, stats, watchdog  # noqa: E402
-from openwaf.config import CATEGORIES  # noqa: E402
-from openwaf.util import arg, err, norm_ip, ok, to_bool, to_int  # noqa: E402
-from openwaf import validate as V  # noqa: E402
+
+def _bind():
+    """(Re)import the openwaf package, reloading it when any of its files changed on disk.
+
+    The panel keeps imported modules in memory between requests and re-reads this main file only when the main file
+    itself changes, so a plugin upgrade that only touches the package would otherwise keep running old code.
+    Called at import time and at the start of every request (a few stat() calls)."""
+    pkg = os.path.join(_HERE, "openwaf")
+    try:
+        stamp = max(os.path.getmtime(os.path.join(pkg, f)) for f in os.listdir(pkg) if f.endswith(".py"))
+    except (OSError, ValueError):
+        stamp = None
+    cached = sys.modules.get("openwaf")
+    if cached is not None and getattr(cached, "_loaded_stamp", None) == stamp and "config" in globals():
+        return
+    for name in [n for n in sys.modules if n == "openwaf" or n.startswith("openwaf.")]:
+        del sys.modules[name]
+    import openwaf
+    from openwaf import collector, config, engine, geo, panel, paths, stats, watchdog
+    from openwaf import validate
+    from openwaf import util
+    openwaf._loaded_stamp = stamp
+    globals().update(VERSION=openwaf.VERSION, collector=collector, config=config, engine=engine, geo=geo, panel=panel,
+                     paths=paths, stats=stats, watchdog=watchdog, V=validate, CATEGORIES=config.CATEGORIES,
+                     arg=util.arg, err=util.err, norm_ip=util.norm_ip, ok=util.ok, to_bool=util.to_bool, to_int=util.to_int)
+
+
+_bind()
 
 
 class modsec_waf_main:
 
     def __init__(self):
+        _bind()
         for d in (paths.DATA_DIR, paths.CONF_DIR, paths.STATE_DIR, paths.LOG_DIR, paths.DATA_DIR + "/db", paths.GEO_DIR):
             os.makedirs(d, exist_ok=True)
 

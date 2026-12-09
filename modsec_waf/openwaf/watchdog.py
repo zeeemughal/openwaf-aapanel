@@ -30,18 +30,18 @@ def panel_installer_running():
     return bool(panel.shell("pgrep -f '[i]nstall_soft.sh|/install/[a]pache.sh|[a]pache.sh install' || true").strip())
 
 
-def _start_rebuild(st):
+def _start_rebuild(st, now):
     if engine.build_running():
         return
     panel.shell("nohup bash {}/lib/build_modsec.sh module > {}/build.log 2>&1 &".format(paths.PLUGIN_DIR, paths.LOG_DIR))
-    st["last_rebuild"] = int(time.time())
+    st["last_rebuild"] = now
     panel.write_log("Rebuilding the ModSecurity module after an Apache change")
 
 
-def _set(st, problem):
+def _set(st, problem, now):
     if st.get("problem") != problem:
         st["problem"] = problem
-        st["since"] = int(time.time())
+        st["since"] = now
         if problem:
             panel.write_log("Watchdog: " + MESSAGES.get(problem, problem))
 
@@ -52,10 +52,10 @@ def run(now=None):
     cfg = config.load()
     try:
         if not engine.apache_installed():
-            _set(st, "apache_missing")
+            _set(st, "apache_missing", now)
             return st
         if not cfg.get("enabled"):
-            _set(st, None)
+            _set(st, None, now)
             return st
         if engine.build_running() or panel_installer_running():
             return st          # wait until aaPanel has finished (re)installing Apache before touching anything
@@ -69,13 +69,13 @@ def run(now=None):
                 sig_built = sig_now
 
         if not engine.module_installed():
-            _set(st, "module_missing")
+            _set(st, "module_missing", now)
         elif sig_built and sig_now != sig_built:
             if os.path.exists(paths.INCLUDE_FILE) and not engine.configtest()[0]:
                 engine.detach()
-                _set(st, "detached")
+                _set(st, "detached", now)
             elif st.get("problem") != "detached":
-                _set(st, "apache_changed")
+                _set(st, "apache_changed", now)
         else:
             # healthy pairing of Apache + module
             if st.get("problem") or not os.path.exists(paths.INCLUDE_FILE):
@@ -84,14 +84,16 @@ def run(now=None):
                     if st.get("problem"):
                         panel.write_log("Watchdog: protection restored")
                         st["recovered"] = now
-                    _set(st, None)
+                    _set(st, None, now)
                 else:
-                    _set(st, "apply_failed")
+                    _set(st, "apply_failed", now)
             return st
 
         if st.get("problem") in ("module_missing", "apache_changed", "detached") and cfg.get("auto_rebuild", True):
-            if now - int(st.get("last_rebuild") or 0) >= REBUILD_EVERY:
-                _start_rebuild(st)
+            last = int(st.get("last_rebuild") or 0)
+            # rebuild at once for a new problem; retry the same problem at most every REBUILD_EVERY seconds
+            if last < int(st.get("since") or 0) or now - last >= REBUILD_EVERY:
+                _start_rebuild(st, now)
         return st
     finally:
         engine.write_json(paths.ENGINE_STATE, st)

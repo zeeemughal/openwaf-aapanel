@@ -64,12 +64,15 @@ def test_store_truncates_body_and_compresses(tmp_path, events):
 
 
 def test_enforce_size_deletes_oldest(tmp_path):
-    db = _db(tmp_path)
+    path = tmp_path / "waf.db"
+    db = collector.open_db(str(path))
     assert db.execute("PRAGMA auto_vacuum").fetchone()[0] == 2      # new databases free space on delete
     blob = os.urandom(4000)                                         # incompressible, ~4 KB per row
     db.executemany("INSERT INTO events(uid, ts, site, action, detail) VALUES (?,?,?,?,?)",
                    [("u%d" % i, 1000 + i, "a.org", "blocked", blob) for i in range(2000)])
     db.commit()
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    size_before = path.stat().st_size
     deleted = collector.enforce_size(db, 2 * 1024 * 1024)
     assert deleted > 0
     oldest = db.execute("SELECT MIN(ts) FROM events").fetchone()[0]
@@ -77,6 +80,7 @@ def test_enforce_size_deletes_oldest(tmp_path):
     page = db.execute("PRAGMA page_size").fetchone()[0]
     used = (db.execute("PRAGMA page_count").fetchone()[0] - db.execute("PRAGMA freelist_count").fetchone()[0]) * page
     assert used <= 2 * 1024 * 1024
+    assert path.stat().st_size <= 2.2 * 1024 * 1024 < size_before          # the file itself shrinks on disk
     assert collector.enforce_size(db, 2 * 1024 * 1024) == 0
 
 

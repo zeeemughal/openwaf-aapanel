@@ -108,7 +108,7 @@ def enforce_size(db, max_bytes):
     drop = max(rows - keep, 1)
     db.execute("DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY ts, id LIMIT ?)", (drop,))
     db.commit()
-    db.execute("PRAGMA incremental_vacuum")
+    db.execute("PRAGMA incremental_vacuum").fetchall()   # frees one page per result row: read them all
     db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     return drop
 
@@ -432,7 +432,7 @@ def _maintenance(st, cfg):
     db = open_db()
     db.execute("DELETE FROM events WHERE ts < ?", (now - days * 86400,))
     db.commit()
-    db.execute("PRAGMA incremental_vacuum")
+    db.execute("PRAGMA incremental_vacuum").fetchall()   # frees one page per result row: read them all
     db.close()
     st["last_cleanup"] = now
 

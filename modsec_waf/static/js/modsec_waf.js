@@ -101,12 +101,12 @@
     /* shown on every page while the watchdog reports that protection is off (e.g. after an Apache reinstall) */
     function problemBanner() {
         api('get_status', {}, function (st) {
-            $('#mw-problem').remove();
+            var $slot = $('#mw-problem-slot').empty();
             if (!st.problem || st.problem === 'apache_missing') return;
-            var h = '<div id="mw-problem" class="mw-alert err" style="margin:-4px 0 12px"><b>Protection is OFF.</b> ' + esc(st.problem_msg)
+            var h = '<div id="mw-problem" class="mw-alert err"><b>Protection is OFF.</b> ' + esc(st.problem_msg)
                 + (st.building ? ' <span class="mw-badge mw-b-orange">rebuilding now...</span>'
                     : ' <span class="mw-btn sm pri" id="mw-problem-fix">Rebuild now</span>') + '</div>';
-            $body.prepend(h);
+            $slot.html(h);
             $('#mw-problem-fix').on('click', function () {
                 api('install_engine', { what: 'module' }, function (r) { done(r); problemBanner(); });
             });
