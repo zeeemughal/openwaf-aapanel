@@ -95,6 +95,19 @@
     }
     function flag(cc) { return cc ? '<span class="mw-badge mw-b-blue" title="Country">' + esc(cc) + '</span> ' : ''; }
     function sw(on, id) { return '<span class="mw-switch' + (on ? ' on' : '') + '" id="' + id + '"></span>'; }
+    /* small "?" icon; the explanation shows in a tooltip on hover / tap (keeps forms clean) */
+    function tip(html) {
+        return ' <span class="mw-q" tabindex="0" data-tip="' + esc(html) + '">?</span>';
+    }
+    if (!$('#mw-q-css').length) {
+        $('head').append('<style id="mw-q-css">.mw-q{display:inline-block;width:15px;height:15px;line-height:15px;border-radius:50%;background:#e8e8e8;'
+            + 'color:#666;font-size:11px;font-weight:bold;text-align:center;cursor:help;margin-left:4px;vertical-align:middle;user-select:none}'
+            + '.mw-q:hover,.mw-q:focus{background:#20a53a;color:#fff;outline:none}</style>');
+        $(document).on('mouseenter focus click', '.mw-q', function () {
+            layer.tips('<div style="white-space:normal;word-break:normal;line-height:1.5">' + $(this).attr('data-tip') + '</div>', this,
+                { tips: [1, '#333'], time: 0, area: ['360px', 'auto'] });
+        }).on('mouseleave blur', '.mw-q', function () { layer.closeAll('tips'); });
+    }
     function confirmBox(msg, yes, no) {
         layer.confirm('<div style="word-break:normal;overflow-wrap:break-word">' + msg + '</div>', { title: 'Confirm', icon: 3, btn: ['Confirm', 'Cancel'],
             cancel: function () { if (no) no(); } }, function (i) { layer.close(i); yes(); }, function () { if (no) no(); });
@@ -823,9 +836,10 @@
             + ' &nbsp;<span class="mw-btn sm" id="mw-geo-upd">' + (d.geo_ready && !pending ? 'Update now' : 'Download') + '</span>'
             + (pending && !d.geo_running ? '<div class="mw-help" style="color:#c80">The selected database is not built yet - the one in use stays until the download succeeds.</div>' : '')
             + (d.geo_error ? '<div class="mw-help" style="color:#c00">Last update failed: ' + esc(d.geo_error) + '</div>' : '')
-            + '<div class="mw-help"><b>user-country</b> is rebuilt daily from internet routing data and the locations networks publish themselves '
-            + '(e.g. Apple iCloud Private Relay), so it is usually more accurate for mobile, relay and cloud networks. Checked daily; a new '
-            + 'version is downloaded only when there is one. ' + credit + '.</div></span>';
+            + tip('<b>user-country</b> is rebuilt daily from internet routing data and the locations networks publish themselves '
+                + '(e.g. Apple iCloud Private Relay), so it is usually more accurate for mobile, relay and cloud networks. <b>DB-IP Lite</b> is updated monthly. '
+                + 'Checked daily; a new version is downloaded only when there is one. A failed download keeps the database in use.')
+            + '<div class="mw-help">' + credit + '</div></span>';
     }
 
     /* ---------------------------------------------------------------- anonymous networks */
@@ -1164,8 +1178,8 @@
                     + '<span class="l">Keep logs for</span><span class="r"><input class="mw-input" id="mw-s-days" type="number" min="1" max="365" value="' + cfg.log_days + '" style="width:80px"> days</span>'
                     + '<span class="l">Direct IP access</span><span class="r"><label><input type="checkbox" id="mw-s-dip"' + (cfg.block_direct_ip !== false ? ' checked' : '') + '> '
                     + 'Block requests to the server\'s IP address or without a hostname (403)</label>'
-                    + '<div class="mw-help">Visitors use your domains; requests to <code>http://&lt;server IP&gt;/</code> are almost always scanners. '
-                    + 'Always enforced (also in Monitor mode). Not affected: requests from the server itself, IPs on the allow list and /.well-known/.</div></span>'
+                    + tip('Visitors use your domains; requests to http://&lt;server IP&gt;/ are almost always scanners. Always enforced (also in Monitor mode). '
+                        + 'Not affected: requests from the server itself, IPs on the allow list and /.well-known/.') + '</span>'
                     + '<span class="l">Max log size</span><span class="r"><input class="mw-input" id="mw-s-maxmb" type="number" min="50" value="' + (cfg.log_max_mb || 1024) + '" style="width:90px"> MB'
                     + ' <span class="mw-help">currently ' + (st.db_size / 1048576).toFixed(1) + ' MB - the oldest events are deleted when the limit is reached</span></span>'
                     + '<span class="l">Low-score events</span><span class="r"><label><input type="checkbox" id="mw-s-low"' + (cfg.log_lowscore ? ' checked' : '') + '> Also store requests that matched a rule but stayed below the threshold (noisy)</label></span>'
