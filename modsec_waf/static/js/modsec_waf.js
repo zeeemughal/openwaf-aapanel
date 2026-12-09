@@ -77,15 +77,26 @@
     /* radio buttons, one <label> each. items: [value, label HTML] pairs; labelCls: class of the labels */
     function radio(name, items, cur, labelCls) {
         return items.map(function (o) {
+            var checked = String(o[0]) === String(cur) ? ' checked' : '';
             return '<label' + (labelCls ? ' class="' + labelCls + '"' : '') + '>'
-                + '<input type="radio" name="' + name + '" value="' + esc(o[0]) + '"' + (String(o[0]) === String(cur) ? ' checked' : '') + '> '
-                + o[1] + '</label>';
+                + '<input type="radio" name="' + name + '" value="' + esc(o[0]) + '"' + checked + '> ' + o[1] + '</label>';
         }).join('');
     }
     /* one label + content row of a .mw-form grid */
     function formRow(label, body, cls) {
         cls = cls ? ' ' + cls : '';
         return '<span class="l' + cls + '">' + label + '</span><span class="r' + cls + '">' + body + '</span>';
+    }
+    /* min / max attributes of a number input from the backend's limits table (get_config: limits = {key: [min, max, default]}) */
+    var LIMITS = {
+        inbound_threshold: [1, 1000, 5], outbound_threshold: [1, 1000, 4], body_limit_mb: [1, 1024, 12],
+        body_nofiles_limit_mb: [1, 64, 1], log_days: [1, 365, 30], log_max_mb: [50, 102400, 1024]
+    };
+    function limit(cfg, key) { return ((cfg.limits || {})[key]) || LIMITS[key]; }
+    function numInput(id, cls, cfg, key) {
+        var l = limit(cfg, key), v = cfg[key] === undefined || cfg[key] === null ? l[2] : cfg[key];
+        return '<input class="mw-input ' + cls + '" id="' + id + '" type="number" min="' + l[0] + '" max="' + l[1] + '"'
+            + ' value="' + esc(v) + '">';
     }
     /* "All sites" + one option per site name */
     function siteOptions(sites, cur) { return '<option value="">All sites</option>' + options(sites, cur); }
@@ -95,12 +106,17 @@
         layer.msg(esc(r.msg || 'Saved'), { icon: r.status === false ? 2 : 1 });
         if (after) after(r);
     }
+    /* "Monitor until" periods in days; the backend sends its list (get_sites / get_config: monitor_days) */
+    var monitorDays = [3, 7, 14, 30];
+    function setMonitorDays(days) {
+        if ($.isArray(days) && days.length) monitorDays = days.filter(function (d) { return +d > 0; });
+    }
     /* "Monitor until": select for how long Monitor mode lasts before switching to Protection */
     function monitorSelect(cls, until) {
         var o = '';
         if (until) o += '<option value="keep" selected>until ' + esc(new Date(until * 1000).toLocaleString()) + '</option>';
         o += '<option value="0"' + (until ? '' : ' selected') + '>until I change it</option>';
-        [3, 7, 14, 30].forEach(function (d) { o += '<option value="' + d + '">for ' + d + ' days</option>'; });
+        monitorDays.forEach(function (d) { o += '<option value="' + d + '">for ' + d + (+d === 1 ? ' day' : ' days') + '</option>'; });
         return '<select class="mw-select ' + cls + '" title="When Monitor ends, the site switches to Protection automatically">' + o
             + '</select>';
     }
@@ -451,6 +467,7 @@
      * ==================================================================================================== */
     function sites() {
         api('get_sites', {}, function (d) {
+            setMonitorDays(d.monitor_days);
             var shortMode = { block: 'Protection', detect: 'Monitor', off: 'Off' };
             var open = true;
             try { open = localStorage.getItem('openwaf_sites_help') !== 'closed'; } catch (e) {}
@@ -1392,6 +1409,7 @@
      * ==================================================================================================== */
     function rules() {
         api('get_config', {}, function (cfg) {
+            setMonitorDays(cfg.monitor_days);
             var plDesc = { 1: 'Recommended. Very few false positives.',
                 2: 'More rules (e.g. extra SQL/XSS checks). Some tuning usually needed.',
                 3: 'Strict. Expect false positives; for sensitive applications.',
@@ -1406,19 +1424,20 @@
                     + 'itself.</div>')
                 + formRow('Paranoia level', select('class="mw-select" id="mw-r-pl"', PARANOIA_LEVELS, cfg.paranoia)
                     + ' <span class="mw-help" id="mw-r-pldesc">' + plDesc[cfg.paranoia] + '</span>')
-                + formRow('Anomaly threshold', 'inbound <input class="mw-input mw-w70" id="mw-r-in" type="number" min="1" value="'
-                    + cfg.inbound_threshold + '">'
-                    + ' &nbsp; outbound <input class="mw-input mw-w70" id="mw-r-out" type="number" min="1" value="' + cfg.outbound_threshold
-                    + '">'
+                + formRow('Anomaly threshold', 'inbound ' + numInput('mw-r-in', 'mw-w70', cfg, 'inbound_threshold')
+                    + ' &nbsp; outbound ' + numInput('mw-r-out', 'mw-w70', cfg, 'outbound_threshold')
                     + '<div class="mw-help">Each matching rule adds points (critical 5, error 4, warning 3, notice 2). '
                     + 'A request is blocked when it reaches the threshold. Default 5 / 4.</div>')
                 + formRow('Block response code',
-                select('class="mw-select" id="mw-r-deny"', [403, 406, 400, 404, 444, 503], cfg.deny_status, true))
-                + formRow('Max request body', '<input class="mw-input mw-w80" id="mw-r-body" type="number" min="1" value="'
-                    + cfg.body_limit_mb + '"> MB'
-                    + '<div class="mw-help">Larger bodies are inspected partially (only the first part), never rejected.</div>')
-                + formRow('Inspect responses', '<label><input type="checkbox" id="mw-r-resp"' + (cfg.response_inspection ? ' checked' : '')
-                + '>'
+                    select('class="mw-select" id="mw-r-deny"', [403, 406, 400, 404, 444, 503], cfg.deny_status, true))
+                + formRow('Max request body', numInput('mw-r-body', 'mw-w80', cfg, 'body_limit_mb') + ' MB'
+                    + ' <span class="mw-help">including file uploads; larger requests are rejected with HTTP 413</span>')
+                + formRow('Non-file body limit', numInput('mw-r-nofiles', 'mw-w80', cfg, 'body_nofiles_limit_mb') + ' MB'
+                    + tip('Request bodies without file uploads (forms, JSON, XML) larger than this are rejected with HTTP 413, so an '
+                        + 'attack cannot hide behind padding the WAF does not read. The total limit above (including uploads) also '
+                        + 'rejects with 413. Raise this only if an application posts very large forms or JSON.'))
+                + formRow('Inspect responses', '<label><input type="checkbox" id="mw-r-resp"'
+                    + (cfg.response_inspection ? ' checked' : '') + '>'
                     + ' Scan responses for data leakage (uses more CPU and memory)</label>')
                 + '</div>'
                 + '<div class="mw-sub">Rule categories</div><div class="mw-cat">' + cfg.category_info.map(function (c) {
@@ -1447,6 +1466,7 @@
                 api('set_global', { mode: $('#mw-r-mode').val(), monitor_days: $('.mw-r-mdays').val(), paranoia: $('#mw-r-pl').val(),
                     inbound_threshold: $('#mw-r-in').val(), outbound_threshold: $('#mw-r-out').val(),
                     deny_status: $('#mw-r-deny').val(), body_limit_mb: $('#mw-r-body').val(),
+                    body_nofiles_limit_mb: $('#mw-r-nofiles').val(),
                         response_inspection: $('#mw-r-resp').is(':checked') ? 1 : 0,
                     categories: JSON.stringify(cats) }, function (r) { done(r); });
             });
@@ -1489,19 +1509,16 @@
             api('get_status', {}, function (st) {
                 var h = '<div class="mw-title">Settings</div><div class="mw-form">'
                     + formRow('WAF', sw(st.enabled, 'mw-s-en')
-                    + ' <span class="mw-help">Master switch. Off = Apache does not load the WAF configuration.</span>')
-                    + formRow('Keep logs for', '<input class="mw-input mw-w80" id="mw-s-days" type="number" min="1" max="365" value="'
-                    + cfg.log_days
-                        + '"> days')
+                        + ' <span class="mw-help">Master switch. Off = Apache does not load the WAF configuration.</span>')
+                    + formRow('Keep logs for', numInput('mw-s-days', 'mw-w80', cfg, 'log_days') + ' days')
                     + formRow('Direct IP access', '<label><input type="checkbox" id="mw-s-dip"'
-                    + (cfg.block_direct_ip !== false ? ' checked' : '') + '> '
+                        + (cfg.block_direct_ip !== false ? ' checked' : '') + '> '
                         + 'Block requests to the server\'s IP address or without a hostname (403)</label>'
                         + tip('Visitors use your domains; requests to http://&lt;server IP&gt;/ are almost always scanners. '
                             + 'Always enforced (also in Monitor mode). '
                             + 'Not affected: requests from the server itself, IPs on the allow list and /.well-known/.'))
-                    + formRow('Max log size', '<input class="mw-input mw-w90" id="mw-s-maxmb" type="number" min="50" value="'
-                    + (cfg.log_max_mb || 1024)
-                        + '"> MB <span class="mw-help">currently ' + (st.db_size / 1048576).toFixed(1)
+                    + formRow('Max log size', numInput('mw-s-maxmb', 'mw-w90', cfg, 'log_max_mb')
+                        + ' MB <span class="mw-help">currently ' + (st.db_size / 1048576).toFixed(1)
                         + ' MB - the oldest events are deleted when the limit is reached</span>')
                     + formRow('Low-score events', '<label><input type="checkbox" id="mw-s-low"' + (cfg.log_lowscore ? ' checked' : '') + '>'
                         + ' Also store requests that matched a rule but stayed below the threshold (noisy)</label>')
