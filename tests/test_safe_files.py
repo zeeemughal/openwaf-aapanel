@@ -108,7 +108,7 @@ def test_collector_truncate_checks_inode(collector_env, tmp_path):
     log = collector_env / "logs/audit.log"
     log.write_text("x\n")
     st = os.stat(log)
-    log.unlink()
+    os.rename(log, tmp_path / "rotated")  # kept alive, so the new file cannot reuse the inode number
     log.write_text("replaced\n")
     with pytest.raises(OSError):
         collector._truncate_audit_log(str(log), st)
