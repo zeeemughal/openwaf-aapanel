@@ -654,17 +654,13 @@
             + '<b>Default</b> - the global rule. &nbsp; <b>Default + changes</b> - the global rule plus countries you add or remove for this site; '
             + 'later changes to the global rule still apply. &nbsp; <b>Own rule</b> - the site\'s own list, ignores the global rule. &nbsp; '
             + '<b>No country rule</b> - no country check for this site (the rest of the WAF still protects it).</div>';
-        h += '<table class="mw-tbl"><thead><tr><th>Site</th><th style="width:190px">Setting</th><th style="width:240px">Effective rule</th><th style="width:70px"></th></tr></thead><tbody>';
-        if (!d.sites.length) h += '<tr><td colspan="4" class="mw-empty">No websites yet</td></tr>';
+        h += '<table class="mw-tbl"><thead><tr><th>Site</th><th style="width:260px">Setting</th><th style="width:70px"></th></tr></thead><tbody>';
+        if (!d.sites.length) h += '<tr><td colspan="3" class="mw-empty">No websites yet</td></tr>';
         d.sites.forEach(function (s) {
-            var e = s.effective, eff;
-            if (e.stale) eff = '<span class="mw-badge mw-b-orange">Global rule</span> <span class="mw-help">site changes ignored - edit to review</span>';
-            else if (e.source === 'site' && e.mode !== 'off') eff = '<span class="mw-badge mw-b-blue">Site rule</span>';
-            else if (e.source === 'global') eff = '<span class="mw-badge mw-b-gray">Global rule</span>';
-            else eff = '<span class="mw-badge mw-b-gray">None</span>';
             h += '<tr data-cs="' + esc(s.name) + '"><td><b>' + esc(s.name) + '</b><div class="mw-help" style="margin:2px 0 0">' + esc(s.domains.join(', ')) + '</div></td>'
-                + '<td>' + esc(CSET[s.setting] || s.setting) + '</td><td>' + eff + '</td>'
-                + '<td><span class="mw-btn sm mw-cs-edit">Edit</span></td></tr>';
+                + '<td>' + esc(CSET[s.setting] || s.setting)
+                + (s.effective.stale ? '<div class="mw-help" style="margin:2px 0 0;color:#c77700">Changes ignored (made for the other global mode) - edit to review</div>' : '')
+                + '</td><td><span class="mw-btn sm mw-cs-edit">Edit</span></td></tr>';
         });
         h += '</tbody></table>';
         if (d.ranges_loaded > 300000) h += '<div class="mw-alert warn" style="margin-top:8px">' + num(d.ranges_loaded) + ' IP ranges are loaded for country rules. '
