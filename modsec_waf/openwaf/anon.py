@@ -74,7 +74,7 @@ def parse(kind, text):
     """Return normalised IPs / CIDRs from one downloaded file (invalid lines are skipped)."""
     raw = []
     if kind == "lines":
-        raw = [l.split("#")[0].strip() for l in text.splitlines()]
+        raw = [ln.split("#")[0].strip() for ln in text.splitlines()]
     elif kind == "google_json":  # {"prefixes": [{"ipv4Prefix": ...}, {"ipv6Prefix": ...}]}
         for p in json.loads(text).get("prefixes") or []:
             raw.append(p.get("ipv4Prefix") or p.get("ipv6Prefix") or "")

@@ -22,27 +22,43 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install pytest
-      - run: python -m pytest -q tests
+      - run: pip install pytest pytest-cov
+      - run: python -m pytest -q --cov=modsec_waf --cov-report=term-missing:skip-covered
 
   lint:
-    name: JavaScript / shell syntax
+    name: Lint (ruff, mypy, shellcheck, JavaScript)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - run: pip install ruff==0.17.6 mypy==1.14.1
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+      - run: shellcheck -x modsec_waf/install.sh modsec_waf/lib/*.sh tools/*.sh tools/ci/*.sh
       - run: node --check modsec_waf/static/js/modsec_waf.js
-      - run: for f in modsec_waf/install.sh modsec_waf/lib/build_modsec.sh tools/*.sh tools/ci/*.sh; do bash -n "$f"; done
+      - name: UI smoke test (jsdom, every page and dialog)
+        run: cd tools/ui-smoke && npm ci --silent && TZ=UTC node run.js out
       - run: python3 -m py_compile modsec_waf/modsec_waf_main.py modsec_waf/openwaf/*.py modsec_waf/lib/*.py
       - run: tools/package.sh && unzip -l dist/*.zip
 
   apache-e2e:
-    name: End-to-end on real Apache + ModSecurity
+    name: End-to-end on real Apache + ModSecurity (${{ matrix.engine }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [debian, pinned]   # distribution package / the pinned version built by lib/build_modsec.sh
     steps:
       - uses: actions/checkout@v4
       - run: tools/ci/e2e.sh
+        env:
+          E2E_ENGINE: ${{ matrix.engine }}
       - name: Real anonymous-network lists in Apache (load + memory)
+        if: matrix.engine == 'debian'
         run: tools/ci/anon_real.sh

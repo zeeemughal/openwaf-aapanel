@@ -5,6 +5,7 @@ import contextlib
 import errno
 import fcntl
 import ipaddress
+import json
 import os
 import re
 import stat
@@ -174,7 +175,7 @@ class FileLock:
     method that holds the lock and calls engine.apply(), which takes it too) is counted instead. Waiting never
     blocks inside flock(): it polls with LOCK_NB until the timeout, so a stuck holder cannot hang the panel."""
 
-    _registry = {}
+    _registry: dict = {}
     _registry_guard = threading.Lock()
 
     def __init__(self, path):
@@ -229,3 +230,25 @@ class FileLock:
             yield self
         finally:
             self.release()
+
+
+def read_text(path, default=None):
+    """File content, or `default` when it does not exist / cannot be read."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def read_json(path, default=None):
+    """Parsed JSON file, or `default` ({} when not given) when it is missing or not valid JSON."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {} if default is None else default
+
+
+def write_json_atomic(path, data, mode=None, indent=1):
+    write_text_atomic(path, json.dumps(data, indent=indent, ensure_ascii=False), mode)

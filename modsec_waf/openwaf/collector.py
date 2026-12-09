@@ -5,6 +5,7 @@ Reads the ModSecurity JSON audit log incrementally and stores one row per transa
 Runs every minute from cron (lib/collector.py) and on demand when the panel shows logs.
 """
 
+import contextlib
 import errno
 import fcntl
 import json
@@ -110,10 +111,8 @@ def db_size(path=None):
     path = path or paths.DB_FILE
     total = 0
     for p in (path, path + "-wal"):
-        try:
+        with contextlib.suppress(OSError):
             total += os.path.getsize(p)
-        except OSError:
-            pass
     return total
 
 
@@ -252,10 +251,9 @@ def classify(entry, cfg):
     elif rate_hit:
         act = "counted"
     elif in_score >= thr_in or out_score >= thr_out or plugin_hit:
-        if site_mode(cfg, host) != "detect" and 400 <= status < 500 and status != 404:
-            act = "server"
-        else:
-            act = "monitored"
+        # Protection mode but not intercepted, and the web server itself refused it (e.g. aaPanel's .env/.git rule)
+        server_refused = site_mode(cfg, host) != "detect" and 400 <= status < 500 and status != 404
+        act = "server" if server_refused else "monitored"
     else:
         act = "logged"
     pool = real
@@ -379,16 +377,15 @@ def _save_state(st):
 
 def run(quiet=False, block=True):
     os.makedirs(os.path.dirname(LOCK_FILE), exist_ok=True)
-    lock = open(LOCK_FILE, "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
-    except OSError:
-        return 0
-    try:
-        return _run(quiet)
-    finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        lock.close()
+    with open(LOCK_FILE, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
+        except OSError:
+            return 0
+        try:
+            return _run(quiet)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def iter_lines(f, chunk_size=1024 * 1024):

@@ -53,8 +53,8 @@ def test_rules_order_exemptions_and_actions(ctx):
         < i("datacenter.txt")
     )
     assert "relay.txt" not in pre  # relay exemption switched off
-    tor = [l for l in pre.splitlines() if "tor.txt" in l][0]
-    vpn = [l for l in pre.splitlines() if "vpn.txt" in l][0]
+    tor = [ln for ln in pre.splitlines() if "tor.txt" in ln][0]
+    vpn = [ln for ln in pre.splitlines() if "vpn.txt" in ln][0]
     assert "deny,status:403" in tor and "Anonymous network: Tor exit node" in tor
     assert ",pass,log" in vpn and "deny" not in vpn  # monitor = log only
 

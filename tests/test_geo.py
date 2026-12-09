@@ -7,7 +7,7 @@ import shutil
 
 import pytest
 
-from openwaf import config, geo, paths
+from openwaf import config, geo, paths, util
 
 
 def fake_csv(n=100001):
@@ -43,7 +43,7 @@ def test_upgrade_with_dbip_database_keeps_dbip(tmp_path, clean_geo):
         fh.write("2026-12")
     f = old_config()
     assert config.load(f)["geo_source"] == "dbip"  # DB-IP built -> keep it
-    assert json.load(open(f))["geo_source"] == "dbip"  # and saved, decided once
+    assert util.read_json(f)["geo_source"] == "dbip"  # and saved, decided once
     (tmp_path / "config.json").write_text(json.dumps({"geo_source": "user"}))
     assert config.load(f)["geo_source"] == "user"  # explicit choice wins
 

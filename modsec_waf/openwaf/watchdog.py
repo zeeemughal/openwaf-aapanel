@@ -86,12 +86,11 @@ def _run(now=None):
             return st  # wait until aaPanel has finished (re)installing Apache before touching anything
         sig_now = engine.httpd_signature()
         sig_built = engine.read_state("httpd_sig_built")
-        if engine.module_installed() and not sig_built:
-            # installs from before the watchdog existed: trust the current pairing if Apache accepts it
-            if engine.configtest()[0]:
-                with open(os.path.join(paths.STATE_DIR, "httpd_sig_built"), "w") as f:
-                    f.write(sig_now)
-                sig_built = sig_now
+        # installs from before the watchdog existed: trust the current pairing if Apache accepts it
+        if engine.module_installed() and not sig_built and engine.configtest()[0]:
+            with open(os.path.join(paths.STATE_DIR, "httpd_sig_built"), "w") as f:
+                f.write(sig_now)
+            sig_built = sig_now
 
         if not engine.module_installed():
             _set(st, "module_missing", now)

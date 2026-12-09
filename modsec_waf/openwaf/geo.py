@@ -134,10 +134,10 @@ def build(ym, text, source="dbip"):
         if a.version == 4:
             rows4.append((int(a), int(b), cc))
         else:
-            rows6.append(("%032x" % int(a), "%032x" % int(b), cc))
+            rows6.append((f"{int(a):032x}", f"{int(b):032x}", cc))
         f = files.get(cc)
         if f is None:
-            f = files[cc] = open(f"{tmp_dir}/cc/{cc}.txt", "w")
+            f = files[cc] = open(f"{tmp_dir}/cc/{cc}.txt", "w")  # noqa: SIM115 - one file per country, closed below
         for net in ipaddress.summarize_address_range(a, b):
             f.write((str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)) + "\n")
         n += 1
@@ -237,7 +237,7 @@ def _lookup(ip):
         if a.version == 4:
             r = db.execute("SELECT stop, cc FROM v4 WHERE start<=? ORDER BY start DESC LIMIT 1", (int(a),)).fetchone()
             return r[1] if r and int(a) <= r[0] else ""
-        k = "%032x" % int(a)
+        k = f"{int(a):032x}"
         r = db.execute("SELECT stop, cc FROM v6 WHERE start<=? ORDER BY start DESC LIMIT 1", (k,)).fetchone()
         return r[1] if r and k <= r[0] else ""
     except sqlite3.Error:

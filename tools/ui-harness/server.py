@@ -7,6 +7,7 @@ Usage: SK_FILE=<path to panel API secret> PANEL=https://<panel-host>:<port> pyth
 """
 
 import hashlib
+import json
 import http.server
 import os
 import ssl
@@ -18,7 +19,8 @@ import urllib.request
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.join(ROOT, "..", "..", "modsec_waf")
 PANEL = os.environ["PANEL"]
-TOKEN = hashlib.md5(open(os.environ["SK_FILE"]).read().strip().encode()).hexdigest()
+with open(os.environ["SK_FILE"]) as _f:
+    TOKEN = hashlib.md5(_f.read().strip().encode()).hexdigest()
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
 CTX.verify_mode = ssl.CERT_NONE
@@ -95,11 +97,11 @@ class H(http.server.BaseHTTPRequestHandler):
             with urllib.request.urlopen(req, context=CTX, timeout=180) as r:
                 body = r.read()
         except Exception as e:
-            body = ('{"status": false, "msg": "harness proxy error: %s"}' % str(e).replace('"', "'")).encode()
+            body = json.dumps({"status": False, "msg": f"harness proxy error: {e}"}).encode()
         return self._send(200, body, "application/json")
 
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
-    print("harness on http://127.0.0.1:%d" % port, flush=True)
+    print(f"harness on http://127.0.0.1:{port}", flush=True)
     http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()

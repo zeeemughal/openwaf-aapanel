@@ -13,13 +13,22 @@
 #  * Everything Apache's `www` user must read/write lives under /www/server/modsec_waf, because the panel
 #    chmods the plugin directory to 600 on import.
 import functools
+import logging
 import os
 import re
+import sqlite3
 import sys
 import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+LOG = logging.getLogger("openwaf.panel_api")
 sys.path.insert(0, _HERE)
+
+# Bound by _bind() below: the openwaf package is (re)imported when its files change on disk. Declared here so the
+# names are known to readers and linters; None until the first _bind().
+VERSION = CATEGORIES = None
+anon = collector = config = countries = engine = geo = panel = paths = stats = watchdog = V = util = None
+arg = err = norm_ip = ok = to_bool = to_int = None
 
 
 def _bind():
@@ -34,7 +43,7 @@ def _bind():
     except (OSError, ValueError):
         stamp = None
     cached = sys.modules.get("openwaf")
-    if cached is not None and getattr(cached, "_loaded_stamp", None) == stamp and "config" in globals():
+    if cached is not None and getattr(cached, "_loaded_stamp", None) == stamp and globals().get("config") is not None:
         return
     for name in [n for n in sys.modules if n == "openwaf" or n.startswith("openwaf.")]:
         del sys.modules[name]
@@ -112,8 +121,8 @@ class modsec_waf_main:
     def _collect(self):
         try:
             collector.run(quiet=True, block=False)
-        except Exception:
-            pass
+        except (OSError, sqlite3.Error) as e:  # the page still shows what is already stored
+            LOG.warning("collector run failed: %s", e)
 
     # ------------------------------------------------------------------ status / engine
     def get_status(self, args):
@@ -269,7 +278,7 @@ class modsec_waf_main:
         cfg["limits"] = {k: list(v) for k, v in config.LIMITS.items()}
         cfg["category_info"] = [{"key": c[0], "title": c[1], "desc": c[2]} for c in CATEGORIES]
         custom = paths.CONF_DIR + "/custom.conf"
-        cfg["custom_rules"] = open(custom).read() if os.path.exists(custom) else ""
+        cfg["custom_rules"] = util.read_text(custom, "")
         return cfg
 
     @_locked
@@ -841,7 +850,7 @@ class modsec_waf_main:
         if e:
             return err(e)
         custom = paths.CONF_DIR + "/custom.conf"
-        old = open(custom).read() if os.path.exists(custom) else ""
+        old = util.read_text(custom, "")
         with open(custom, "w") as f:
             f.write(body)
         r = engine.apply(config.load())

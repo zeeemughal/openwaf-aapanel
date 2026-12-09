@@ -13,7 +13,8 @@ JS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "
 
 
 def test_api_calls_avoid_reserved_parameter_names():
-    src = open(JS).read()
+    with open(JS) as f:
+        src = f.read()
     calls = re.findall(r"api\('(\w+)',\s*\{(.*?)\}\s*,", src, re.S)
     assert len(calls) > 20
     bad = []

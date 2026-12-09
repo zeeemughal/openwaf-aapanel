@@ -46,7 +46,7 @@ def test_access_rules_generation_and_order(ctx):
     assert "Access rule [API lock]: IP not allowed" in pre and "Access rule [Shop block]: IP blocked" in pre
     assert "192.0.2.9" not in "".join(files.values())  # disabled rule not generated
     lines = pre.splitlines()
-    k = [i for i, l in enumerate(lines) if "id:4106015" in l][0]
+    k = [i for i, ln in enumerate(lines) if "id:4106015" in ln][0]
     assert "allow,nolog" in lines[k] and "ctl:" not in lines[k]  # disruptive on the chain starter
     assert lines[k + 1].strip().startswith("SecRule REMOTE_ADDR") and "ctl:ruleEngine=Off" in lines[k + 1]  # side effect last
 

@@ -84,7 +84,7 @@ def test_enforce_size_deletes_oldest(tmp_path):
     blob = os.urandom(4000)  # incompressible, ~4 KB per row
     db.executemany(
         "INSERT INTO events(uid, ts, site, action, detail) VALUES (?,?,?,?,?)",
-        [("u%d" % i, 1000 + i, "a.org", "blocked", blob) for i in range(2000)],
+        [(f"u{i}", 1000 + i, "a.org", "blocked", blob) for i in range(2000)],
     )
     db.commit()
     db.execute("PRAGMA wal_checkpoint(TRUNCATE)")

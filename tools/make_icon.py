@@ -23,15 +23,15 @@ def inside_poly(x, y, pts):
 
 def shield(t):  # outline points, scale t
     pts = []
-    top, bot, l, r = 10, 120, 18, 110
+    top, bot, left, r = 10, 120, 18, 110
     pts += [(64, top - 2), (r, top + 14), (r, 62)]
     for k in range(21):  # curved bottom right -> tip -> left
         a = k / 20
         pts.append((r - (r - 64) * a, 62 + (bot - 62) * math.sin(a * math.pi / 2)))
     for k in range(21):
         a = k / 20
-        pts.append((64 - (64 - l) * a, bot - (bot - 62) * (1 - math.cos(a * math.pi / 2))))
-    pts += [(l, 62), (l, top + 14)]
+        pts.append((64 - (64 - left) * a, bot - (bot - 62) * (1 - math.cos(a * math.pi / 2))))
+    pts += [(left, 62), (left, top + 14)]
     cx, cy = 64, 64
     return [(cx + (x - cx) * t, cy + (y - cy) * t) for x, y in pts]
 
@@ -86,4 +86,5 @@ png = (
     + chunk(b"IDAT", zlib.compress(b"".join(rows), 9))
     + chunk(b"IEND", b"")
 )
-open(sys.argv[1], "wb").write(png)
+with open(sys.argv[1], "wb") as out:
+    out.write(png)

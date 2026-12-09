@@ -32,11 +32,12 @@ WEIGHTS = {
 
 def main(path):
     random.seed(7)
-    fixtures = json.load(open(path))
+    with open(path) as f:
+        fixtures = json.load(f)
     ips = (
-        ["203.0.113.%d" % i for i in range(2, 60)]
-        + ["198.51.100.%d" % i for i in range(2, 40)]
-        + ["192.0.2.%d" % i for i in range(2, 20)]
+        [f"203.0.113.{i}" for i in range(2, 60)]
+        + [f"198.51.100.{i}" for i in range(2, 40)]
+        + [f"192.0.2.{i}" for i in range(2, 20)]
     )
     ip_country = dict((ip, random.choice(COUNTRIES)) for ip in ips)
     heavy = random.sample(ips, 6)
@@ -50,14 +51,14 @@ def main(path):
         ip = random.choice(heavy) if random.random() < 0.45 else random.choice(ips)
         ts = now - int(random.triangular(0, 86400, 3600 * 3))
         entry["transaction"]["remote_address"] = ip
-        entry["transaction"]["transaction_id"] = "demo%05d" % n
+        entry["transaction"]["transaction_id"] = f"demo{n:05d}"
         act, cat, rid, msg, rids, score = collector.classify(entry, collector.load_config())
         req = entry["request"]
         line = req.get("request_line", "")
         host = collector.header(req.get("headers"), "host").split(":")[0]
         rows.append(
             (
-                "demo%05d" % n,
+                f"demo{n:05d}",
                 ts,
                 host,
                 ip,

@@ -95,7 +95,7 @@ def context():
         f = f"{paths.GEO_DIR}/cc/{cc}.txt"
         try:
             with open(f) as fh:
-                return [l.strip() for l in fh if l.strip()]
+                return [ln.strip() for ln in fh if ln.strip()]
         except OSError:
             return []
 
