@@ -1,0 +1,27 @@
+OpenWAF for aaPanel
+Copyright 2026 The OpenWAF for aaPanel authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It does not bundle third-party code. At install time it downloads, builds and uses:
+
+  ModSecurity (v2)
+    https://github.com/owasp-modsecurity/ModSecurity
+    Licensed under the Apache License, Version 2.0.
+    Copyright (c) 2004-2024 Trustwave Holdings, Inc. and the OWASP ModSecurity project.
+
+  OWASP Core Rule Set (CRS)
+    https://github.com/coreruleset/coreruleset
+    Licensed under the Apache License, Version 2.0.
+    Copyright (c) 2006-2020 Trustwave and contributors; Copyright (c) 2021-present CRS project.
+
+  IP to Country Lite database by DB-IP
+    https://db-ip.com
+    Licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0).
+    The plugin shows the required attribution "IP Geolocation by DB-IP" wherever country data is used.
+
+At runtime the plugin UI uses jQuery, layer and ECharts as shipped with aaPanel; they are not part of this repository.
+
+"aaPanel" is a trademark of its respective owner. OpenWAF for aaPanel is an independent project and is not
+affiliated with or endorsed by aaPanel, the OWASP Foundation, Trustwave or DB-IP.
+"ModSecurity" is a trademark of its respective owner and is used here only to describe the engine this plugin uses.

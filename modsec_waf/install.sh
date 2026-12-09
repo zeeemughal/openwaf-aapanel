@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# OpenWAF for aaPanel - install / uninstall (called by the panel)
 PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:~/bin
 export PATH
 
@@ -10,7 +12,7 @@ pybin=/www/server/panel/pyenv/bin/python3
 
 Install()
 {
-	echo 'Installing ModSecurity WAF...'
+	echo 'Installing OpenWAF...'
 	mkdir -p $data_path/{conf,state,logs,db,geo,tmp,data,src}
 	chmod 755 $data_path
 	if id www >/dev/null 2>&1; then
@@ -22,8 +24,9 @@ Install()
 	chmod 700 $install_path/lib/*.sh 2>/dev/null
 
 	cat > /etc/cron.d/modsec_waf <<EOF
-# ModSecurity WAF (aaPanel plugin)
+# OpenWAF for aaPanel
 * * * * * root $pybin $install_path/lib/collector.py >/dev/null 2>&1
+* * * * * root $pybin $install_path/lib/watchdog.py >/dev/null 2>&1
 23 4 5 * * root $pybin $install_path/lib/geo.py update > $data_path/logs/geo.log 2>&1
 EOF
 	chmod 644 /etc/cron.d/modsec_waf

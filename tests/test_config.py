@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+import json
+
+from openwaf import config
+
+
+def test_defaults_are_safe():
+    cfg = config.defaults()
+    assert cfg["enabled"] is False and cfg["mode"] == "detect"
+    assert cfg["rate_rules"][0]["enabled"] is False
+    assert cfg["categories"]["leakage"] is False and cfg["categories"]["sqli"] is True
+
+
+def test_merge_keeps_defaults_for_missing_keys():
+    cfg = config.merge({"mode": "block", "country": {"mode": "block", "list": ["CN"]}})
+    assert cfg["mode"] == "block" and cfg["paranoia"] == 1
+    assert cfg["country"]["exempt_paths"] == ["/.well-known/"]       # merged dict keeps default sub-keys
+
+
+def test_migrate_v10_cc_to_rate_rules(tmp_path):
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps({"enabled": True, "cc": {"enabled": True, "limit": 300, "window": 45, "ban": 600, "status": 429,
+                                                      "skip_static": True},
+                             "sites": {"a.org": {"mode": "block", "cc_limit": 50}, "b.org": {"mode": "detect", "cc_limit": 0}}}))
+    cfg = config.load(str(p))
+    assert "cc" not in cfg
+    rules = cfg["rate_rules"]
+    assert rules[0]["name"] == "All traffic" and rules[0]["enabled"] and rules[0]["limit"] == 300
+    # 45 s is half-way between 30 and 60: snap to the shorter (more lenient) window
+    assert rules[0]["window"] == 30 and rules[0]["penalty"] == 600 and rules[0]["count_static"] is False
+    assert len(rules) == 2 and rules[1]["site"] == "a.org" and rules[1]["limit"] == 50
+    assert all("cc_limit" not in s for s in cfg["sites"].values())
+    saved = json.loads(p.read_text())                                  # migration is persisted once
+    assert "cc" not in saved and "rate_rules" in saved
+
+
+def test_save_is_atomic_and_private(tmp_path):
+    p = tmp_path / "c.json"
+    config.save({"x": 1}, str(p))
+    assert json.loads(p.read_text()) == {"x": 1}
+    assert oct(p.stat().st_mode & 0o777) == "0o600"

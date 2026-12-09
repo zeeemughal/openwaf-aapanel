@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: Apache-2.0
+import json
+import os
+import sqlite3
+import zlib
+
+import pytest
+
+from openwaf import collector, paths
+
+MODES = {"_modes": {"global": "block", "hosts": {"second.example.org": "detect"}}, "inbound_threshold": 5, "outbound_threshold": 4}
+
+
+def test_every_fixture_is_classified_as_recorded(events):
+    for ev in events:
+        act, cat, rid, msg, rids, score = collector.classify(ev["entry"], MODES)
+        assert (act, cat) == (ev["expect_action"], ev["expect_category"]), ev["entry"]["request"]["request_line"]
+
+
+def test_server_label_requires_protection_mode(events):
+    ev = next(e for e in events if e["expect_action"] == "server")
+    monitor = dict(MODES, _modes={"global": "detect", "hosts": {}})
+    assert collector.classify(ev["entry"], monitor)[0] == "monitored"
+
+
+def test_rate_limit_repeat_hit_without_message_is_rate_limit():
+    entry = {"audit_data": {"messages": [], "action": {"intercepted": True, "phase": 1,
+                            "message": "Operator GT matched 20 at IP:rlabc123_c."}},
+             "request": {"headers": {"Host": "a.org"}}, "response": {"status": 429}}
+    act, cat = collector.classify(entry, MODES)[:2]
+    assert (act, cat) == ("blocked", "Rate limit")
+
+
+def test_parse_messages_and_targets(events):
+    ev = next(e for e in events if e["expect_category"] == "XSS" and e["expect_action"] == "blocked")
+    msgs = collector.parse_messages(ev["entry"]["audit_data"]["messages"])
+    assert any(m["id"].startswith("941") and m["severity"] == "CRITICAL" for m in msgs)
+    assert any(t.startswith("ARGS") for t in collector.suggest_targets(ev["entry"]))
+
+
+def _db(tmp_path):
+    return collector.open_db(str(tmp_path / "waf.db"))
+
+
+def test_store_skips_low_score_unless_enabled(tmp_path):
+    db = _db(tmp_path)
+    entry = {"transaction": {"transaction_id": "x1", "time": "09/Dec/2026:13:29:10.688653 +0000", "remote_address": "203.0.113.5"},
+             "request": {"request_line": "GET / HTTP/1.1", "headers": {"Host": "a.org"}}, "response": {"status": 200},
+             "audit_data": {"messages": []}}
+    assert collector.store(db, entry, MODES, lambda ip: "") is False
+    assert collector.store(db, entry, dict(MODES, log_lowscore=True), lambda ip: "") is True
+
+
+def test_store_truncates_body_and_compresses(tmp_path, events):
+    db = _db(tmp_path)
+    entry = json.loads(json.dumps(events[0]["entry"]))
+    entry["request"]["body"] = ["A" * 200000]
+    entry["transaction"]["transaction_id"] = "big"
+    assert collector.store(db, entry, MODES, lambda ip: "GB")
+    blob, country = db.execute("SELECT detail, country FROM events WHERE uid='big'").fetchone()
+    d = json.loads(zlib.decompress(blob))
+    assert len(d["request"]["body"]) < 70000 and d["request"]["body"].endswith("[truncated]") and country == "GB"
+    assert "stopwatch" not in d["audit_data"]
+
+
+def test_enforce_size_deletes_oldest(tmp_path):
+    db = _db(tmp_path)
+    assert db.execute("PRAGMA auto_vacuum").fetchone()[0] == 2      # new databases free space on delete
+    blob = os.urandom(4000)                                         # incompressible, ~4 KB per row
+    db.executemany("INSERT INTO events(uid, ts, site, action, detail) VALUES (?,?,?,?,?)",
+                   [("u%d" % i, 1000 + i, "a.org", "blocked", blob) for i in range(2000)])
+    db.commit()
+    deleted = collector.enforce_size(db, 2 * 1024 * 1024)
+    assert deleted > 0
+    oldest = db.execute("SELECT MIN(ts) FROM events").fetchone()[0]
+    assert oldest == 1000 + deleted                                 # the oldest rows went first
+    page = db.execute("PRAGMA page_size").fetchone()[0]
+    used = (db.execute("PRAGMA page_count").fetchone()[0] - db.execute("PRAGMA freelist_count").fetchone()[0]) * page
+    assert used <= 2 * 1024 * 1024
+    assert collector.enforce_size(db, 2 * 1024 * 1024) == 0
+
+
+def test_run_reads_audit_log_incrementally_and_rotates(monkeypatch, tmp_path, events):
+    data = tmp_path / "data"
+    for d in ("logs", "state", "db"):
+        (data / d).mkdir(parents=True)
+    monkeypatch.setattr(paths, "AUDIT_LOG", str(data / "logs/audit.log"))
+    monkeypatch.setattr(paths, "DB_FILE", str(data / "db/waf.db"))
+    monkeypatch.setattr(paths, "CONFIG_FILE", str(data / "config.json"))
+    monkeypatch.setattr(paths, "MODES_FILE", str(data / "state/site_modes.json"))
+    monkeypatch.setattr(collector, "STATE_FILE", str(data / "state/collector.json"))
+    monkeypatch.setattr(collector, "LOCK_FILE", str(data / "state/collector.lock"))
+    (data / "state/site_modes.json").write_text(json.dumps(MODES["_modes"]))
+    log = data / "logs/audit.log"
+    lines = [json.dumps(e["entry"]) for e in events]
+    log.write_text("\n".join(lines[:5]) + "\n" + lines[5][:40])                   # last line still being written
+    assert collector.run(quiet=True) == 5
+    with open(log, "a") as f:
+        f.write(lines[5][40:] + "\n" + "\n".join(lines[6:]) + "\n")
+    assert collector.run(quiet=True) == len(lines) - 5
+    assert collector.run(quiet=True) == 0                                         # nothing new
+    monkeypatch.setattr(collector, "ROTATE_BYTES", 10)
+    with open(log, "a") as f:
+        f.write("\n")
+    collector.run(quiet=True)
+    assert log.stat().st_size == 0                                                # fully read -> truncated in place

@@ -1,5 +1,6 @@
 #!/bin/bash
-# ModSecurity WAF for aaPanel - build / install helper
+# SPDX-License-Identifier: Apache-2.0
+# OpenWAF for aaPanel - build / install helper
 #   build_modsec.sh module   : build mod_security2.so against aaPanel Apache
 #   build_modsec.sh crs      : download/refresh OWASP Core Rule Set
 #   build_modsec.sh all      : both
@@ -92,6 +93,8 @@ build_module() {
     mkdir -p $DATA/conf
     cp -f unicode.mapping $DATA/conf/unicode.mapping 2>/dev/null
     echo "$V" > $STATE/modsec_version
+    # signature of the Apache build this module was compiled for (checked by the watchdog)
+    printf '%s|%s|%s' "$($APACHE/bin/httpd -v 2>/dev/null | head -1)" "$(stat -c %Y $APACHE/bin/httpd)" "$(stat -c %s $APACHE/bin/httpd)" > $STATE/httpd_sig_built
     say "Installed $APACHE/modules/mod_security2.so (ModSecurity $V)"
     write_state module ok "ModSecurity $V"
 }

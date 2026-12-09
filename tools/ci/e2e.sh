@@ -1,0 +1,95 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# End-to-end test on a Debian/Ubuntu host (GitHub Actions runner): real Apache + ModSecurity 2 + OWASP CRS 4.
+# Renders the plugin's configuration with every feature enabled, checks `apache2ctl -t`, then sends real requests.
+set -euo pipefail
+CRS_VERSION=${CRS_VERSION:-4.31.0}
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+D=/www/server/modsec_waf
+export OPENWAF_NO_PANEL=1
+
+echo "::group::install Apache + ModSecurity"
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 libapache2-mod-security2 curl >/dev/null
+sudo a2enmod -q security2 unique_id headers >/dev/null
+echo "::endgroup::"
+
+echo "::group::OWASP CRS $CRS_VERSION"
+sudo mkdir -p $D/crs $D/conf $D/state $D/logs $D/db $D/tmp $D/data
+curl -fsSL "https://github.com/coreruleset/coreruleset/archive/refs/tags/v$CRS_VERSION.tar.gz" | sudo tar xz -C $D/crs
+sudo ln -sfn $D/crs/coreruleset-$CRS_VERSION $D/crs/current
+echo "$CRS_VERSION" | sudo tee $D/state/crs_version >/dev/null
+sudo chown -R "$USER" $D
+echo "::endgroup::"
+
+python3 "$ROOT/tools/ci/render.py"
+sudo chown www-data:www-data $D/logs $D/tmp $D/data
+
+# ModSecurity: only our configuration (Debian's default includes its own recommended config + CRS)
+sudo tee /etc/apache2/mods-available/security2.conf >/dev/null <<CONF
+<IfModule security2_module>
+    Include $D/conf/main.conf
+</IfModule>
+<IfModule headers_module>
+    Header always set Retry-After "%{MODSEC_WAF_RETRY}e" env=MODSEC_WAF_RETRY
+</IfModule>
+CONF
+for s in site-a site-b site-c; do
+    sudo mkdir -p /var/www/$s/healthz /var/www/$s/rl
+    echo ok | sudo tee /var/www/$s/index.html /var/www/$s/excl /var/www/$s/healthz/index.html /var/www/$s/rl/index.html >/dev/null
+    sudo tee /etc/apache2/sites-available/$s.conf >/dev/null <<VH
+<VirtualHost *:80>
+    ServerName $s.test
+    ServerAlias www.$s.test
+    DocumentRoot /var/www/$s
+</VirtualHost>
+VH
+    sudo a2ensite -q $s >/dev/null
+done
+sudo apache2ctl -t
+sudo systemctl restart apache2
+
+fail=0
+check() { # name expected curl-args...
+    local name=$1 want=$2; shift 2
+    local got; got=$(curl -s -o /dev/null -w '%{http_code}' "$@")
+    if [ "$got" = "$want" ]; then echo "PASS  $name ($got)"; else echo "FAIL  $name: expected $want, got $got"; fail=1; fi
+}
+SQLI='q=1%27%20UNION%20SELECT%20password%20FROM%20users--'
+check "normal request"                 200 -H 'Host: site-a.test' "http://127.0.0.1/"
+check "SQLi blocked (protection)"      403 -H 'Host: site-a.test' "http://127.0.0.1/?$SQLI"
+check "SQLi on www alias blocked"      403 -H 'Host: www.site-a.test' "http://127.0.0.1/?$SQLI"
+check "XSS blocked"                    403 -H 'Host: site-a.test' "http://127.0.0.1/?x=%3Cscript%3Ealert(1)%3C/script%3E"
+check "SQLi let through (monitor)"     200 -H 'Host: site-b.test' "http://127.0.0.1/?$SQLI"
+check "SQLi on site switched off"      200 -H 'Host: site-c.test' "http://127.0.0.1/?$SQLI"
+check "exclusion: ARGS:q on /excl"     200 -H 'Host: site-a.test' "http://127.0.0.1/excl?$SQLI"
+check "exclusion is field-specific"    403 -H 'Host: site-a.test' "http://127.0.0.1/excl?z=1%27%20UNION%20SELECT%20password%20FROM%20users--"
+check "URL allowlist /healthz"         200 -H 'Host: site-a.test' "http://127.0.0.1/healthz/?$SQLI"
+check "IP block list"                  403 --interface 127.0.0.2 -H 'Host: site-a.test' "http://127.0.0.1/"
+check "IP allow list bypasses WAF"     200 --interface 127.0.0.3 -H 'Host: site-a.test' "http://127.0.0.1/?$SQLI"
+codes=""; for i in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/rl/)"; done
+echo "rate limit codes:$codes"
+[ "$(echo $codes | tr ' ' '\n' | grep -c 200)" = "10" ] && echo "PASS  rate limit allows 10" || { echo "FAIL  rate limit allowance"; fail=1; }
+check "rate limit blocks (429)"        429 -H 'Host: site-a.test' "http://127.0.0.1/rl/"
+curl -s -D - -o /dev/null -H 'Host: site-a.test' http://127.0.0.1/rl/ | grep -qi '^Retry-After: 60' && echo "PASS  Retry-After header" || { echo "FAIL  Retry-After header"; fail=1; }
+
+echo "::group::collector labels"
+sudo chmod -R a+rX $D/logs && sudo chown -R "$USER" $D/db $D/state
+python3 - <<PY
+import os, sys
+sys.path.insert(0, "$ROOT/modsec_waf")
+from openwaf import collector
+n = collector.run(quiet=True)
+db = collector.open_db()
+got = dict(db.execute("SELECT action || '/' || category, COUNT(*) FROM events GROUP BY 1").fetchall())
+print(n, "events:", got)
+need = ["blocked/SQL injection", "monitored/SQL injection", "blocked/IP block list", "blocked/Rate limit"]
+missing = [k for k in need if k not in got]
+rate = sum(v for k, v in got.items() if k.endswith("/Rate limit"))
+if missing or rate > 3:
+    print("FAIL collector:", missing, "rate events", rate); sys.exit(1)
+print("PASS  collector labels; rate-limit events:", rate)
+PY
+echo "::endgroup::"
+sudo tail -5 /var/log/apache2/error.log || true
+exit $fail

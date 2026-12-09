@@ -20,7 +20,7 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>modsec_waf UI 
 .layer-anim,.layui-layer{animation:none!important;-webkit-animation:none!important;opacity:1!important}
 .harness .layui-layer-title{height:42px;line-height:42px;padding:0 16px;border-bottom:1px solid #eee;font-size:14px;background:#f8f8f8}</style>
 <script src="/vendor/js/jquery-2.2.4.min.js"></script><script src="/vendor/layer/layer.js"></script></head>
-<body><div class="layui-layer layui-layer-page harness"><div class="layui-layer-title">ModSecurity WAF</div><div class="layui-layer-content" id="plugin"></div></div>
+<body><div class="layui-layer layui-layer-page harness"><div class="layui-layer-title">OpenWAF</div><div class="layui-layer-content" id="plugin"></div></div>
 <script>layer.config({path:'/vendor/layer/'});$.get('/plugin-index.html',function(h){$('#plugin').html(h);
 var q=new URLSearchParams(location.search);if(q.get('page'))setTimeout(function(){$('#mw-menu p[data-p="'+q.get('page')+'"]').click();},400);
 if(q.get('click'))setTimeout(function(){$(q.get('click')).first().click();},2200);

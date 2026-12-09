@@ -1,4 +1,5 @@
-/* ModSecurity WAF - aaPanel plugin UI (jQuery + layer, provided by the panel) */
+/* SPDX-License-Identifier: Apache-2.0
+ * OpenWAF for aaPanel - plugin UI (jQuery + layer are provided by the panel) */
 (function () {
     'use strict';
     var PLUGIN = 'modsec_waf';
@@ -95,13 +96,28 @@
         var pages = { overview: overview, sites: sites, logs: logs, iplist: iplist, country: country, urlallow: urlallow,
             cc: ccPage, rules: rules, custom: custom, settings: settings };
         (pages[page] || overview)(extra);
+        problemBanner();
+    }
+    /* shown on every page while the watchdog reports that protection is off (e.g. after an Apache reinstall) */
+    function problemBanner() {
+        api('get_status', {}, function (st) {
+            $('#mw-problem').remove();
+            if (!st.problem || st.problem === 'apache_missing') return;
+            var h = '<div id="mw-problem" class="mw-alert err" style="margin:-4px 0 12px"><b>Protection is OFF.</b> ' + esc(st.problem_msg)
+                + (st.building ? ' <span class="mw-badge mw-b-orange">rebuilding now...</span>'
+                    : ' <span class="mw-btn sm pri" id="mw-problem-fix">Rebuild now</span>') + '</div>';
+            $body.prepend(h);
+            $('#mw-problem-fix').on('click', function () {
+                api('install_engine', { what: 'module' }, function (r) { done(r); problemBanner(); });
+            });
+        }, { silent: true });
     }
 
     /* ---------------------------------------------------------------- overview */
     function overview() {
         api('get_status', {}, function (st) {
             if (st.webserver && st.webserver !== 'apache') {
-                $body.html('<div class="mw-alert err"><b>Apache is required.</b> This version of ModSecurity WAF supports aaPanel\'s Apache 2.4. '
+                $body.html('<div class="mw-alert err"><b>Apache is required.</b> This version of OpenWAF supports aaPanel\'s Apache 2.4. '
                     + 'The current web server is <b>' + esc(st.webserver) + '</b>. Switch to Apache in the App Store to use this plugin.</div>');
                 return;
             }
@@ -117,7 +133,7 @@
             $body.html(h);
             return;
         }
-        h += '<div class="mw-alert info">ModSecurity WAF compiles the <b>ModSecurity 2</b> module for your aaPanel Apache and downloads the '
+        h += '<div class="mw-alert info">OpenWAF compiles the <b>ModSecurity 2</b> module for your aaPanel Apache and downloads the '
             + '<b>OWASP Core Rule Set</b>. This takes 1-3 minutes and does not affect your websites until you switch the WAF on.</div>';
         h += '<div class="mw-bar"><span class="mw-btn pri" id="mw-install"' + (st.building ? ' style="display:none"' : '') + '>Install now</span>'
             + '<span id="mw-build-state" class="mw-help"></span></div>';
@@ -715,7 +731,7 @@
                 var pen = act === 'block' && $('input[name=mw-rf-pen]:checked').val() === '1' ? Math.max(1, +$('#mw-rf-ban').val() || 0) * 60 : 0;
                 api('save_rate_rule', {
                     rule_id: edit ? r.id : '', rule_name: $.trim($('#mw-rf-name').val()), enabled: r.enabled === false ? 0 : 1,
-                    site_name: $('#mw-rf-site').val(), path: $.trim($('#mw-rf-path').val()), match: $('#mw-rf-match').val(),
+                    site_name: $('#mw-rf-site').val(), rule_path: $.trim($('#mw-rf-path').val()), match: $('#mw-rf-match').val(),
                     methods: $('.mw-rf-m:checked').map(function () { return this.value; }).get().join(','),
                     count_static: $('#mw-rf-static').is(':checked') ? 1 : 0, limit: $('#mw-rf-limit').val(), window: $('#mw-rf-window').val(),
                     rule_action: act, penalty: pen, status: $('#mw-rf-status').val()
@@ -801,14 +817,17 @@
                 var h = '<div class="mw-title">Settings</div><div class="mw-form">'
                     + '<span class="l">WAF</span><span class="r">' + sw(st.enabled, 'mw-s-en') + ' <span class="mw-help">Master switch. Off = Apache does not load the WAF configuration.</span></span>'
                     + '<span class="l">Keep logs for</span><span class="r"><input class="mw-input" id="mw-s-days" type="number" min="1" max="365" value="' + cfg.log_days + '" style="width:80px"> days</span>'
+                    + '<span class="l">Max log size</span><span class="r"><input class="mw-input" id="mw-s-maxmb" type="number" min="50" value="' + (cfg.log_max_mb || 1024) + '" style="width:90px"> MB'
+                    + ' <span class="mw-help">currently ' + (st.db_size / 1048576).toFixed(1) + ' MB - the oldest events are deleted when the limit is reached</span></span>'
                     + '<span class="l">Low-score events</span><span class="r"><label><input type="checkbox" id="mw-s-low"' + (cfg.log_lowscore ? ' checked' : '') + '> Also store requests that matched a rule but stayed below the threshold (noisy)</label></span>'
+                    + '<span class="l">Apache updates</span><span class="r"><label><input type="checkbox" id="mw-s-auto"' + (cfg.auto_rebuild !== false ? ' checked' : '') + '> Rebuild the ModSecurity module automatically when Apache is reinstalled or upgraded</label></span>'
                     + '<span class="l"></span><span class="r"><span class="mw-btn pri" id="mw-s-save">Save</span></span>'
                     + '</div>'
                     + '<div class="mw-sub">Engine</div><div class="mw-kv" style="grid-template-columns:170px 1fr">'
                     + '<span class="k">ModSecurity</span><span>' + (st.module_installed ? esc(st.modsec_version) : 'not installed') + (st.module_loaded ? ' <span class="mw-badge mw-b-green">loaded</span>' : '') + '</span>'
                     + '<span class="k">OWASP Core Rule Set</span><span>' + (st.crs_installed ? esc(st.crs_version) : 'not installed') + '</span>'
                     + '<span class="k">Country database</span><span>' + (st.geo_version ? 'DB-IP Lite ' + esc(st.geo_version) : 'not downloaded') + '</span>'
-                    + '<span class="k">Plugin version</span><span>' + esc(st.version) + '</span>'
+                    + '<span class="k">Plugin version</span><span>OpenWAF ' + esc(st.version) + ' &middot; <a class="mw-link" href="https://github.com/zeeemughal/openwaf-aapanel" target="_blank" rel="noopener">GitHub</a></span>'
                     + '</div><div class="mw-bar">'
                     + '<span class="mw-btn" id="mw-s-crs">Update rule set</span><span class="mw-btn" id="mw-s-mod">Rebuild ModSecurity module</span>'
                     + '<span class="mw-btn" id="mw-s-test">Test Apache config</span><span class="mw-btn" id="mw-s-regen">Regenerate config</span></div>'
@@ -822,7 +841,8 @@
                     api('set_enabled', { enabled: on ? 1 : 0 }, function (r) { done(r, settings); });
                 });
                 $('#mw-s-save').on('click', function () {
-                    api('set_global', { log_days: $('#mw-s-days').val(), log_lowscore: $('#mw-s-low').is(':checked') ? 1 : 0 }, function (r) { done(r); });
+                    api('set_global', { log_days: $('#mw-s-days').val(), log_max_mb: $('#mw-s-maxmb').val(),
+                        log_lowscore: $('#mw-s-low').is(':checked') ? 1 : 0, auto_rebuild: $('#mw-s-auto').is(':checked') ? 1 : 0 }, function (r) { done(r); });
                 });
                 function build(what) {
                     api('install_engine', { what: what }, function (r) {

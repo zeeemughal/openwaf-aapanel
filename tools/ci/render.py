@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""CI: render a configuration with every feature enabled into /www/server/modsec_waf/conf (Debian Apache layout)."""
+import os
+import subprocess
+import sys
+
+os.environ.setdefault("OPENWAF_NO_PANEL", "1")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "modsec_waf"))
+
+from openwaf import config, engine, generator, paths  # noqa: E402
+
+SITES = {"site-a.test": {"id": 1, "domains": ["site-a.test", "www.site-a.test"]},
+         "site-b.test": {"id": 2, "domains": ["site-b.test"]},
+         "site-c.test": {"id": 3, "domains": ["site-c.test"]}}
+
+
+def scenario():
+    cfg = config.defaults()
+    cfg.update({
+        "enabled": True, "mode": "block",
+        "ip_allow": [{"ip": "127.0.0.3"}], "ip_block": [{"ip": "127.0.0.2"}],
+        "url_allow": [{"id": "u1", "url": "/healthz", "match": "prefix", "site": ""}],
+        "exclusions": [{"id": "x1", "rules": ["tag:attack-sqli"], "target": "ARGS:q", "url": "/excl", "match": "exact",
+                        "site": "site-a.test"}],
+        "sites": {"site-b.test": {"mode": "detect"}, "site-c.test": {"mode": "off"}},
+        "rate_rules": [{"id": "ci1", "name": "CI limit", "enabled": True, "site": "", "path": "/rl/", "match": "prefix",
+                        "methods": [], "count_static": True, "limit": 10, "window": 60, "action": "block", "penalty": 0,
+                        "status": 429}],
+    })
+    return cfg
+
+
+def main():
+    modsec = subprocess.run("dpkg-query -W -f='${Version}' libapache2-mod-security2", shell=True,
+                            stdout=subprocess.PIPE).stdout.decode().split("-")[0]
+    cfg = scenario()
+    config.save(cfg)
+    ctx = engine.context()
+    ctx["modsec_version"] = modsec
+    files = generator.generate(cfg, SITES, ctx)
+    os.makedirs(paths.CONF_DIR, exist_ok=True)
+    for name, text in files.items():
+        with open(os.path.join(paths.CONF_DIR, name), "w") as f:
+            f.write(text)
+    engine.write_json(paths.MODES_FILE, generator.site_modes(cfg, SITES))
+    print("rendered {} files for ModSecurity {}".format(len(files), modsec))
+
+
+if __name__ == "__main__":
+    main()

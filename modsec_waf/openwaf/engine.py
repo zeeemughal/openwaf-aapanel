@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Apply settings to Apache safely: generate -> swap -> `httpd -t` -> roll back on failure -> reload."""
+import json
+import os
+import re
+import shutil
+import time
+
+from . import generator, panel, paths
+from .util import err
+
+
+def read_state(name):
+    f = os.path.join(paths.STATE_DIR, name)
+    try:
+        with open(f) as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def read_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return {} if default is None else default
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1)
+    os.rename(tmp, path)
+
+
+def apache_installed():
+    return os.path.exists(paths.HTTPD)
+
+
+def module_installed():
+    return os.path.exists(paths.MODULE_SO)
+
+
+def crs_installed():
+    return os.path.isdir(paths.CRS_DIR + "/rules")
+
+
+def build_running():
+    return bool(panel.shell("pgrep -f '[m]odsec_waf/lib/build_modsec.sh' || true").strip())
+
+
+def httpd_signature():
+    """Identifies the installed Apache build; changes when aaPanel reinstalls or upgrades Apache."""
+    try:
+        st = os.stat(paths.HTTPD)
+        ver = panel.shell(paths.HTTPD + " -v 2>/dev/null | head -1").strip()
+        return "{}|{}|{}".format(ver, int(st.st_mtime), st.st_size)
+    except OSError:
+        return ""
+
+
+def module_loaded():
+    if not apache_installed():
+        return False
+    return "security2_module" in panel.shell(paths.HTTPD + " -M 2>/dev/null | grep -i security2")
+
+
+def configtest():
+    out = panel.shell(paths.HTTPD + " -t 2>&1")
+    return ("Syntax OK" in out), out.strip()
+
+
+def crs_setup_version():
+    try:
+        with open(paths.CRS_DIR + "/crs-setup.conf.example") as f:
+            m = re.search(r"setvar:tx\.crs_setup_version=(\d+)", f.read())
+        if m:
+            return int(m.group(1))
+    except OSError:
+        pass
+    v = read_state("crs_version")
+    try:
+        return int(v.replace(".", "")[:4].ljust(3, "0"))
+    except Exception:
+        return 400
+
+
+def context():
+    rules_dir = paths.CRS_DIR + "/rules"
+    custom = paths.CONF_DIR + "/custom.conf"
+
+    def geo_nets(cc):
+        f = "{}/cc/{}.txt".format(paths.GEO_DIR, cc)
+        try:
+            with open(f) as fh:
+                return [l.strip() for l in fh if l.strip()]
+        except OSError:
+            return []
+
+    custom_rules = None
+    if os.path.exists(custom):
+        with open(custom) as f:
+            custom_rules = f.read()
+    return {
+        "conf_dir": paths.CONF_DIR, "data_dir": paths.DATA_DIR, "log_dir": paths.LOG_DIR,
+        "crs_rules_dir": rules_dir,
+        "crs_files": set(os.listdir(rules_dir)) if os.path.isdir(rules_dir) else set(),
+        "unicode_map": os.path.exists(paths.CONF_DIR + "/unicode.mapping"),
+        "crs_setup_version": crs_setup_version(),
+        "modsec_version": read_state("modsec_version"),
+        "custom_rules": custom_rules,
+        "geo_nets": geo_nets,
+    }
+
+
+def _write_files(directory, files):
+    os.makedirs(directory, exist_ok=True)
+    for name, content in files.items():
+        with open(os.path.join(directory, name), "w") as f:
+            f.write(content)
+        os.chmod(os.path.join(directory, name), 0o644)
+
+
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def apply(cfg, sites=None):
+    """Generate config, swap it in, test Apache, roll back on failure, reload. Returns {"status", "msg", "reloaded"}."""
+    if not apache_installed():
+        return err("Apache is not installed")
+    sites = panel.sites() if sites is None else sites
+    for d in (paths.DATA_DIR + "/tmp", paths.DATA_DIR + "/data", paths.LOG_DIR):
+        os.makedirs(d, exist_ok=True)
+        panel.shell("chown www:www {d} 2>/dev/null; chmod 750 {d}".format(d=d))
+    new_dir, bak_dir = paths.CONF_DIR + ".new", paths.CONF_DIR + ".bak"
+    shutil.rmtree(new_dir, ignore_errors=True)
+    try:
+        ctx = context()
+        _write_files(new_dir, generator.generate(cfg, sites, ctx))
+        if ctx["unicode_map"]:
+            shutil.copy(paths.CONF_DIR + "/unicode.mapping", new_dir + "/unicode.mapping")
+    except Exception as e:
+        shutil.rmtree(new_dir, ignore_errors=True)
+        return err("Config generation failed: {}".format(e))
+    include_before = _read(paths.INCLUDE_FILE)
+    shutil.rmtree(bak_dir, ignore_errors=True)
+    if os.path.exists(paths.CONF_DIR):
+        os.rename(paths.CONF_DIR, bak_dir)
+    os.rename(new_dir, paths.CONF_DIR)
+    want_include = bool(cfg.get("enabled")) and module_installed() and crs_installed()
+    if want_include:
+        with open(paths.INCLUDE_FILE, "w") as f:
+            f.write(generator.include_conf(paths.MODULE_SO, paths.CONF_DIR))
+    elif os.path.exists(paths.INCLUDE_FILE):
+        os.remove(paths.INCLUDE_FILE)
+    write_json(paths.MODES_FILE, generator.site_modes(cfg, sites))
+    ok_, out = configtest()
+    if not ok_:
+        shutil.rmtree(paths.CONF_DIR, ignore_errors=True)
+        if os.path.exists(bak_dir):
+            os.rename(bak_dir, paths.CONF_DIR)
+        if include_before is None:
+            if os.path.exists(paths.INCLUDE_FILE):
+                os.remove(paths.INCLUDE_FILE)
+        else:
+            with open(paths.INCLUDE_FILE, "w") as f:
+                f.write(include_before)
+        return err("Apache configuration test failed, changes were rolled back:\n" + out[-1500:])
+    include_after = _read(paths.INCLUDE_FILE)
+    reloaded = False
+    if want_include or include_before != include_after:
+        panel.reload_apache()
+        if include_before is None and include_after is not None:
+            # ModSecurity 2 does not create its global (audit log) mutexes when it is first loaded by a graceful
+            # reload ("Audit log: Global mutex was not created"); a second reload fixes that.
+            time.sleep(2)
+            panel.reload_apache()
+        reloaded = True
+    return {"status": True, "msg": "ok", "reloaded": reloaded}
+
+
+def detach():
+    """Emergency: take the WAF out of Apache (used when Apache would not start with it)."""
+    if os.path.exists(paths.INCLUDE_FILE):
+        os.remove(paths.INCLUDE_FILE)
+        ok_, _ = configtest()
+        if ok_:
+            panel.reload_apache()
+        return True
+    return False
+
+
+def apache_error_log():
+    try:
+        with open(paths.APACHE + "/conf/httpd.conf") as f:
+            m = re.search(r'^\s*ErrorLog\s+"?([^"\s]+)', f.read(), re.M)
+        if m:
+            p = m.group(1)
+            return p if p.startswith("/") else paths.APACHE + "/" + p
+    except OSError:
+        pass
+    return "/www/wwwlogs/error_log"

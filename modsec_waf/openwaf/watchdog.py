@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Keep the WAF working across Apache reinstalls/upgrades from the aaPanel App Store.
+
+Runs every minute from cron (lib/watchdog.py):
+  * module file gone (Apache reinstalled)  -> problem "module_missing", rebuild automatically
+  * Apache binary changed (upgraded)       -> if `httpd -t` now fails, detach the WAF so sites keep running,
+                                              then rebuild the module against the new Apache
+  * include file gone while enabled        -> re-apply the configuration
+  * after a successful rebuild             -> re-apply (re-attach) and clear the problem
+"""
+import os
+import time
+
+from . import config, engine, panel, paths
+
+REBUILD_EVERY = 1800   # seconds between automatic rebuild attempts
+
+MESSAGES = {
+    "module_missing": "Apache was reinstalled and the ModSecurity module is missing - protection is OFF until it is rebuilt.",
+    "apache_changed": "Apache was upgraded - the ModSecurity module is being rebuilt for the new version.",
+    "detached": "Apache would not accept the old ModSecurity module after an upgrade, so the WAF was detached to keep "
+                "your sites online - protection is OFF until the module is rebuilt.",
+    "apply_failed": "The WAF configuration could not be re-applied - open Settings and click 'Test Apache config'.",
+    "apache_missing": "Apache is not installed.",
+}
+
+
+def panel_installer_running():
+    """aaPanel's App Store installer (install_soft.sh / apache.sh) is busy, e.g. reinstalling Apache."""
+    return bool(panel.shell("pgrep -f '[i]nstall_soft.sh|/install/[a]pache.sh|[a]pache.sh install' || true").strip())
+
+
+def _start_rebuild(st):
+    if engine.build_running():
+        return
+    panel.shell("nohup bash {}/lib/build_modsec.sh module > {}/build.log 2>&1 &".format(paths.PLUGIN_DIR, paths.LOG_DIR))
+    st["last_rebuild"] = int(time.time())
+    panel.write_log("Rebuilding the ModSecurity module after an Apache change")
+
+
+def _set(st, problem):
+    if st.get("problem") != problem:
+        st["problem"] = problem
+        st["since"] = int(time.time())
+        if problem:
+            panel.write_log("Watchdog: " + MESSAGES.get(problem, problem))
+
+
+def run(now=None):
+    now = now or int(time.time())
+    st = engine.read_json(paths.ENGINE_STATE)
+    cfg = config.load()
+    try:
+        if not engine.apache_installed():
+            _set(st, "apache_missing")
+            return st
+        if not cfg.get("enabled"):
+            _set(st, None)
+            return st
+        if engine.build_running() or panel_installer_running():
+            return st          # wait until aaPanel has finished (re)installing Apache before touching anything
+        sig_now = engine.httpd_signature()
+        sig_built = engine.read_state("httpd_sig_built")
+        if engine.module_installed() and not sig_built:
+            # installs from before the watchdog existed: trust the current pairing if Apache accepts it
+            if engine.configtest()[0]:
+                with open(os.path.join(paths.STATE_DIR, "httpd_sig_built"), "w") as f:
+                    f.write(sig_now)
+                sig_built = sig_now
+
+        if not engine.module_installed():
+            _set(st, "module_missing")
+        elif sig_built and sig_now != sig_built:
+            if os.path.exists(paths.INCLUDE_FILE) and not engine.configtest()[0]:
+                engine.detach()
+                _set(st, "detached")
+            elif st.get("problem") != "detached":
+                _set(st, "apache_changed")
+        else:
+            # healthy pairing of Apache + module
+            if st.get("problem") or not os.path.exists(paths.INCLUDE_FILE):
+                r = engine.apply(cfg)
+                if r.get("status"):
+                    if st.get("problem"):
+                        panel.write_log("Watchdog: protection restored")
+                        st["recovered"] = now
+                    _set(st, None)
+                else:
+                    _set(st, "apply_failed")
+            return st
+
+        if st.get("problem") in ("module_missing", "apache_changed", "detached") and cfg.get("auto_rebuild", True):
+            if now - int(st.get("last_rebuild") or 0) >= REBUILD_EVERY:
+                _start_rebuild(st)
+        return st
+    finally:
+        engine.write_json(paths.ENGINE_STATE, st)
+
+
+def status():
+    st = engine.read_json(paths.ENGINE_STATE)
+    p = st.get("problem")
+    return {"problem": p, "problem_msg": MESSAGES.get(p, "") if p else "", "since": st.get("since"),
+            "last_rebuild": st.get("last_rebuild"), "recovered": st.get("recovered")}

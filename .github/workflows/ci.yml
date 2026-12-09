@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+name: CI
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Unit tests (Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, python: "3.8" }    # oldest Python still found in aaPanel 7.x environments
+          - { os: ubuntu-24.04, python: "3.12" }   # aaPanel 8.x ships Python 3.12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install pytest
+      - run: python -m pytest -q tests
+
+  lint:
+    name: JavaScript / shell syntax
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node --check modsec_waf/static/js/modsec_waf.js
+      - run: for f in modsec_waf/install.sh modsec_waf/lib/build_modsec.sh tools/*.sh tools/ci/*.sh; do bash -n "$f"; done
+      - run: python3 -m py_compile modsec_waf/modsec_waf_main.py modsec_waf/openwaf/*.py modsec_waf/lib/*.py
+      - run: tools/package.sh && unzip -l dist/*.zip
+
+  apache-e2e:
+    name: End-to-end on real Apache + ModSecurity
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/ci/e2e.sh

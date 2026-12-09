@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
+
+## [1.2.0] - 2026-12-09
+
+### Added
+- **Apache update handling:** a watchdog (cron, every minute) notices when Apache is reinstalled or upgraded from the
+  App Store. If Apache would no longer start with the old module it detaches the WAF to keep sites online, rebuilds the
+  module for the new Apache and re-attaches automatically. A "Protection is OFF" banner with a *Rebuild now* button is
+  shown while this happens. Can be turned off in Settings.
+- **Log database size cap** (default 1 GB, Settings): the oldest events are deleted when the limit is reached and the
+  disk space is reclaimed. The current size is shown in Settings.
+- Dashboard **site filter**; site filters in logs now cover every domain of a site (e.g. `www.`).
+- Automated tests (pytest) and CI: unit tests on Python 3.8 and 3.12, syntax checks, and an end-to-end job that runs
+  the generated configuration on a real Apache + ModSecurity + OWASP CRS and sends real attacks.
+- Apache-2.0 license, NOTICE, README, SECURITY policy.
+
+### Changed
+- Renamed to **OpenWAF** (the internal plugin id stays `modsec_waf`, so upgrades keep working).
+- Result labels: *Blocked*, *Blocked by server*, *Let through*, *Counted*, *Low score* replace "Would block".
+- Code split into the `openwaf` package (config, generator, engine, collector, stats, watchdog, geo).
+
+## [1.1.0] - 2026-12-09
+
+### Changed
+- "CC Protection" replaced by **Rate Limiting rules** that work like AWS WAF rate-based rules: per client IP, block only
+  while over the limit, optional penalty ban, scope by site / path / method, Count mode, `Retry-After` header,
+  one log event per episode. v1.0 settings are migrated automatically.
+
+## [1.0.0] - 2026-12-09
+
+### Added
+- First version: builds ModSecurity 2 for aaPanel's Apache, installs OWASP CRS 4, per-site modes, dashboard,
+  attack logs with request details, one-click exclusions, IP / country / URL lists, custom rules.
