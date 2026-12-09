@@ -35,7 +35,7 @@ def sites():
 
 
 @pytest.fixture
-def ctx(tmp_path):
+def ctx():
     return {
         "conf_dir": "/www/server/modsec_waf/conf",
         "data_dir": "/www/server/modsec_waf",

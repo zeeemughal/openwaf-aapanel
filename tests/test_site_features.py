@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Access rules (IP rules per site / path), Monitor-until and per-site anomaly threshold."""
 
+import re
+
 from openwaf import collector, config, generator, validate
 from modsec_lint import lint
-
-SITES = {"mysite.com": {"domains": ["mysite.com", "www.mysite.com"]}, "shop.com": {"domains": ["shop.com"]}}
 
 
 def rule(name, action, ips, site="", path="", match="prefix", enabled=True):
@@ -21,18 +21,18 @@ def rule(name, action, ips, site="", path="", match="prefix", enabled=True):
     }
 
 
-def test_access_rules_generation_and_order(ctx):
+def test_access_rules_generation_and_order(sites, ctx):
     cfg = config.defaults()
     cfg["ip_allow"] = [{"ip": "198.51.100.1"}]
     cfg["url_allow"] = [{"id": "u", "url": "/api/health", "match": "prefix", "site": ""}]
-    cfg["sites"] = {"shop.com": {"mode": "off"}}
+    cfg["sites"] = {"second.example.org": {"mode": "off"}}
     cfg["access_rules"] = [
-        rule("Trust office", "trust", ["203.0.113.0/24"], site="mysite.com"),
-        rule("API lock", "only", ["203.0.113.10", "2001:db8::/32"], site="mysite.com", path="/api/"),
-        rule("Shop block", "block", ["192.0.2.7"], site="shop.com"),
+        rule("Trust office", "trust", ["203.0.113.0/24"], site="waftest.example.org"),
+        rule("API lock", "only", ["203.0.113.10", "2001:db8::/32"], site="waftest.example.org", path="/api/"),
+        rule("Shop block", "block", ["192.0.2.7"], site="second.example.org"),
         rule("Disabled", "block", ["192.0.2.9"], enabled=False),
     ]
-    files = generator.generate(cfg, SITES, ctx)
+    files = generator.generate(cfg, sites, ctx)
     assert lint(files) == []
     pre = files["pre.conf"]
     i_global_allow = pre.index("id:4100100")
@@ -51,10 +51,10 @@ def test_access_rules_generation_and_order(ctx):
     assert lines[k + 1].strip().startswith("SecRule REMOTE_ADDR") and "ctl:ruleEngine=Off" in lines[k + 1]  # side effect last
 
 
-def test_access_rule_for_unknown_site_is_skipped(ctx):
+def test_access_rule_for_unknown_site_is_skipped(sites, ctx):
     cfg = config.defaults()
     cfg["access_rules"] = [rule("Gone", "block", ["192.0.2.1"], site="deleted.com")]
-    assert "Access rule" not in generator.generate(cfg, SITES, ctx)["pre.conf"]
+    assert "Access rule" not in generator.generate(cfg, sites, ctx)["pre.conf"]
 
 
 def test_parse_ips():
@@ -62,18 +62,18 @@ def test_parse_ips():
     assert validate.parse_ips("1.2.3.4 nope 999.1.1.1")[1] == ["nope", "999.1.1.1"]
 
 
-def test_per_site_threshold(ctx, events):
+def test_per_site_threshold(sites, ctx, events):
     cfg = config.defaults()
-    cfg["sites"] = {"mysite.com": {"mode": "block", "inbound_threshold": 15}}
-    pre = generator.generate(cfg, SITES, ctx)["pre.conf"]
+    cfg["sites"] = {"waftest.example.org": {"mode": "block", "inbound_threshold": 15}}
+    pre = generator.generate(cfg, sites, ctx)["pre.conf"]
     assert "setvar:tx.inbound_anomaly_score_threshold=15" in pre
     assert pre.index("setvar:tx.inbound_anomaly_score_threshold=15") < pre.index("id:4100002")  # monitor mode still wins
-    modes = generator.site_modes(cfg, SITES)
-    assert modes["thresholds"] == {"mysite.com": 15, "www.mysite.com": 15}
+    modes = generator.site_modes(cfg, sites)
+    assert modes["thresholds"] == {"waftest.example.org": 15, "www.waftest.example.org": 15}
     # the collector uses the site's threshold: a score-10 request on that site is not "let through"
     ev = next(e for e in events if e["expect_action"] == "monitored" and e["expect_category"] == "Local file inclusion")
-    entry = dict(ev["entry"], request=dict(ev["entry"]["request"], headers={"Host": "mysite.com"}))
-    c = {"_modes": {"global": "detect", "hosts": {}, "thresholds": {"mysite.com": 50}}, "inbound_threshold": 5}
+    entry = dict(ev["entry"], request=dict(ev["entry"]["request"], headers={"Host": "waftest.example.org"}))
+    c = {"_modes": {"global": "detect", "hosts": {}, "thresholds": {"waftest.example.org": 50}}, "inbound_threshold": 5}
     assert collector.classify(entry, c)[0] == "logged"
     c["_modes"]["thresholds"] = {}
     assert collector.classify(entry, c)[0] == "monitored"
@@ -98,19 +98,17 @@ def test_monitor_until_expiry():
     assert cfg["sites"]["b.com"]["mode"] == "detect"  # no deadline = monitor until changed
 
 
-def test_direct_ip_rule_default_on_and_placement(ctx):
+def test_direct_ip_rule_default_on_and_placement(sites, ctx):
     cfg = config.defaults()
     assert cfg["block_direct_ip"] is True
     cfg["ip_allow"] = [{"ip": "198.51.100.1"}]
     cfg["url_allow"] = [{"id": "u", "url": "/x", "match": "prefix", "site": ""}]
-    cfg["access_rules"] = [rule("Shop block", "block", ["192.0.2.7"], site="shop.com")]
-    files = generator.generate(cfg, SITES, ctx)
+    cfg["access_rules"] = [rule("Shop block", "block", ["192.0.2.7"], site="second.example.org")]
+    files = generator.generate(cfg, sites, ctx)
     assert lint(files) == []
     pre = files["pre.conf"]
     assert pre.index("id:4100100") < pre.index("Shop block") < pre.index("id:4100122") < pre.index("id:4102001")
     assert '"@ipMatch 127.0.0.1,::1"' in pre and "Direct IP access: no Host header" in pre
-    import re
-
     rx = re.search(r'REQUEST_HEADERS:Host "@rx (.+?)" "id:4100123', pre).group(1).replace("\\\\", "\\")
     for host, hit in [
         ("203.0.113.5", True),
@@ -139,7 +137,7 @@ def test_direct_ip_rule_default_on_and_placement(ctx):
         assert bool(re.match(rx, host)) == hit, host
 
 
-def test_direct_ip_rule_can_be_turned_off(ctx):
+def test_direct_ip_rule_can_be_turned_off(sites, ctx):
     cfg = config.defaults()
     cfg["block_direct_ip"] = False
-    assert "DIRECTIP" not in generator.generate(cfg, SITES, ctx)["pre.conf"]
+    assert "DIRECTIP" not in generator.generate(cfg, sites, ctx)["pre.conf"]

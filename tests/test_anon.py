@@ -6,7 +6,6 @@ import json
 from openwaf import anon, collector, config, generator
 from modsec_lint import lint
 
-SITES = {"a.com": {"domains": ["a.com", "www.a.com"]}, "b.com": {"domains": ["b.com"]}}
 FILES = {k: f"/www/server/modsec_waf/anon/{k}.txt" for k in ("tor", "vpn", "datacenter", "crawlers", "relay")}
 
 
@@ -30,22 +29,22 @@ def cfg_with(**anon_cfg):
     return cfg
 
 
-def test_rules_order_exemptions_and_actions(ctx):
+def test_rules_order_exemptions_and_actions(sites, ctx):
     cfg = cfg_with(
         categories={"tor": "block", "vpn": "monitor", "datacenter": "block"},
         paths=["/wp-login.php", "/checkout"],
-        exempt_sites=["b.com"],
+        exempt_sites=["second.example.org"],
         allow_crawlers=True,
         allow_relay=False,
         status=403,
     )
-    files = generator.generate(cfg, SITES, dict(ctx, anon_files=FILES))
+    files = generator.generate(cfg, sites, dict(ctx, anon_files=FILES))
     assert lint(files) == []
     pre = files["pre.conf"]
     i = lambda s: pre.index(s)  # noqa: E731
     assert (
         i("MODSEC_WAF_ANON_BEGIN")
-        < i("b\\\\.com")
+        < i("second\\\\.example\\\\.org")
         < i('"!@rx ^(?:\\\\/wp-login\\\\.php|\\\\/checkout)"')
         < i("crawlers.txt")
         < i("tor.txt")
@@ -59,14 +58,14 @@ def test_rules_order_exemptions_and_actions(ctx):
     assert ",pass,log" in vpn and "deny" not in vpn  # monitor = log only
 
 
-def test_missing_lists_and_off_are_skipped(ctx):
+def test_missing_lists_and_off_are_skipped(sites, ctx):
     cfg = cfg_with(categories={"tor": "block", "vpn": "off", "datacenter": "block"})
-    pre = generator.generate(cfg, SITES, dict(ctx, anon_files={"tor": FILES["tor"]}))["pre.conf"]
+    pre = generator.generate(cfg, sites, dict(ctx, anon_files={"tor": FILES["tor"]}))["pre.conf"]
     assert "tor.txt" in pre and "datacenter.txt" not in pre and "vpn.txt" not in pre
     assert "id:4107051" in pre
-    dc_only = generator.generate(cfg_with(categories={"datacenter": "block"}), SITES, dict(ctx, anon_files=FILES))["pre.conf"]
+    dc_only = generator.generate(cfg_with(categories={"datacenter": "block"}), sites, dict(ctx, anon_files=FILES))["pre.conf"]
     assert "id:4107053" in dc_only  # ids are fixed per type
-    assert "ANON" not in generator.generate(config.defaults(), SITES, dict(ctx, anon_files=FILES))["pre.conf"]
+    assert "ANON" not in generator.generate(config.defaults(), sites, dict(ctx, anon_files=FILES))["pre.conf"]
 
 
 def test_blocked_attack_is_labelled_by_the_blocking_rule(events):
@@ -92,7 +91,7 @@ def test_blocked_attack_is_labelled_by_the_blocking_rule(events):
                 '[severity "CRITICAL"] [tag "modsec_waf"] [tag "modsec_waf/anon-tor"]'
             ],
         },
-        "request": {"headers": {"Host": "a.com"}},
+        "request": {"headers": {"Host": "waftest.example.org"}},
         "response": {"status": 403},
     }
     assert collector.classify(entry2, modes)[:2] == ("blocked", "Tor")

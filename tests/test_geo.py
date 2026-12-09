@@ -3,11 +3,10 @@
 
 import json
 import os
-import shutil
 
 import pytest
 
-from openwaf import config, geo, paths, util
+from openwaf import config, engine, geo, panel, paths, util
 
 
 def fake_csv(n=100001):
@@ -19,12 +18,11 @@ def fake_csv(n=100001):
 
 
 @pytest.fixture
-def clean_geo():
-    for p in (paths.GEO_DIR, paths.STATE_DIR):
-        shutil.rmtree(p, ignore_errors=True)
+def clean_geo(tmp_path, monkeypatch):
+    """Own country-database and state directories (geo.py reads paths.* when it runs)."""
+    monkeypatch.setattr(paths, "GEO_DIR", str(tmp_path / "geo"))
+    monkeypatch.setattr(paths, "STATE_DIR", str(tmp_path / "state"))
     os.makedirs(paths.STATE_DIR)
-    yield
-    shutil.rmtree(paths.GEO_DIR, ignore_errors=True)
 
 
 def test_default_is_user_country(tmp_path, clean_geo):
@@ -103,8 +101,6 @@ def test_incomplete_download_is_rejected(clean_geo, monkeypatch):
     ],
 )
 def test_database_update_reapplies_when_any_country_rule_is_active(monkeypatch, country, country_sites, applied):
-    from openwaf import engine, panel
-
     calls = []
     cfg = dict(config.defaults(), country=dict(country, exempt_paths=[]), country_sites=country_sites)
     monkeypatch.setattr(config, "load", lambda: cfg)
@@ -112,3 +108,14 @@ def test_database_update_reapplies_when_any_country_rule_is_active(monkeypatch, 
     monkeypatch.setattr(engine, "apply", lambda c, s=None: calls.append(c) or {"status": True, "msg": "ok"})
     assert geo.regenerate_config() is applied
     assert len(calls) == int(applied)
+
+
+def test_lookup_notices_a_rebuilt_database(clean_geo, monkeypatch):
+    """The panel process lives across rebuilds: the lru_cache and the open connection must not keep old answers."""
+    monkeypatch.setitem(geo.DOWNLOAD, "dbip", lambda have="": ("2026-11", fake_csv()))
+    geo.update("dbip")
+    assert geo.lookup("81.2.69.9") == "GB"
+    monkeypatch.setitem(geo.DOWNLOAD, "dbip", lambda have="": ("2026-12", fake_csv().replace(",GB", ",IE")))
+    geo.update("dbip", force=True)
+    assert geo.lookup("81.2.69.9") == "IE"
+    assert geo.lookup("10.1.2.3") == "LAN" and geo.lookup("not an ip") == ""

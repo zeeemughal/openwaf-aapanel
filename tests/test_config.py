@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
+import os
 
-from openwaf import config
+from openwaf import config, paths
 
 
 def test_defaults_are_safe():
@@ -62,3 +63,28 @@ def test_migrate_v15_body_limit(tmp_path):
 def test_clamp_uses_limits():
     assert config.clamp("paranoia", "9") == 4 and config.clamp("paranoia", "x") == 1
     assert config.clamp("body_nofiles_limit_mb", "0") == 1 and config.clamp("deny_status", 200) == 400
+
+
+def test_corrupt_settings_are_kept_not_silently_replaced(tmp_path, caplog):
+    p = tmp_path / "config.json"
+    p.write_text('{"enabled": true, "mode": "block"')  # truncated write
+    with caplog.at_level("ERROR", logger="openwaf.config"):
+        cfg = config.load(str(p))
+    assert cfg == config.defaults()  # the WAF keeps working with defaults ...
+    kept = [f for f in os.listdir(tmp_path) if f.startswith("config.json.corrupt-")]
+    assert len(kept) == 1 and (tmp_path / kept[0]).read_text() == '{"enabled": true, "mode": "block"'  # ... evidence kept
+    assert "unreadable" in caplog.text
+
+
+def test_migrate_v14_to_v15_geo_source(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "STATE_DIR", str(tmp_path / "state"))
+    os.makedirs(paths.STATE_DIR)
+    cfg = config.merge({"enabled": True})
+    assert config.migrate(cfg, {"enabled": True}) is True and cfg["geo_source"] == "user"  # no database yet
+    (tmp_path / "state/geo_version").write_text("2026-11")
+    cfg = config.merge({"enabled": True})
+    config.migrate(cfg, {"enabled": True})
+    assert cfg["geo_source"] == "dbip"  # a DB-IP database is in use: keep it
+    cfg = config.merge({"geo_source": "user"})
+    config.migrate(cfg, {"geo_source": "user", "body_nofiles_limit_mb": 1})
+    assert cfg["geo_source"] == "user"

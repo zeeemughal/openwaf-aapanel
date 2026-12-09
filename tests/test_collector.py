@@ -23,6 +23,12 @@ def test_every_fixture_is_classified_as_recorded(events):
         assert (act, cat) == (ev["expect_action"], ev["expect_category"]), ev["entry"]["request"]["request_line"]
 
 
+def test_classify_returns_named_fields(events):
+    c = collector.classify(events[0]["entry"], MODES)
+    assert (c.action, c.category) == (events[0]["expect_action"], events[0]["expect_category"])
+    assert c == tuple(c) and len(c) == 6  # still unpacks like the old tuple
+
+
 def test_server_label_requires_protection_mode(events):
     ev = next(e for e in events if e["expect_action"] == "server")
     monitor = dict(MODES, _modes={"global": "detect", "hosts": {}})

@@ -3,6 +3,7 @@
 
 import errno
 import json
+import logging
 import os
 
 import pytest
@@ -113,3 +114,26 @@ def test_collector_truncate_checks_inode(collector_env, tmp_path):
     with pytest.raises(OSError):
         collector._truncate_audit_log(str(log), st)
     assert log.read_text() == "replaced\n"
+
+
+def test_setup_logging_once_and_no_symlinks(tmp_path):
+    root = logging.getLogger("openwaf")
+    before = list(root.handlers)
+    try:
+        util.setup_logging(str(tmp_path))
+        util.setup_logging(str(tmp_path))  # e.g. after the panel re-imported the package
+        mine = [h for h in root.handlers if getattr(h, "openwaf_path", None) == str(tmp_path / "openwaf.log")]
+        assert len(mine) == 1
+        logging.getLogger("openwaf.test").warning("hello")
+        mine[0].flush()
+        assert "WARNING openwaf.test" in (tmp_path / "openwaf.log").read_text()
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "openwaf.log").symlink_to(tmp_path / "victim")
+        util.setup_logging(str(other))  # refuses quietly, no file created through the link
+        assert not (tmp_path / "victim").exists()
+    finally:
+        for h in list(root.handlers):
+            if h not in before:
+                root.removeHandler(h)
+                h.close()

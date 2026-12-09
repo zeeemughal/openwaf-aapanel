@@ -57,3 +57,27 @@ def test_csv_export_neutralises_formulas(tmp_path, sites, monkeypatch):
     db.commit()
     out = stats.export_csv({"range": "24h"}, sites)
     assert "'=HYPERLINK" in out
+
+
+def test_recently_limited(tmp_path, sites, monkeypatch):
+    path = str(tmp_path / "w.db")
+    monkeypatch.setattr(collector, "open_db", lambda p=None, _o=collector.open_db: _o(path))
+    now = int(time.time())
+    db = collector.open_db()
+    msg = "Rate limit exceeded [Login]: more than 20 requests in 300 s"
+    db.executemany(
+        "INSERT INTO events(uid, ts, ip, country, action, category, rule_msg) VALUES (?,?,?,?,?,?,?)",
+        [
+            ("r1", now - 100, "203.0.113.7", "GB", "blocked", "Rate limit", msg),
+            ("r2", now - 50, "203.0.113.7", "GB", "blocked", "Rate limit", msg),
+            ("r3", now - 5000, "203.0.113.8", "", "blocked", "Rate limit", msg),  # outside the horizon
+            ("x1", now - 10, "203.0.113.9", "", "blocked", "SQL injection", "x"),
+        ],
+    )
+    db.commit()
+    rules = [{"name": "Login", "window": 300, "penalty": 900}]
+    out = stats.recently_limited(rules, now)
+    assert len(out) == 1
+    r = out[0]
+    assert (r["ip"], r["rule"], r["episodes"], r["until"], r["active"]) == ("203.0.113.7", "Login", 2, now - 50 + 900, True)
+    assert stats.site_counts_24h(now) == {None: {"blocked": 4}}
