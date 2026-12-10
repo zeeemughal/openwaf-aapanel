@@ -1,16 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 """Apply settings to Apache safely: generate -> swap -> `httpd -t` -> roll back on failure -> reload."""
-import json
+
+from __future__ import annotations
+
+import logging
 import os
 import re
 import shutil
 import time
 
-from . import anon, generator, panel, paths
-from .util import err
+from . import anon, config, generator, panel, paths
+from .util import LockTimeout, err, secure_root_dir, write_json_atomic, write_text_atomic
+
+LOG = logging.getLogger("openwaf.engine")
 
 
-def read_state(name):
+def read_state(name: str) -> str:
     f = os.path.join(paths.STATE_DIR, name)
     try:
         with open(f) as fh:
@@ -19,60 +24,48 @@ def read_state(name):
         return ""
 
 
-def read_json(path, default=None):
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except Exception:
-        return {} if default is None else default
+def write_json(path: str, data) -> None:
+    write_json_atomic(path, data)
 
 
-def write_json(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=1)
-    os.rename(tmp, path)
-
-
-def apache_installed():
+def apache_installed() -> bool:
     return os.path.exists(paths.HTTPD)
 
 
-def module_installed():
+def module_installed() -> bool:
     return os.path.exists(paths.MODULE_SO)
 
 
-def crs_installed():
+def crs_installed() -> bool:
     return os.path.isdir(paths.CRS_DIR + "/rules")
 
 
-def build_running():
-    return bool(panel.shell("pgrep -f '[m]odsec_waf/lib/build_modsec.sh' || true").strip())
+def build_running() -> bool:
+    return panel.script_running("build_modsec.sh")
 
 
-def httpd_signature():
+def httpd_signature() -> str:
     """Identifies the installed Apache build; changes when aaPanel reinstalls or upgrades Apache."""
     try:
         st = os.stat(paths.HTTPD)
         ver = panel.shell(paths.HTTPD + " -v 2>/dev/null | head -1").strip()
-        return "{}|{}|{}".format(ver, int(st.st_mtime), st.st_size)
+        return f"{ver}|{int(st.st_mtime)}|{st.st_size}"
     except OSError:
         return ""
 
 
-def module_loaded():
+def module_loaded() -> bool:
     if not apache_installed():
         return False
     return "security2_module" in panel.shell(paths.HTTPD + " -M 2>/dev/null | grep -i security2")
 
 
-def configtest():
+def configtest() -> tuple:
     out = panel.shell(paths.HTTPD + " -t 2>&1")
     return ("Syntax OK" in out), out.strip()
 
 
-def crs_setup_version():
+def crs_setup_version() -> int:
     try:
         with open(paths.CRS_DIR + "/crs-setup.conf.example") as f:
             m = re.search(r"setvar:tx\.crs_setup_version=(\d+)", f.read())
@@ -83,19 +76,19 @@ def crs_setup_version():
     v = read_state("crs_version")
     try:
         return int(v.replace(".", "")[:4].ljust(3, "0"))
-    except Exception:
+    except ValueError:
         return 400
 
 
-def context():
+def context() -> dict:
     rules_dir = paths.CRS_DIR + "/rules"
     custom = paths.CONF_DIR + "/custom.conf"
 
     def geo_nets(cc):
-        f = "{}/cc/{}.txt".format(paths.GEO_DIR, cc)
+        f = f"{paths.GEO_DIR}/cc/{cc}.txt"
         try:
             with open(f) as fh:
-                return [l.strip() for l in fh if l.strip()]
+                return [ln.strip() for ln in fh if ln.strip()]
         except OSError:
             return []
 
@@ -104,7 +97,9 @@ def context():
         with open(custom) as f:
             custom_rules = f.read()
     return {
-        "conf_dir": paths.CONF_DIR, "data_dir": paths.DATA_DIR, "log_dir": paths.LOG_DIR,
+        "conf_dir": paths.CONF_DIR,
+        "data_dir": paths.DATA_DIR,
+        "log_dir": paths.LOG_DIR,
         "crs_rules_dir": rules_dir,
         "crs_files": set(os.listdir(rules_dir)) if os.path.isdir(rules_dir) else set(),
         "unicode_map": os.path.exists(paths.CONF_DIR + "/unicode.mapping"),
@@ -132,53 +127,116 @@ def _read(path):
         return None
 
 
-def apply(cfg, sites=None):
-    """Generate config, swap it in, test Apache, roll back on failure, reload. Returns {"status", "msg", "reloaded"}."""
+def _set_file(path, content):
+    """Write `content` atomically, or remove the file when content is None."""
+    if content is None:
+        if os.path.lexists(path):
+            os.remove(path)
+    else:
+        write_text_atomic(path, content)
+
+
+class _Swap:
+    """Swap a freshly generated conf directory (plus the Apache include file and the site-modes map) into place and
+    put everything back exactly as it was if anything fails before Apache has accepted the new configuration."""
+
+    def __init__(self, new_dir):
+        self.new_dir = new_dir
+        self.bak_dir = paths.CONF_DIR + ".bak"
+        self.include_before = _read(paths.INCLUDE_FILE)
+        self.modes_before = _read(paths.MODES_FILE)
+        self.moved_old = False
+        self.moved_new = False
+
+    def swap(self, include, modes):
+        shutil.rmtree(self.bak_dir, ignore_errors=True)
+        if os.path.exists(paths.CONF_DIR):
+            os.rename(paths.CONF_DIR, self.bak_dir)
+            self.moved_old = True
+        os.rename(self.new_dir, paths.CONF_DIR)
+        self.moved_new = True
+        _set_file(paths.INCLUDE_FILE, include)
+        write_json(paths.MODES_FILE, modes)
+
+    def rollback(self):
+        """Best effort, every step on its own: one failing step must not stop the others."""
+        errors = []
+        steps = [
+            ("conf", self._restore_conf),
+            ("include", lambda: _set_file(paths.INCLUDE_FILE, self.include_before)),
+            ("site modes", lambda: _set_file(paths.MODES_FILE, self.modes_before)),
+        ]
+        for name, step in steps:
+            try:
+                step()
+            except OSError as e:
+                errors.append(f"{name}: {e}")
+                LOG.error("rollback of %s failed: %s", name, e)
+        shutil.rmtree(self.new_dir, ignore_errors=True)
+        return errors
+
+    def _restore_conf(self):
+        if self.moved_new:
+            shutil.rmtree(paths.CONF_DIR, ignore_errors=True)
+        if self.moved_old:
+            os.rename(self.bak_dir, paths.CONF_DIR)
+
+
+def apply(cfg: dict, sites: dict | None = None, lock_timeout: float | None = None) -> dict:
+    """Generate config, swap it in, test Apache, roll back on failure, reload. Returns {"status", "msg", "reloaded"}.
+
+    Serialised with every other apply and settings change (config.lock), in this and other processes."""
+    try:
+        with config.lock(config.LOCK_TIMEOUT if lock_timeout is None else lock_timeout):
+            return _apply(cfg, sites)
+    except LockTimeout:
+        return err("Another change is being applied right now - try again in a moment")
+
+
+def _apply(cfg, sites):
     if not apache_installed():
         return err("Apache is not installed")
     sites = panel.sites() if sites is None else sites
-    for d in (paths.DATA_DIR + "/tmp", paths.DATA_DIR + "/data", paths.LOG_DIR):
+    for d in (paths.DATA_DIR + "/tmp", paths.DATA_DIR + "/data"):  # SecTmpDir / SecDataDir: written by Apache's children
         os.makedirs(d, exist_ok=True)
-        panel.shell("chown www:www {d} 2>/dev/null; chmod 750 {d}".format(d=d))
-    new_dir, bak_dir = paths.CONF_DIR + ".new", paths.CONF_DIR + ".bak"
+        panel.shell(f"chown www:www {d} 2>/dev/null; chmod 750 {d}")
+    try:
+        secure_root_dir(paths.LOG_DIR)  # root only: Apache's root parent opens audit.log, cron/panel write the others
+    except OSError as e:
+        LOG.error("log directory %s: %s", paths.LOG_DIR, e)
+        return err(f"The log directory {paths.LOG_DIR} could not be secured: {e}")
+    new_dir = paths.CONF_DIR + ".new"
     shutil.rmtree(new_dir, ignore_errors=True)
     try:
         ctx = context()
         _write_files(new_dir, generator.generate(cfg, sites, ctx))
         if ctx["unicode_map"]:
             shutil.copy(paths.CONF_DIR + "/unicode.mapping", new_dir + "/unicode.mapping")
-    except Exception as e:
+        want_include = bool(cfg.get("enabled")) and module_installed() and crs_installed()
+        include = generator.include_conf(paths.MODULE_SO, paths.CONF_DIR) if want_include else None
+        modes = generator.site_modes(cfg, sites)
+    except Exception as e:  # anything in generation: nothing has been touched yet
         shutil.rmtree(new_dir, ignore_errors=True)
-        return err("Config generation failed: {}".format(e))
-    include_before = _read(paths.INCLUDE_FILE)
-    shutil.rmtree(bak_dir, ignore_errors=True)
-    if os.path.exists(paths.CONF_DIR):
-        os.rename(paths.CONF_DIR, bak_dir)
-    os.rename(new_dir, paths.CONF_DIR)
-    want_include = bool(cfg.get("enabled")) and module_installed() and crs_installed()
-    if want_include:
-        with open(paths.INCLUDE_FILE, "w") as f:
-            f.write(generator.include_conf(paths.MODULE_SO, paths.CONF_DIR))
-    elif os.path.exists(paths.INCLUDE_FILE):
-        os.remove(paths.INCLUDE_FILE)
-    write_json(paths.MODES_FILE, generator.site_modes(cfg, sites))
-    ok_, out = configtest()
+        LOG.exception("config generation failed")
+        return err(f"Config generation failed: {e}")
+    swap = _Swap(new_dir)
+    try:
+        swap.swap(include, modes)
+        ok_, out = configtest()
+    except Exception as e:  # e.g. disk full, permissions: put the previous configuration back
+        LOG.exception("applying the configuration failed")
+        problems = swap.rollback()
+        return err(
+            f"Applying the configuration failed ({e}); the previous configuration was restored"
+            + (" except: " + "; ".join(problems) if problems else "")
+        )
     if not ok_:
-        shutil.rmtree(paths.CONF_DIR, ignore_errors=True)
-        if os.path.exists(bak_dir):
-            os.rename(bak_dir, paths.CONF_DIR)
-        if include_before is None:
-            if os.path.exists(paths.INCLUDE_FILE):
-                os.remove(paths.INCLUDE_FILE)
-        else:
-            with open(paths.INCLUDE_FILE, "w") as f:
-                f.write(include_before)
+        swap.rollback()
         return err("Apache configuration test failed, changes were rolled back:\n" + out[-1500:])
-    include_after = _read(paths.INCLUDE_FILE)
     reloaded = False
-    if want_include or include_before != include_after:
+    if want_include or swap.include_before != include:
         panel.reload_apache()
-        if include_before is None and include_after is not None:
+        if swap.include_before is None and include is not None:
             # ModSecurity 2 does not create its global (audit log) mutexes when it is first loaded by a graceful
             # reload ("Audit log: Global mutex was not created"); a second reload fixes that.
             time.sleep(2)
@@ -187,12 +245,23 @@ def apply(cfg, sites=None):
     return {"status": True, "msg": "ok", "reloaded": reloaded}
 
 
-def apache_running():
+def clear_rate_counters() -> int:
+    """Delete ModSecurity's persistent IP collections (rate-limit counters and bans). Returns files removed."""
+    d = paths.DATA_DIR + "/data"
+    n = 0
+    for fn in os.listdir(d) if os.path.isdir(d) else []:
+        if re.match(r"^[\w\-]+-ip\.(dir|pag)$", fn):
+            os.remove(os.path.join(d, fn))
+            n += 1
+    return n
+
+
+def apache_running() -> bool:
     # "[/]..." keeps pgrep from matching the shell that runs it
-    return bool(panel.shell("pgrep -f '[{}]{}' || true".format(paths.HTTPD[0], paths.HTTPD[1:])).strip())
+    return bool(panel.shell(f"pgrep -f '[{paths.HTTPD[0]}]{paths.HTTPD[1:]}' || true").strip())
 
 
-def ensure_apache_running():
+def ensure_apache_running() -> bool:
     """Start Apache if it is not running (e.g. it crashed while an incompatible module was loaded)."""
     if apache_running():
         return True
@@ -204,7 +273,7 @@ def ensure_apache_running():
     return apache_running()
 
 
-def detach():
+def detach() -> bool:
     """Emergency: take the WAF out of Apache so the sites keep running (used when Apache rejects the module)."""
     if not os.path.exists(paths.INCLUDE_FILE):
         return False
@@ -216,7 +285,7 @@ def detach():
     return True
 
 
-def apache_error_log():
+def apache_error_log() -> str:
     try:
         with open(paths.APACHE + "/conf/httpd.conf") as f:
             m = re.search(r'^\s*ErrorLog\s+"?([^"\s]+)', f.read(), re.M)

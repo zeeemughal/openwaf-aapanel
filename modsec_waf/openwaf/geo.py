@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """Country database. The user chooses the source (cfg["geo_source"]); there is no automatic fallback between them.
 
-  dbip  "IP to Country Lite" by DB-IP (https://db-ip.com), CC BY 4.0, new version monthly.
-  user  "user-country" from ip-location-db (https://github.com/sapics/ip-location-db), public domain (PDDL),
-        rebuilt daily from BGP routing data and network operators' geofeeds (e.g. Apple iCloud Private Relay).
+dbip  "IP to Country Lite" by DB-IP (https://db-ip.com), CC BY 4.0, new version monthly.
+user  "user-country" from ip-location-db (https://github.com/sapics/ip-location-db), public domain (PDDL),
+      rebuilt daily from BGP routing data and network operators' geofeeds (e.g. Apple iCloud Private Relay).
 
-  update [--force]  download the chosen source when there is a newer version (or the source was changed),
-                    build the lookup DB and per-country CIDR lists, then re-apply the WAF config.
-                    A failed download keeps the database that is in use and records the error.
-  lookup IP
+update [--force]  download the chosen source when there is a newer version (or the source was changed),
+                  build the lookup DB and per-country CIDR lists, then re-apply the WAF config.
+                  A failed download keeps the database that is in use and records the error.
+lookup IP
 """
+
+from __future__ import annotations
+
 import csv
 import gzip
 import io
@@ -18,26 +21,37 @@ import os
 import shutil
 import sqlite3
 import time
-import urllib.request
+from contextlib import closing
 from functools import lru_cache
 
 from . import paths
+from .util import LockTimeout, http_get, log, pop_log_arg, redirect_output
 
-GEO_DIR = paths.GEO_DIR
-GEO_DB = GEO_DIR + "/geo.db"
-STATE_DIR = paths.STATE_DIR
+# lookup() state: the open read-only database and the (inode, mtime) it belongs to
+_db = None
+_stamp = None
 URL = "https://download.db-ip.com/free/dbip-country-lite-{}.csv.gz"
 UC_URL = "https://github.com/sapics/ip-location-db/releases/download/latest/user-country-ipv{}.csv"
 SOURCES = {
-    "dbip": {"name": "DB-IP Lite", "credit": "IP Geolocation by DB-IP", "link": "https://db-ip.com", "license": "CC BY 4.0",
-             "updates": "monthly"},
-    "user": {"name": "ip-location-db user-country", "credit": "ip-location-db (user-country)",
-             "link": "https://github.com/sapics/ip-location-db", "license": "public domain (PDDL)", "updates": "daily"},
+    "dbip": {
+        "name": "DB-IP Lite",
+        "credit": "IP Geolocation by DB-IP",
+        "link": "https://db-ip.com",
+        "license": "CC BY 4.0",
+        "updates": "monthly",
+    },
+    "user": {
+        "name": "ip-location-db user-country",
+        "credit": "ip-location-db (user-country)",
+        "link": "https://github.com/sapics/ip-location-db",
+        "license": "public domain (PDDL)",
+        "updates": "daily",
+    },
 }
 
 
-def log(msg):
-    print("[{}] {}".format(time.strftime("%F %T"), msg), flush=True)
+def geo_db() -> str:
+    return paths.GEO_DIR + "/geo.db"
 
 
 def _months():
@@ -45,7 +59,7 @@ def _months():
     y, m = t.tm_year, t.tm_mon
     out = []
     for _ in range(3):
-        out.append("{:04d}-{:02d}".format(y, m))
+        out.append(f"{y:04d}-{m:02d}")
         m -= 1
         if m == 0:
             y, m = y - 1, 12
@@ -53,12 +67,10 @@ def _months():
 
 
 def _get(url, method="GET"):
-    req = urllib.request.Request(url, headers={"User-Agent": "openwaf-aapanel"}, method=method)
-    with urllib.request.urlopen(req, timeout=180) as r:
-        return r.read(), r.headers.get("Last-Modified", "")
+    return http_get(url, timeout=180, method=method)
 
 
-def download_dbip(have=""):
+def download_dbip(have: str = "") -> tuple:
     """Return (version, csv text) of the newest DB-IP month, or (version, None) when that month is already built."""
     for ym in _months():
         if ym == have:
@@ -70,13 +82,13 @@ def download_dbip(have=""):
             if len(data) > 1000000:
                 return ym, gzip.decompress(data).decode("utf-8")
         except Exception as e:
-            log("  failed: {}".format(e))
+            log(f"  failed: {e}")
     raise RuntimeError("Could not download the DB-IP country database")
 
 
-def download_user(have=""):
+def download_user(have: str = "") -> tuple:
     """Return (version, csv text) of ip-location-db user-country (IPv4 + IPv6); version = file date (YYYY-MM-DD)."""
-    _, modified = _get(UC_URL.format(4), method="HEAD")          # just the date: no download when nothing changed
+    _, modified = _get(UC_URL.format(4), method="HEAD")  # just the date: no download when nothing changed
     try:
         version = time.strftime("%Y-%m-%d", time.strptime(modified, "%a, %d %b %Y %H:%M:%S %Z"))
     except ValueError:
@@ -89,7 +101,7 @@ def download_user(have=""):
         log("Downloading " + url)
         data, _ = _get(url)
         if len(data) < 1000000:
-            raise RuntimeError("{} is too small ({} bytes)".format(url, len(data)))
+            raise RuntimeError(f"{url} is too small ({len(data)} bytes)")
         parts.append(data.decode("utf-8"))
     return version, "\n".join(parts)
 
@@ -97,84 +109,85 @@ def download_user(have=""):
 DOWNLOAD = {"dbip": download_dbip, "user": download_user}
 
 
-def build(ym, text, source="dbip"):
-    tmp_dir = GEO_DIR + ".new"
+def build(ym: str, text: str, source: str = "dbip") -> None:
+    tmp_dir = paths.GEO_DIR + ".new"
     shutil.rmtree(tmp_dir, ignore_errors=True)
     os.makedirs(tmp_dir + "/cc")
-    db = sqlite3.connect(tmp_dir + "/geo.db")
-    db.executescript("CREATE TABLE v4(start INTEGER PRIMARY KEY, stop INTEGER, cc TEXT);"
-                     "CREATE TABLE v6(start TEXT PRIMARY KEY, stop TEXT, cc TEXT);")
-    files = {}
-    n = 0
-    rows4, rows6 = [], []
-    for row in csv.reader(io.StringIO(text)):
-        if len(row) < 3:
-            continue
-        s, e, cc = row[0].strip(), row[1].strip(), row[2].strip().upper()
-        if not cc or cc == "ZZ" or len(cc) != 2:
-            continue
-        try:
-            a, b = ipaddress.ip_address(s), ipaddress.ip_address(e)
-        except ValueError:
-            continue
-        if a.version == 4:
-            rows4.append((int(a), int(b), cc))
-        else:
-            rows6.append(("%032x" % int(a), "%032x" % int(b), cc))
-        f = files.get(cc)
-        if f is None:
-            f = files[cc] = open("{}/cc/{}.txt".format(tmp_dir, cc), "w")
-        for net in ipaddress.summarize_address_range(a, b):
-            f.write((str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)) + "\n")
-        n += 1
-        if len(rows4) > 50000:
-            db.executemany("INSERT OR REPLACE INTO v4 VALUES (?,?,?)", rows4)
-            rows4 = []
-        if len(rows6) > 50000:
-            db.executemany("INSERT OR REPLACE INTO v6 VALUES (?,?,?)", rows6)
-            rows6 = []
-    db.executemany("INSERT OR REPLACE INTO v4 VALUES (?,?,?)", rows4)
-    db.executemany("INSERT OR REPLACE INTO v6 VALUES (?,?,?)", rows6)
-    db.commit()
-    db.close()
+    with closing(sqlite3.connect(tmp_dir + "/geo.db")) as db:
+        db.executescript(
+            "CREATE TABLE v4(start INTEGER PRIMARY KEY, stop INTEGER, cc TEXT);"
+            "CREATE TABLE v6(start TEXT PRIMARY KEY, stop TEXT, cc TEXT);"
+        )
+        files: dict = {}
+        n = 0
+        rows4, rows6 = [], []
+        for row in csv.reader(io.StringIO(text)):
+            if len(row) < 3:
+                continue
+            s, e, cc = row[0].strip(), row[1].strip(), row[2].strip().upper()
+            if not cc or cc == "ZZ" or len(cc) != 2:
+                continue
+            try:
+                a, b = ipaddress.ip_address(s), ipaddress.ip_address(e)
+            except ValueError:
+                continue
+            if a.version == 4:
+                rows4.append((int(a), int(b), cc))
+            else:
+                rows6.append((f"{int(a):032x}", f"{int(b):032x}", cc))
+            f = files.get(cc)
+            if f is None:
+                f = files[cc] = open(f"{tmp_dir}/cc/{cc}.txt", "w")  # noqa: SIM115 - one file per country, closed below
+            for net in ipaddress.summarize_address_range(a, b):
+                f.write((str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)) + "\n")
+            n += 1
+            if len(rows4) > 50000:
+                db.executemany("INSERT OR REPLACE INTO v4 VALUES (?,?,?)", rows4)
+                rows4 = []
+            if len(rows6) > 50000:
+                db.executemany("INSERT OR REPLACE INTO v6 VALUES (?,?,?)", rows6)
+                rows6 = []
+        db.executemany("INSERT OR REPLACE INTO v4 VALUES (?,?,?)", rows4)
+        db.executemany("INSERT OR REPLACE INTO v6 VALUES (?,?,?)", rows6)
+        db.commit()
     for f in files.values():
         f.close()
     if n < 100000:
-        raise RuntimeError("Database looks incomplete ({} ranges)".format(n))
+        raise RuntimeError(f"Database looks incomplete ({n} ranges)")
     os.chmod(tmp_dir, 0o755)
-    old = GEO_DIR + ".old"
+    old = paths.GEO_DIR + ".old"
     shutil.rmtree(old, ignore_errors=True)
-    if os.path.exists(GEO_DIR):
-        os.rename(GEO_DIR, old)
-    os.rename(tmp_dir, GEO_DIR)
+    if os.path.exists(paths.GEO_DIR):
+        os.rename(paths.GEO_DIR, old)
+    os.rename(tmp_dir, paths.GEO_DIR)
     shutil.rmtree(old, ignore_errors=True)
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(STATE_DIR + "/geo_version", "w") as f:
+    os.makedirs(paths.STATE_DIR, exist_ok=True)
+    with open(paths.STATE_DIR + "/geo_version", "w") as f:
         f.write(ym)
-    with open(STATE_DIR + "/geo_source", "w") as f:
+    with open(paths.STATE_DIR + "/geo_source", "w") as f:
         f.write(source)
     log("Built {} ranges for {} countries ({} {})".format(n, len(files), SOURCES[source]["name"], ym))
 
 
 def _state(name):
     try:
-        with open("{}/{}".format(STATE_DIR, name)) as f:
+        with open(f"{paths.STATE_DIR}/{name}") as f:
             return f.read().strip()
     except OSError:
         return ""
 
 
-def installed():
+def installed() -> tuple:
     """(source, version) of the database that is built and in use; source "dbip" for databases built before 1.5."""
     version = _state("geo_version")
     return (_state("geo_source") or "dbip") if version else "", version
 
 
-def last_error():
+def last_error() -> str:
     return _state("geo_error")
 
 
-def update(source, force=False):
+def update(source: str, force: bool = False) -> bool:
     """Download + build `source` if needed. Raises on failure (the database in use is kept)."""
     if source not in SOURCES:
         raise RuntimeError("Unknown country database: " + source)
@@ -188,14 +201,11 @@ def update(source, force=False):
     return True
 
 
-_stamp = None
-
-
-def lookup(ip):
+def lookup(ip: str) -> str:
     """Country code of an IP. Notices a rebuilt database (the panel process lives across rebuilds)."""
     global _db, _stamp
     try:
-        st = os.stat(GEO_DB)
+        st = os.stat(geo_db())
         stamp = (st.st_ino, st.st_mtime)
     except OSError:
         stamp = None
@@ -210,7 +220,7 @@ def lookup(ip):
 
 @lru_cache(maxsize=50000)
 def _lookup(ip):
-    if not ip or not os.path.exists(GEO_DB):
+    if not ip or not os.path.exists(geo_db()):
         return ""
     try:
         a = ipaddress.ip_address(ip)
@@ -223,42 +233,55 @@ def _lookup(ip):
         if a.version == 4:
             r = db.execute("SELECT stop, cc FROM v4 WHERE start<=? ORDER BY start DESC LIMIT 1", (int(a),)).fetchone()
             return r[1] if r and int(a) <= r[0] else ""
-        k = "%032x" % int(a)
+        k = f"{int(a):032x}"
         r = db.execute("SELECT stop, cc FROM v6 WHERE start<=? ORDER BY start DESC LIMIT 1", (k,)).fetchone()
         return r[1] if r and k <= r[0] else ""
     except sqlite3.Error:
         return ""
 
 
-_db = None
-
-
 def _conn():
     global _db
     if _db is None:
-        _db = sqlite3.connect("file:{}?mode=ro".format(GEO_DB), uri=True, timeout=10)
+        _db = sqlite3.connect(f"file:{geo_db()}?mode=ro", uri=True, timeout=10)
     return _db
 
 
 def _write_error(msg):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    with open(STATE_DIR + "/geo_error", "w") as f:
+    os.makedirs(paths.STATE_DIR, exist_ok=True)
+    with open(paths.STATE_DIR + "/geo_error", "w") as f:
         f.write(msg)
 
 
-def regenerate_config():
-    """Re-apply the WAF config so country lists pick up the new database."""
-    from . import config, engine
-    cfg = config.load()
-    if (cfg.get("country") or {}).get("mode", "off") == "off":
-        return
-    r = engine.apply(cfg)
+def regenerate_config() -> bool:
+    """Re-apply the WAF config so country lists pick up the new database - when any country rule (global or per
+    site) is in use; per-site rules keep their own copy of the lists."""
+    from . import config, countries, engine, panel
+
+    try:
+        with config.lock():
+            cfg = config.load()
+            sites = panel.sites()
+            if countries.global_rule(cfg)[0] == "off" and not any(
+                e["mode"] != "off" for e in countries.site_overrides(cfg, sites).values()
+            ):
+                return False
+            r = engine.apply(cfg, sites)
+    except LockTimeout:
+        log("Re-apply skipped: another change is being applied (the next change or daily run picks up the new lists)")
+        return False
     log("Config regenerated: {}".format(r.get("msg")))
+    return True
 
 
-def main(argv):
+def main(argv: list) -> int:
+    argv = list(argv)
+    log_file = pop_log_arg(argv)
+    if log_file:
+        redirect_output(log_file)
     if len(argv) > 1 and argv[1] == "update":
         from . import config
+
         source = config.load().get("geo_source", "dbip")
         try:
             if update(source, force="--force" in argv):
@@ -267,7 +290,7 @@ def main(argv):
             log("Done")
         except Exception as e:
             _write_error("{}: {}".format(SOURCES.get(source, {}).get("name", source), e))
-            log("ERROR: {} - the country database in use was kept".format(e))
+            log(f"ERROR: {e} - the country database in use was kept")
             return 1
     elif len(argv) > 2 and argv[1] == "lookup":
         print(lookup(argv[2]))

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Watchdog decisions with the Apache/engine side mocked out."""
+
 import pytest
 
 from openwaf import config, engine, panel, paths, watchdog
@@ -13,8 +14,19 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "ENGINE_STATE", str(state / "engine.json"))
     inc = tmp_path / "0.openwaf.conf"
     monkeypatch.setattr(paths, "INCLUDE_FILE", str(inc))
-    w = {"apache": True, "module": True, "sig": "A", "built": "A", "configtest": True, "installer": False, "building": False,
-         "applied": 0, "detached": 0, "rebuilds": 0, "enabled": True}
+    w = {
+        "apache": True,
+        "module": True,
+        "sig": "A",
+        "built": "A",
+        "configtest": True,
+        "installer": False,
+        "building": False,
+        "applied": 0,
+        "detached": 0,
+        "rebuilds": 0,
+        "enabled": True,
+    }
     monkeypatch.setattr(config, "load", lambda: dict(config.defaults(), enabled=w["enabled"]))
     monkeypatch.setattr(engine, "apache_installed", lambda: w["apache"])
     monkeypatch.setattr(engine, "module_installed", lambda: w["module"])
@@ -60,7 +72,7 @@ def test_module_missing_rebuilds_once_then_throttles(env):
     st = watchdog.run(now=1000)
     assert st["problem"] == "module_missing" and env["rebuilds"] == 1
     watchdog.run(now=1060)
-    assert env["rebuilds"] == 1                                   # same problem: no new attempt within 30 min
+    assert env["rebuilds"] == 1  # same problem: no new attempt within 30 min
     watchdog.run(now=1000 + watchdog.REBUILD_EVERY + 5)
     assert env["rebuilds"] == 2
 
@@ -112,13 +124,13 @@ def test_auto_rebuild_off(env, monkeypatch):
 
 
 def test_site_or_domain_change_reapplies(env):
-    watchdog.run(now=1000)                                       # first run only records the site list
+    watchdog.run(now=1000)  # first run only records the site list
     assert env["applied"] == 0
     env["sites"] = {"a.org": {"domains": ["a.org", "www.a.org"]}}
     watchdog.run(now=1060)
     assert env["applied"] == 1
     watchdog.run(now=1120)
-    assert env["applied"] == 1                                   # unchanged -> nothing to do
+    assert env["applied"] == 1  # unchanged -> nothing to do
     env["sites"] = dict(env["sites"], **{"b.org": {"domains": ["b.org"]}})
     watchdog.run(now=1180)
     assert env["applied"] == 2

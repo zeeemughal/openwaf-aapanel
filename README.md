@@ -237,6 +237,14 @@ Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules: global allow
 - All generated configuration lives in `/www/server/modsec_waf/conf` and is rebuilt from the settings on every change.
 - A watchdog (cron, every minute) keeps Apache and the module in step, re-applies the configuration when sites or
   domains change, and ends Monitor periods.
+- Every change is applied under one lock (panel, watchdog and the daily updates never apply at the same time); the new
+  configuration is tested with `httpd -t` and everything (conf directory, include file) is rolled back if it fails.
+- Request bodies over the limits (Settings: total incl. uploads, default 64 MB; without files - forms, JSON, XML -
+  default 1 MB) are **rejected with 413**, never inspected only in part. They show up in the logs as *Request body
+  too large*.
+- Paths in rules (URL allowlist, exclusions, access rules, rate rules, exempt paths) are compared after URL-decoding and
+  normalisation, so `/%77p-admin/`, `//wp-admin/` and `/x/../wp-admin/` all count as `/wp-admin/`.
+- `/www/server/modsec_waf/logs` is writable by root only; the plugin's own log is `logs/openwaf.log`.
 
 ## Limitations
 
@@ -246,8 +254,10 @@ Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules: global allow
   planned.
 - Request bodies of blocked requests are stored in the log database, which can include form data such as passwords.
   Masking of sensitive fields is planned. Restrict access to the panel accordingly.
-- ModSecurity, the rule set and the country database are downloaded at install time without signature verification
-  (planned).
+- ModSecurity and the OWASP CRS are installed in the versions this release was tested with and checked against pinned
+  SHA-256 checksums (`modsec_waf/lib/versions.sh`); "latest" is an explicit opt-in (`MODSEC_VERSION=latest` /
+  `CRS_VERSION=latest`). The country database and the VPN/datacenter lists are downloaded without signature
+  verification (their sources publish none); they are only lists of IP ranges and are size-checked.
 
 ## Tested platforms
 
@@ -257,28 +267,36 @@ Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules: global allow
 | Debian 12 | 8.0.8 | 2.4.71 (App Store, prebuilt) | ✅ install, build, blocking, rate limiting, uninstall |
 | AlmaLinux 9 | 8.0.8 | 2.4.71 (App Store, compiled from source) | ✅ install (build enables CRB for yajl itself), blocking, rate limiting, uninstall |
 
-Every change also runs in CI: unit tests on Python 3.8 and 3.12, and an end-to-end test on a real Apache + ModSecurity
-(Ubuntu 24.04 packages) + OWASP CRS with live attacks — blocking, monitor mode, exclusions, IP lists, access rules,
-country rules (global and per site), per-site thresholds, rate limiting and log labels.
+Every change also runs in CI: linters (ruff, mypy, shellcheck, a headless UI smoke test), unit tests on Python 3.8 and
+3.12, and an end-to-end test on a real Apache with live attacks — twice: with Ubuntu 24.04's ModSecurity package and
+with the pinned ModSecurity built by the plugin's own build script — covering blocking, monitor mode, exclusions, IP
+lists, access rules, country rules (global and per site), per-site thresholds, rate limiting, body limits, path and
+Host-header evasion attempts and log labels.
 
 ## Development
 
 ```
 modsec_waf/                 the plugin (what goes into the zip)
   modsec_waf_main.py        panel-facing methods (/plugin?action=a&name=modsec_waf&s=<method>)
-  openwaf/                  config, generator (pure), countries, engine, collector, stats, watchdog, geo
+  openwaf/                  config, generator (pure), ids (rule-id ranges), rules, countries, engine, collector,
+                            stats, watchdog, geo, anon, validate, util, paths, panel (the only aaPanel import)
   lib/                      build script and cron entry points
   index.html, static/js/    the UI (jQuery + layer from aaPanel)
 tests/                      pytest; fixtures are real audit-log events with documentation IPs
 tools/package.sh            build the importable zip
-tools/ci/e2e.sh             end-to-end test on real Apache + ModSecurity (used by CI)
+tools/ci/e2e.sh             end-to-end test on real Apache + ModSecurity (used by CI; E2E_ENGINE=debian|pinned)
+tools/ui-smoke/             headless UI smoke test (jsdom, canned API answers, every page and dialog)
 tools/deploy-dev.sh         copy the plugin to a test panel (DEV_HOST=root@host)
 tools/ui-harness/           render the UI against a test panel's API without logging in
 tools/demo_data.py          fill a test box with demo events (screenshots)
 ```
 
 ```
-python3 -m pip install pytest && python3 -m pytest -q tests
+python3 -m pip install pytest ruff==0.17.6 mypy==1.14.1
+python3 -m pytest -q                       # unit tests (settings in pyproject.toml)
+ruff check . && ruff format --check . && mypy
+shellcheck -x modsec_waf/install.sh modsec_waf/lib/*.sh tools/*.sh tools/ci/*.sh
+(cd tools/ui-smoke && npm ci && TZ=UTC node run.js out)   # headless UI smoke test
 ```
 
 Contributions are welcome — please open an issue first for larger changes, and run the tests before sending a pull

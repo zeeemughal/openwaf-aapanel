@@ -4,6 +4,7 @@
 PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:~/bin
 export PATH
 
+# paths: keep in sync with openwaf/paths.py and lib/build_modsec.sh
 install_path=/www/server/panel/plugin/modsec_waf
 data_path=/www/server/modsec_waf
 include_file=/www/server/panel/vhost/apache/0.modsec_waf.conf
@@ -13,13 +14,23 @@ pybin=/www/server/panel/pyenv/bin/python3
 Install()
 {
 	echo 'Installing OpenWAF...'
-	mkdir -p $data_path/{conf,state,logs,db,geo,anon,tmp,data,src}
-	chmod 755 $data_path
+	mkdir -p "$data_path"/{conf,state,logs,db,geo,anon,tmp,data,src}
+	chown root:root "$data_path"
+	chmod 755 "$data_path"
+	# SecTmpDir / SecDataDir are written by Apache's children (user www)
 	if id www >/dev/null 2>&1; then
-		chown www:www $data_path/{logs,tmp,data}
-		chmod 750 $data_path/{logs,tmp,data}
+		chown www:www "$data_path"/{tmp,data}
+		chmod 750 "$data_path"/{tmp,data}
 	fi
-	chmod 700 $data_path/{state,db,src}
+	# logs/ is written by root only (Apache's root parent opens audit.log; cron and the panel write the rest).
+	# Up to 1.5.x it belonged to www, which could plant symlinks there and make root overwrite any file:
+	# take the directory back first (www can no longer add entries), then remove every symlink and take the
+	# contents back (-h: never follow a link).
+	chown -h root:root "$data_path/logs"
+	chmod 750 "$data_path/logs"
+	find "$data_path/logs" -mindepth 1 -type l -delete
+	chown -hR root:root "$data_path/logs"
+	chmod 700 "$data_path"/{state,db,src}
 	# panel imports the plugin with mode 600; scripts are run through bash/python explicitly
 	chmod 700 $install_path/lib/*.sh 2>/dev/null
 
@@ -27,8 +38,8 @@ Install()
 # OpenWAF for aaPanel
 * * * * * root $pybin $install_path/lib/collector.py >/dev/null 2>&1
 * * * * * root $pybin $install_path/lib/watchdog.py >/dev/null 2>&1
-23 4 * * * root $pybin $install_path/lib/geo.py update > $data_path/logs/geo.log 2>&1
-41 4 * * * root $pybin $install_path/lib/anon.py update > $data_path/logs/anon.log 2>&1
+23 4 * * * root $pybin $install_path/lib/geo.py update --log $data_path/logs/geo.log >/dev/null 2>&1
+41 4 * * * root $pybin $install_path/lib/anon.py update --log $data_path/logs/anon.log >/dev/null 2>&1
 EOF
 	chmod 644 /etc/cron.d/modsec_waf
 

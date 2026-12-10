@@ -5,13 +5,25 @@ Serves the plugin's index.html inside a page that mimics the aaPanel plugin dial
 forwards /plugin?action=a&name=modsec_waf&s=<fn> to the real panel API (signed with the API key).
 Usage: SK_FILE=<path to panel API secret> PANEL=https://<panel-host>:<port> python3 server.py [port]
 """
-import hashlib, http.server, os, ssl, sys, time, urllib.parse, urllib.request
+
+import hashlib
+import json
+import http.server
+import os
+import ssl
+import sys
+import time
+import urllib.parse
+import urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.join(ROOT, "..", "..", "modsec_waf")
 PANEL = os.environ["PANEL"]
-TOKEN = hashlib.md5(open(os.environ["SK_FILE"]).read().strip().encode()).hexdigest()
-CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
+with open(os.environ["SK_FILE"]) as _f:
+    TOKEN = hashlib.md5(_f.read().strip().encode()).hexdigest()
+CTX = ssl.create_default_context()
+CTX.check_hostname = False
+CTX.verify_mode = ssl.CERT_NONE
 
 PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>modsec_waf UI harness</title>
 <link rel="stylesheet" href="/vendor/layer/skin/layer.css">
@@ -47,7 +59,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if p == "/plugin-index.html":
             return self._send(200, open(os.path.join(PLUGIN, "index.html"), "rb").read(), "text/html; charset=utf-8")
         if p.startswith("/modsec_waf/static/"):
-            f = os.path.normpath(os.path.join(PLUGIN, p[len("/modsec_waf/"):]))
+            f = os.path.normpath(os.path.join(PLUGIN, p[len("/modsec_waf/") :]))
         elif p.startswith("/static/js/echarts"):
             f = os.path.join(ROOT, "vendor/js/echarts.min.js")
         elif p.startswith("/vendor/"):
@@ -56,7 +68,15 @@ class H(http.server.BaseHTTPRequestHandler):
             return self._send(404, b"not found", "text/plain")
         if not os.path.isfile(f):
             return self._send(404, b"not found", "text/plain")
-        ct = "application/javascript" if f.endswith(".js") else "text/css" if f.endswith(".css") else "image/png" if f.endswith(".png") else "application/octet-stream"
+        ct = (
+            "application/javascript"
+            if f.endswith(".js")
+            else "text/css"
+            if f.endswith(".css")
+            else "image/png"
+            if f.endswith(".png")
+            else "application/octet-stream"
+        )
         return self._send(200, open(f, "rb").read(), ct)
 
     def do_POST(self):
@@ -68,17 +88,20 @@ class H(http.server.BaseHTTPRequestHandler):
         form = urllib.parse.parse_qsl(self.rfile.read(n).decode())
         t = str(int(time.time()))
         form += [("request_time", t), ("request_token", hashlib.md5((t + TOKEN).encode()).hexdigest())]
-        req = urllib.request.Request(PANEL + "/plugin?action=a&name=modsec_waf&s=" + urllib.parse.quote(q.get("s", [""])[0]),
-                                     data=urllib.parse.urlencode(form).encode(), method="POST")
+        req = urllib.request.Request(
+            PANEL + "/plugin?action=a&name=modsec_waf&s=" + urllib.parse.quote(q.get("s", [""])[0]),
+            data=urllib.parse.urlencode(form).encode(),
+            method="POST",
+        )
         try:
             with urllib.request.urlopen(req, context=CTX, timeout=180) as r:
                 body = r.read()
         except Exception as e:
-            body = ('{"status": false, "msg": "harness proxy error: %s"}' % str(e).replace('"', "'")).encode()
+            body = json.dumps({"status": False, "msg": f"harness proxy error: {e}"}).encode()
         return self._send(200, body, "application/json")
 
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
-    print("harness on http://127.0.0.1:%d" % port, flush=True)
+    print(f"harness on http://127.0.0.1:{port}", flush=True)
     http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()

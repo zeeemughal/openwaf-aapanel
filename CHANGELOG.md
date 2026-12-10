@@ -3,6 +3,59 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+- **Oversized request bodies are rejected (413) instead of partly inspected.** With `ProcessPartial` and a fixed 1 MB
+  limit for bodies without files, an attack placed after more than 1 MB of form padding was not inspected (let through
+  in Monitor mode). New setting *Non-file body limit* (default 1 MB); the total limit (incl. uploads) now defaults to
+  64 MB, and installs still on the old default of 12 MB are raised to 64 MB so uploads that passed before keep
+  passing. Sites switched Off and allow-listed IPs are not affected; Monitor mode sites are. Shown in the logs as
+  *Request body too large*.
+- **Path rules can no longer be dodged with encoded or unusual paths.** Apache 2.4.58 + ModSecurity 2.9.7 do not
+  normalise the path before the plugin's rules run, so `/healthz/../?<attack>` matched a URL-allowlist entry and
+  switched the WAF off, and `/%77p-admin/` or `/x/../wp-admin/` escaped an "only these IPs" rule on `/wp-admin/`. All
+  path matches (URL allowlist, exclusions, exempt paths, access rules, rate rules, VPN/datacenter scope, direct-IP
+  `/.well-known/`) now decode and normalise the path first; deny / limit / scope rules also ignore case.
+- **Rate limits: `POST /wp-login.php/x.css` is no longer skipped as a "static file"** (PATH_INFO runs wp-login.php).
+  Only GET/HEAD requests for a static extension without a script earlier in the path are treated as static.
+- **Direct IP access:** a Host with a trailing dot (`203.0.113.5.`) or in numeric, hex, octal or short form is
+  recognised as an IP address.
+- **Custom rules use an allowlist** of rule directives (`SecRule`, `SecAction`, `SecMarker`, `SecRuleRemoveBy*`,
+  `SecRuleUpdateTargetBy*`, `SecRuleUpdateActionById`), with line continuations parsed exactly like Apache. Other
+  directives (e.g. `CustomLog "|command"`, which runs as root), `<...>` sections, `exec:`, `proxy:`, `@inspectFile`
+  and changes to the plugin's own rules are refused. Existing custom rules that use other directives must be adapted
+  before they can be saved again.
+- **The log directory belongs to root.** `/www/server/modsec_waf/logs` was writable by the web server user while root
+  wrote files there, so a compromised site could plant a symlink and make root overwrite any file. The directory is
+  now root-only (migrated on upgrade: planted symlinks are removed), and root never follows a symlink or writes
+  through a hard link when writing or truncating logs.
+- **ModSecurity and the CRS are pinned and checksum-verified.** The build no longer falls back silently to old
+  versions when the GitHub API fails: it installs ModSecurity 2.9.15 / CRS 4.31.0 (the versions CI tests), verifies
+  SHA-256 checksums, never downgrades, takes "latest" only as an explicit opt-in, and switches a new CRS in only if
+  `httpd -t` still passes (otherwise the previous one stays).
+- Settings changes and applies are serialised by a lock (panel, watchdog and daily updates could apply at the same
+  time), and a failed apply restores the previous configuration, include file and site-modes map in every case.
+
+### Fixed
+- After a country database update, per-site country rules are re-applied even when the global country rule is off.
+- Uploads above the old 12 MB limit got an error 500 (ModSecurity 2.9.7 with `ProcessPartial`).
+- The audit log is read in linear time (large logs were parsed in quadratic time).
+- A corrupt settings file is kept as `config.json.corrupt-<time>` and logged instead of being silently replaced.
+- More than 50 rate rules / 199 access rules now fail with a clear message instead of being dropped silently.
+
+### Changed
+- The plugin logs to `/www/server/modsec_waf/logs/openwaf.log`.
+- The *Update CRS* button installs the pinned, tested CRS version.
+- Monitor periods and numeric limits come from the backend (one source for UI and validation).
+
+### Development
+- CI: ruff (lint + format), mypy (Python 3.8), shellcheck, a headless UI smoke test, coverage, and a second end-to-end
+  run against ModSecurity built by the plugin's own build script. New tests for the panel API, engine rollback and
+  locking, path/Host evasion and body limits.
+- Refactoring without behaviour change: rule-id table (`openwaf/ids.py`), generator split into sections, shared rule
+  helpers (`openwaf/rules.py`), file/JSON/logging helpers in `openwaf/util.py`, type hints, UI helpers and CSS classes.
+
 ## [1.5.1] - 2026-12-10
 
 ### Changed

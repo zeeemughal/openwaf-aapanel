@@ -8,18 +8,22 @@ Runs every minute from cron (lib/watchdog.py):
   * include file gone while enabled        -> re-apply the configuration
   * after a successful rebuild             -> re-apply (re-attach) and clear the problem
 """
+
+from __future__ import annotations
+
 import os
 import time
 
 from . import config, engine, panel, paths
+from .util import LockTimeout, read_json
 
-REBUILD_EVERY = 1800   # seconds between automatic rebuild attempts
+REBUILD_EVERY = 1800  # seconds between automatic rebuild attempts
 
 MESSAGES = {
     "module_missing": "Apache was reinstalled and the ModSecurity module is missing - protection is OFF until it is rebuilt.",
     "apache_changed": "Apache was upgraded - the ModSecurity module is being rebuilt for the new version.",
     "detached": "Apache would not accept the old ModSecurity module after an upgrade, so the WAF was detached to keep "
-                "your sites online - protection is OFF until the module is rebuilt.",
+    "your sites online - protection is OFF until the module is rebuilt.",
     "apply_failed": "The WAF configuration could not be re-applied - open Settings and click 'Test Apache config'.",
     "apache_missing": "Apache is not installed.",
 }
@@ -33,7 +37,7 @@ def _sites_signature():
     return "|".join("{}={}".format(n, ",".join(sorted(s.get("domains", [])))) for n, s in sorted(sites.items()))
 
 
-def panel_installer_running():
+def panel_installer_running() -> bool:
     """aaPanel's App Store installer (install_soft.sh / apache.sh) is busy, e.g. reinstalling Apache."""
     return bool(panel.shell("pgrep -f '[i]nstall_soft.sh|/install/[a]pache.sh|[a]pache.sh install' || true").strip())
 
@@ -41,7 +45,7 @@ def panel_installer_running():
 def _start_rebuild(st, now):
     if engine.build_running():
         return
-    panel.shell("nohup bash {}/lib/build_modsec.sh module > {}/build.log 2>&1 &".format(paths.PLUGIN_DIR, paths.LOG_DIR))
+    panel.start_script("build_modsec.sh", ["module"], log=paths.BUILD_LOG)
     st["last_rebuild"] = now
     panel.write_log("Rebuilding the ModSecurity module after an Apache change")
 
@@ -54,9 +58,18 @@ def _set(st, problem, now):
             panel.write_log("Watchdog: " + MESSAGES.get(problem, problem))
 
 
-def run(now=None):
+def run(now: int | None = None) -> dict | None:
+    """One watchdog pass. Skipped (returns None) while the panel or an update is changing / applying settings."""
+    try:
+        with config.lock(timeout=0):
+            return _run(now)
+    except LockTimeout:
+        return None
+
+
+def _run(now=None):
     now = now or int(time.time())
-    st = engine.read_json(paths.ENGINE_STATE)
+    st = read_json(paths.ENGINE_STATE)
     cfg = config.load()
     try:
         if not engine.apache_installed():
@@ -72,15 +85,14 @@ def run(now=None):
             panel.write_log("Monitor period ended, switched to Protection: " + ", ".join(switched))
             st["monitor_switched"] = {"time": now, "what": switched}
         if engine.build_running() or panel_installer_running():
-            return st          # wait until aaPanel has finished (re)installing Apache before touching anything
+            return st  # wait until aaPanel has finished (re)installing Apache before touching anything
         sig_now = engine.httpd_signature()
         sig_built = engine.read_state("httpd_sig_built")
-        if engine.module_installed() and not sig_built:
-            # installs from before the watchdog existed: trust the current pairing if Apache accepts it
-            if engine.configtest()[0]:
-                with open(os.path.join(paths.STATE_DIR, "httpd_sig_built"), "w") as f:
-                    f.write(sig_now)
-                sig_built = sig_now
+        # installs from before the watchdog existed: trust the current pairing if Apache accepts it
+        if engine.module_installed() and not sig_built and engine.configtest()[0]:
+            with open(os.path.join(paths.STATE_DIR, "httpd_sig_built"), "w") as f:
+                f.write(sig_now)
+            sig_built = sig_now
 
         if not engine.module_installed():
             _set(st, "module_missing", now)
@@ -119,8 +131,13 @@ def run(now=None):
         engine.write_json(paths.ENGINE_STATE, st)
 
 
-def status():
-    st = engine.read_json(paths.ENGINE_STATE)
+def status() -> dict:
+    st = read_json(paths.ENGINE_STATE)
     p = st.get("problem")
-    return {"problem": p, "problem_msg": MESSAGES.get(p, "") if p else "", "since": st.get("since"),
-            "last_rebuild": st.get("last_rebuild"), "recovered": st.get("recovered")}
+    return {
+        "problem": p,
+        "problem_msg": MESSAGES.get(p, "") if p else "",
+        "since": st.get("since"),
+        "last_rebuild": st.get("last_rebuild"),
+        "recovered": st.get("recovered"),
+    }

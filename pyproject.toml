@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# Tooling only: the plugin itself is not a Python package (aaPanel imports modsec_waf/modsec_waf_main.py directly).
+
+[tool.ruff]
+target-version = "py38"
+line-length = 130
+extend-exclude = ["tools/ui-harness/vendor"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tools/ui-harness/server.py" = ["E501"]  # embedded HTML page
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.8"
+files = ["modsec_waf/openwaf"]
+ignore_missing_imports = true  # aaPanel's `public` module only exists on a panel host
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["modsec_waf", "tests"]

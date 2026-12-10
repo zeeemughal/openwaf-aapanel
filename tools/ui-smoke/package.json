@@ -1,0 +1,10 @@
+{
+  "name": "openwaf-ui-smoke",
+  "private": true,
+  "description": "Headless smoke test of the plugin UI (jsdom + canned API responses). Dev only, not shipped.",
+  "scripts": { "smoke": "node run.js" },
+  "dependencies": {
+    "jquery": "2.2.4",
+    "jsdom": "24.1.3"
+  }
+}

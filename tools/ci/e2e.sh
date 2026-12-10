@@ -2,23 +2,62 @@
 # SPDX-License-Identifier: Apache-2.0
 # End-to-end test on a Debian/Ubuntu host (GitHub Actions runner): real Apache + ModSecurity 2 + OWASP CRS 4.
 # Renders the plugin's configuration with every feature enabled, checks `apache2ctl -t`, then sends real requests.
+#
+#   E2E_ENGINE=debian  (default) the distribution's mod_security2
+#   E2E_ENGINE=pinned  ModSecurity $MODSEC_PIN built from source by the plugin's own lib/build_modsec.sh
+# The OWASP CRS is always installed by lib/build_modsec.sh crs: the pinned version from lib/versions.sh, sha256-checked.
 set -euo pipefail
-CRS_VERSION=${CRS_VERSION:-4.31.0}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=modsec_waf/lib/versions.sh
+. "$ROOT/modsec_waf/lib/versions.sh"
+ENGINE=${E2E_ENGINE:-debian}
 D=/www/server/modsec_waf
+A=/opt/aapanel-apache # aaPanel-like Apache prefix (bin/apxs, bin/httpd, modules/) for build_modsec.sh
 export OPENWAF_NO_PANEL=1
+build_engine() { # what [VAR=value...]: run the plugin's build script as root against the aaPanel-like layout
+    local what=$1
+    shift
+    sudo env OPENWAF_DATA="$D" OPENWAF_APACHE="$A" "$@" bash "$ROOT/modsec_waf/lib/build_modsec.sh" "$what"
+}
 
-echo "::group::install Apache + ModSecurity"
+echo "::group::checksums of the pinned downloads"
+T=$(mktemp -d)
+curl -fsSL -o "$T/modsecurity-v$MODSEC_PIN.tar.gz" "$(modsec_url "$MODSEC_PIN")"
+curl -fsSL -o "$T/coreruleset-$CRS_PIN-minimal.tar.gz" "$(crs_url "$CRS_PIN")"
+verify_sha256 "$T/modsecurity-v$MODSEC_PIN.tar.gz"
+verify_sha256 "$T/coreruleset-$CRS_PIN-minimal.tar.gz"
+rm -rf "$T"
+echo "::endgroup::"
+
+echo "::group::install Apache + ModSecurity ($ENGINE)"
 sudo apt-get update -qq
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 libapache2-mod-security2 curl >/dev/null
+if [ "$ENGINE" = pinned ]; then
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 apache2-dev curl >/dev/null
+else
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 libapache2-mod-security2 curl >/dev/null
+fi
+sudo mkdir -p $A/bin $A/modules
+# wrappers, not symlinks: apr-1-config reports source-tree paths when it is not run from its own directory
+for b in apxs apr-1-config apu-1-config; do
+    printf '#!/bin/sh\nexec /usr/bin/%s "$@"\n' "$b" | sudo tee "$A/bin/$b" >/dev/null
+done
+printf '#!/bin/sh\nexec apache2ctl "$@"\n' | sudo tee $A/bin/httpd >/dev/null
+sudo chmod 755 "$A"/bin/*
+sudo mkdir -p $D/crs $D/conf $D/state $D/logs $D/db $D/tmp $D/data
+if [ "$ENGINE" = pinned ]; then
+    build_engine module
+    echo "LoadModule security2_module $A/modules/mod_security2.so" | sudo tee /etc/apache2/mods-available/security2.load >/dev/null
+fi
 sudo a2enmod -q security2 unique_id headers >/dev/null
 echo "::endgroup::"
 
-echo "::group::OWASP CRS $CRS_VERSION"
-sudo mkdir -p $D/crs $D/conf $D/state $D/logs $D/db $D/tmp $D/data
-curl -fsSL "https://github.com/coreruleset/coreruleset/archive/refs/tags/v$CRS_VERSION.tar.gz" | sudo tar xz -C $D/crs
-sudo ln -sfn $D/crs/coreruleset-$CRS_VERSION $D/crs/current
-echo "$CRS_VERSION" | sudo tee $D/state/crs_version >/dev/null
+echo "::group::OWASP CRS $CRS_PIN"
+build_engine crs
+test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
+if build_engine crs CRS_VERSION=invalid; then echo "FAIL  build_modsec.sh accepted an invalid version"; exit 1; fi
+if build_engine crs CRS_VERSION=4.0.0; then echo "FAIL  build_modsec.sh downgraded the CRS"; exit 1; fi
+test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
+echo "PASS  build_modsec.sh: pinned CRS installed, invalid version and downgrade refused"
 sudo chown -R "$USER" $D
 echo "::endgroup::"
 
@@ -28,7 +67,8 @@ mkdir -p $D/geo/cc && echo 127.0.0.4 > $D/geo/cc/XA.txt && echo 127.0.0.5 > $D/g
 mkdir -p $D/anon && echo 127.0.0.10 > $D/anon/tor.txt && echo 127.0.0.11 > $D/anon/vpn.txt \
   && printf '127.0.0.11\n127.0.0.12\n127.0.0.13\n' > $D/anon/datacenter.txt && echo 127.0.0.13 > $D/anon/crawlers.txt
 python3 "$ROOT/tools/ci/render.py"
-sudo chown www-data:www-data $D/logs $D/tmp $D/data
+sudo chown www-data:www-data $D/tmp $D/data
+sudo chown root:root $D/logs && sudo chmod 750 $D/logs     # root only, as install.sh sets it: Apache's root parent writes audit.log
 
 # ModSecurity: only our configuration (Debian's default includes its own recommended config + CRS)
 sudo tee /etc/apache2/mods-available/security2.conf >/dev/null <<CONF
@@ -39,6 +79,7 @@ sudo tee /etc/apache2/mods-available/security2.conf >/dev/null <<CONF
     Header always set Retry-After "%{MODSEC_WAF_RETRY}e" env=MODSEC_WAF_RETRY
 </IfModule>
 CONF
+sudo a2enmod -q security2 >/dev/null # links security2.conf too (without the distribution package it did not exist before)
 for s in site-a site-b site-c site-d; do
     sudo mkdir -p /var/www/$s/healthz /var/www/$s/rl /var/www/$s/api
     echo ok | sudo tee /var/www/$s/index.html /var/www/$s/excl /var/www/$s/healthz/index.html /var/www/$s/rl/index.html /var/www/$s/api/index.html >/dev/null
@@ -59,6 +100,11 @@ check() { # name expected curl-args...
     local name=$1 want=$2; shift 2
     local got; got=$(curl -s -o /dev/null -w '%{http_code}' "$@")
     if [ "$got" = "$want" ]; then echo "PASS  $name ($got)"; else echo "FAIL  $name: expected $want, got $got"; fail=1; fi
+}
+refused() { # name curl-args... : anything but 200 (Apache itself may answer 400/404 before ModSecurity)
+    local name=$1; shift
+    local got; got=$(curl -s -o /dev/null -w '%{http_code}' "$@")
+    if [ "$got" != "200" ]; then echo "PASS  $name ($got)"; else echo "FAIL  $name: got 200"; fail=1; fi
 }
 SQLI='q=1%27%20UNION%20SELECT%20password%20FROM%20users--'
 check "normal request"                 200 -H 'Host: site-a.test' "http://127.0.0.1/"
@@ -91,17 +137,67 @@ check "direct IP: Host is an IP"       403 --interface 127.0.0.9 -H 'Host: 10.1.
 check "direct IP: no Host (HTTP/1.0)"  403 --interface 127.0.0.9 --http1.0 -H 'Host:' "http://127.0.0.1/"
 check "direct IP: from the server itself" 200 -H 'Host: 10.1.2.3' "http://127.0.0.1/"
 check "direct IP: domain still works"  200 --interface 127.0.0.9 -H 'Host: site-a.test' "http://127.0.0.1/"
+check "direct IP: Host with trailing dot" 403 --interface 127.0.0.9 -H 'Host: 10.1.2.3.' "http://127.0.0.1/"
+refused "direct IP: Host as one number" --interface 127.0.0.9 -H 'Host: 167838211' "http://127.0.0.1/"
+check "direct IP: Host in hex"         403 --interface 127.0.0.9 -H 'Host: 0XA010203' "http://127.0.0.1/"
+check "direct IP: Host [IPv6]:port"    403 --interface 127.0.0.9 -H 'Host: [2001:db8::1]:80' "http://127.0.0.1/"
+check "direct IP: /.well-known/ still open" 404 --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1/.well-known/x"
+# path tricks must not escape path-scoped rules (Apache normalises before phase 1; the rules decode + normalise too)
+P=(--path-as-is)
+check "path: /.well-known/../ on direct IP" 403 "${P[@]}" --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1/.well-known/../index.html"
+check "path: /.well-known/%2e%2e/ on direct IP" 403 "${P[@]}" --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1/.well-known/%2e%2e/index.html"
+# site-b is in Monitor mode, so CRS does not block ../ by itself there: only the exempt-path match decides
+check "path: country exempt + ../ (Monitor site)" 403 "${P[@]}" --interface 127.0.0.5 -H 'Host: site-b.test' "http://127.0.0.1/.well-known/../index.html"
+check "path: country exempt + ../"     403 "${P[@]}" --interface 127.0.0.4 -H 'Host: site-a.test' "http://127.0.0.1/.well-known/../index.html"
+check "path: /wp-admin/ locked"        403 -H 'Host: site-a.test' "http://127.0.0.1/wp-admin/"
+check "path: /wp-admin/ listed IP"     404 --interface 127.0.0.6 -H 'Host: site-a.test' "http://127.0.0.1/wp-admin/"
+check "path: /%77p-admin/ locked"      403 "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/%77p-admin/"
+check "path: //wp-admin/ locked"       403 "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1//wp-admin/"
+check "path: /x/../wp-admin/ locked"   403 "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/x/../wp-admin/"
+check "path: /WP-ADMIN/ locked"        403 -H 'Host: site-a.test' "http://127.0.0.1/WP-ADMIN/"
+# site-c is switched Off (no CRS there to catch ../ by itself): only the access rule's own matching counts
+check "path: Off site, /x/../wp-admin/" 403 "${P[@]}" -H 'Host: site-c.test' "http://127.0.0.1/x/../wp-admin/"
+check "path: Off site, /x/%2e%2e/wp-admin/" 403 "${P[@]}" -H 'Host: site-c.test' "http://127.0.0.1/x/%2e%2e/wp-admin/"
+check "path: Off site, //wp-admin/"    403 "${P[@]}" -H 'Host: site-c.test' "http://127.0.0.1//wp-admin/"
+check "path: Off site, /%77p-admin/"   403 "${P[@]}" -H 'Host: site-c.test' "http://127.0.0.1/%77p-admin/"
+check "path: allowlist /healthz/../ no bypass" 403 "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/healthz/../?$SQLI"
+refused "path: allowlist /healthz%2f..%2f no bypass" "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/healthz%2f..%2f?$SQLI"
 check "threshold 25: one SQLi passes"  200 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI"
 check "threshold: site-d blocks 2 attacks" 403 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI&x=%3Cscript%3Ealert(1)%3C/script%3E"
-codes=""; for i in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/rl/)"; done
+codes=""; for _ in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/rl/)"; done
 echo "rate limit codes:$codes"
-[ "$(echo $codes | tr ' ' '\n' | grep -c 200)" = "10" ] && echo "PASS  rate limit allows 10" || { echo "FAIL  rate limit allowance"; fail=1; }
+if [ "$(tr ' ' '\n' <<<"$codes" | grep -c 200)" = "10" ]; then echo "PASS  rate limit allows 10"; else echo "FAIL  rate limit allowance"; fail=1; fi
 check "rate limit blocks (429)"        429 -H 'Host: site-a.test' "http://127.0.0.1/rl/"
-curl -s -D - -o /dev/null -H 'Host: site-a.test' http://127.0.0.1/rl/ | grep -qi '^Retry-After: 60' && echo "PASS  Retry-After header" || { echo "FAIL  Retry-After header"; fail=1; }
+headers=$(curl -s -D - -o /dev/null -H 'Host: site-a.test' http://127.0.0.1/rl/)
+if grep -qi '^Retry-After: 60' <<<"$headers"; then echo "PASS  Retry-After header"; else echo "FAIL  Retry-After header"; fail=1; fi
+
+# request body limits (Reject, never ProcessPartial): an attack after >1 MB of urlencoded padding must not slip through
+T=$(mktemp -d)
+{ printf 'a='; head -c 1300000 /dev/zero | tr '\0' A; printf '&%s' "$SQLI"; } > "$T/padded.txt"
+head -c 20000000 /dev/urandom > "$T/upload-20m.bin"           # above the old 12 MB default, below the new 64 MB one
+FORM=(-H 'Content-Type: application/x-www-form-urlencoded' --data-binary "@$T/padded.txt")
+check "body: padded urlencoded attack rejected (413)" 413 -H 'Host: site-a.test' "${FORM[@]}" "http://127.0.0.1/"
+check "body: also in Monitor mode"     413 -H 'Host: site-b.test' "${FORM[@]}" "http://127.0.0.1/"
+check "body: site switched off"        200 -H 'Host: site-c.test' "${FORM[@]}" "http://127.0.0.1/"
+check "body: allow-listed IP"          200 --interface 127.0.0.3 -H 'Host: site-a.test' "${FORM[@]}" "http://127.0.0.1/"
+check "body: small form still works"   200 -H 'Host: site-a.test' -d 'a=b' "http://127.0.0.1/"
+check "body: 20 MB upload still works" 200 -H 'Expect:' -H 'Host: site-a.test' -F "f=@$T/upload-20m.bin" -F 'x=y' "http://127.0.0.1/"
+check "body: attack after a 20 MB upload" 403 -H 'Expect:' -H 'Host: site-a.test' -F "f=@$T/upload-20m.bin" \
+    -F "q=1' UNION SELECT password FROM users--" "http://127.0.0.1/"
+rm -rf "$T"
+
+# static-file skip of rate rules: POST /wp-login.php/x.css (PATH_INFO runs wp-login.php) must count
+codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -X POST -d a=b -H 'Host: site-a.test' http://127.0.0.1/wp-login.php/x.css)"; done
+echo "POST /wp-login.php/x.css codes:$codes"
+case "$codes" in *429) echo "PASS  rate limit: POST /wp-login.php/x.css counted";; *) echo "FAIL  rate limit: PATH_INFO .css escaped"; fail=1;; esac
+codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/shop/index.php/x.css)"; done
+case "$codes" in *429) echo "PASS  rate limit: GET /shop/index.php/x.css counted";; *) echo "FAIL  rate limit: GET PATH_INFO .css escaped:$codes"; fail=1;; esac
+codes=""; for _ in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/shop/style.css)"; done
+case "$codes" in *429*) echo "FAIL  rate limit: real static file counted:$codes"; fail=1;; *) echo "PASS  rate limit: static files are not counted";; esac
 
 echo "::group::collector labels"
-sudo chmod -R a+rX $D/logs && sudo chown -R "$USER" $D/db $D/state
-python3 - <<PY
+# the collector runs as root (cron), like on a panel host; logs/ is root-only
+sudo OPENWAF_NO_PANEL=1 python3 - <<PY
 import os, sys
 sys.path.insert(0, "$ROOT/modsec_waf")
 from openwaf import collector
@@ -110,10 +206,11 @@ db = collector.open_db()
 got = dict(db.execute("SELECT action || '/' || category, COUNT(*) FROM events GROUP BY 1").fetchall())
 print(n, "events:", got)
 need = ["blocked/SQL injection", "monitored/SQL injection", "blocked/IP block list", "blocked/Rate limit", "blocked/Country block",
-        "blocked/Access rule", "blocked/Direct IP access", "blocked/Tor", "blocked/VPN", "monitored/Datacenter"]
+        "blocked/Access rule", "blocked/Direct IP access", "blocked/Tor", "blocked/VPN", "monitored/Datacenter",
+        "blocked/Request body too large"]
 missing = [k for k in need if k not in got]
 rate = sum(v for k, v in got.items() if k.endswith("/Rate limit"))
-if missing or rate > 3:
+if missing or rate > 5:
     print("FAIL collector:", missing, "rate events", rate); sys.exit(1)
 print("PASS  collector labels; rate-limit events:", rate)
 PY

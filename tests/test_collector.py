@@ -1,20 +1,32 @@
 # SPDX-License-Identifier: Apache-2.0
+import io
 import json
 import os
-import sqlite3
+import time
 import zlib
 
 import pytest
 
+
 from openwaf import collector, paths
 
-MODES = {"_modes": {"global": "block", "hosts": {"second.example.org": "detect"}}, "inbound_threshold": 5, "outbound_threshold": 4}
+MODES = {
+    "_modes": {"global": "block", "hosts": {"second.example.org": "detect"}},
+    "inbound_threshold": 5,
+    "outbound_threshold": 4,
+}
 
 
 def test_every_fixture_is_classified_as_recorded(events):
     for ev in events:
         act, cat, rid, msg, rids, score = collector.classify(ev["entry"], MODES)
         assert (act, cat) == (ev["expect_action"], ev["expect_category"]), ev["entry"]["request"]["request_line"]
+
+
+def test_classify_returns_named_fields(events):
+    c = collector.classify(events[0]["entry"], MODES)
+    assert (c.action, c.category) == (events[0]["expect_action"], events[0]["expect_category"])
+    assert c == tuple(c) and len(c) == 6  # still unpacks like the old tuple
 
 
 def test_server_label_requires_protection_mode(events):
@@ -24,9 +36,14 @@ def test_server_label_requires_protection_mode(events):
 
 
 def test_rate_limit_repeat_hit_without_message_is_rate_limit():
-    entry = {"audit_data": {"messages": [], "action": {"intercepted": True, "phase": 1,
-                            "message": "Operator GT matched 20 at IP:rlabc123_c."}},
-             "request": {"headers": {"Host": "a.org"}}, "response": {"status": 429}}
+    entry = {
+        "audit_data": {
+            "messages": [],
+            "action": {"intercepted": True, "phase": 1, "message": "Operator GT matched 20 at IP:rlabc123_c."},
+        },
+        "request": {"headers": {"Host": "a.org"}},
+        "response": {"status": 429},
+    }
     act, cat = collector.classify(entry, MODES)[:2]
     assert (act, cat) == ("blocked", "Rate limit")
 
@@ -44,9 +61,12 @@ def _db(tmp_path):
 
 def test_store_skips_low_score_unless_enabled(tmp_path):
     db = _db(tmp_path)
-    entry = {"transaction": {"transaction_id": "x1", "time": "09/Dec/2026:13:29:10.688653 +0000", "remote_address": "203.0.113.5"},
-             "request": {"request_line": "GET / HTTP/1.1", "headers": {"Host": "a.org"}}, "response": {"status": 200},
-             "audit_data": {"messages": []}}
+    entry = {
+        "transaction": {"transaction_id": "x1", "time": "09/Dec/2026:13:29:10.688653 +0000", "remote_address": "203.0.113.5"},
+        "request": {"request_line": "GET / HTTP/1.1", "headers": {"Host": "a.org"}},
+        "response": {"status": 200},
+        "audit_data": {"messages": []},
+    }
     assert collector.store(db, entry, MODES, lambda ip: "") is False
     assert collector.store(db, entry, dict(MODES, log_lowscore=True), lambda ip: "") is True
 
@@ -66,21 +86,23 @@ def test_store_truncates_body_and_compresses(tmp_path, events):
 def test_enforce_size_deletes_oldest(tmp_path):
     path = tmp_path / "waf.db"
     db = collector.open_db(str(path))
-    assert db.execute("PRAGMA auto_vacuum").fetchone()[0] == 2      # new databases free space on delete
-    blob = os.urandom(4000)                                         # incompressible, ~4 KB per row
-    db.executemany("INSERT INTO events(uid, ts, site, action, detail) VALUES (?,?,?,?,?)",
-                   [("u%d" % i, 1000 + i, "a.org", "blocked", blob) for i in range(2000)])
+    assert db.execute("PRAGMA auto_vacuum").fetchone()[0] == 2  # new databases free space on delete
+    blob = os.urandom(4000)  # incompressible, ~4 KB per row
+    db.executemany(
+        "INSERT INTO events(uid, ts, site, action, detail) VALUES (?,?,?,?,?)",
+        [(f"u{i}", 1000 + i, "a.org", "blocked", blob) for i in range(2000)],
+    )
     db.commit()
     db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     size_before = path.stat().st_size
     deleted = collector.enforce_size(db, 2 * 1024 * 1024)
     assert deleted > 0
     oldest = db.execute("SELECT MIN(ts) FROM events").fetchone()[0]
-    assert oldest == 1000 + deleted                                 # the oldest rows went first
+    assert oldest == 1000 + deleted  # the oldest rows went first
     page = db.execute("PRAGMA page_size").fetchone()[0]
     used = (db.execute("PRAGMA page_count").fetchone()[0] - db.execute("PRAGMA freelist_count").fetchone()[0]) * page
     assert used <= 2 * 1024 * 1024
-    assert path.stat().st_size <= 2.2 * 1024 * 1024 < size_before          # the file itself shrinks on disk
+    assert path.stat().st_size <= 2.2 * 1024 * 1024 < size_before  # the file itself shrinks on disk
     assert collector.enforce_size(db, 2 * 1024 * 1024) == 0
 
 
@@ -97,14 +119,46 @@ def test_run_reads_audit_log_incrementally_and_rotates(monkeypatch, tmp_path, ev
     (data / "state/site_modes.json").write_text(json.dumps(MODES["_modes"]))
     log = data / "logs/audit.log"
     lines = [json.dumps(e["entry"]) for e in events]
-    log.write_text("\n".join(lines[:5]) + "\n" + lines[5][:40])                   # last line still being written
+    log.write_text("\n".join(lines[:5]) + "\n" + lines[5][:40])  # last line still being written
     assert collector.run(quiet=True) == 5
     with open(log, "a") as f:
         f.write(lines[5][40:] + "\n" + "\n".join(lines[6:]) + "\n")
     assert collector.run(quiet=True) == len(lines) - 5
-    assert collector.run(quiet=True) == 0                                         # nothing new
+    assert collector.run(quiet=True) == 0  # nothing new
     monkeypatch.setattr(collector, "ROTATE_BYTES", 10)
     with open(log, "a") as f:
         f.write("\n")
     collector.run(quiet=True)
-    assert log.stat().st_size == 0                                                # fully read -> truncated in place
+    assert log.stat().st_size == 0  # fully read -> truncated in place
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "Request body no files data length is larger than the configured limit (1048576).. Deny with code (413)",
+        "Request body (Content-Length) is larger than the configured limit (67108864).",
+    ],
+)
+def test_body_over_limit_is_labelled(msg):
+    """Bodies over the limits are rejected by the engine (413) without a rule id; they must still show up as blocked."""
+    entry = {
+        "audit_data": {"messages": [msg], "action": {}},
+        "request": {"headers": {"Host": "a.org"}},
+        "response": {"status": 413},
+    }
+    act, cat, rid, rmsg = collector.classify(entry, MODES)[:4]
+    assert (act, cat, rid) == ("blocked", "Request body too large", "") and rmsg.startswith("Request body")
+
+
+def test_iter_lines_is_linear_and_keeps_partial_tail():
+    """200k short lines in 64 KB chunks: the old `buf = buf[nl+1:]` copied the whole buffer per line (quadratic)."""
+    lines = [b'{"n": %d}' % i for i in range(200000)]
+    data = b"\n".join(lines) + b"\n" + b'{"partial"'
+    t = time.time()
+    got = list(collector.iter_lines(io.BytesIO(data), chunk_size=65536))
+    assert time.time() - t < 5
+    assert [g[0] for g in got] == lines
+    assert got[-1][1] == len(data) - len(b'{"partial"')  # offset after the last complete line
+    f = io.BytesIO(b"abc\ndef")
+    f.seek(4)
+    assert list(collector.iter_lines(f)) == []  # resumes mid-file, partial line not returned

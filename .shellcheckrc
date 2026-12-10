@@ -1,0 +1,4 @@
+# shellcheck configuration (CI: shellcheck -x)
+source-path=SCRIPTDIR
+source-path=.
+external-sources=true
