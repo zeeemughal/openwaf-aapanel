@@ -79,6 +79,7 @@ sudo tee /etc/apache2/mods-available/security2.conf >/dev/null <<CONF
     Header always set Retry-After "%{MODSEC_WAF_RETRY}e" env=MODSEC_WAF_RETRY
 </IfModule>
 CONF
+sudo a2enmod -q security2 >/dev/null # links security2.conf too (without the distribution package it did not exist before)
 for s in site-a site-b site-c site-d; do
     sudo mkdir -p /var/www/$s/healthz /var/www/$s/rl /var/www/$s/api
     echo ok | sudo tee /var/www/$s/index.html /var/www/$s/excl /var/www/$s/healthz/index.html /var/www/$s/rl/index.html /var/www/$s/api/index.html >/dev/null
@@ -145,6 +146,8 @@ check "direct IP: /.well-known/ still open" 404 --interface 127.0.0.9 -H 'Host: 
 P=(--path-as-is)
 check "path: /.well-known/../ on direct IP" 403 "${P[@]}" --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1/.well-known/../index.html"
 check "path: /.well-known/%2e%2e/ on direct IP" 403 "${P[@]}" --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1/.well-known/%2e%2e/index.html"
+# site-b is in Monitor mode, so CRS does not block ../ by itself there: only the exempt-path match decides
+check "path: country exempt + ../ (Monitor site)" 403 "${P[@]}" --interface 127.0.0.5 -H 'Host: site-b.test' "http://127.0.0.1/.well-known/../index.html"
 check "path: country exempt + ../"     403 "${P[@]}" --interface 127.0.0.4 -H 'Host: site-a.test' "http://127.0.0.1/.well-known/../index.html"
 check "path: /wp-admin/ locked"        403 -H 'Host: site-a.test' "http://127.0.0.1/wp-admin/"
 check "path: /wp-admin/ listed IP"     404 --interface 127.0.0.6 -H 'Host: site-a.test' "http://127.0.0.1/wp-admin/"
