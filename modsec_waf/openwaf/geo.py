@@ -25,7 +25,7 @@ from contextlib import closing
 from functools import lru_cache
 
 from . import paths
-from .util import http_get, log, pop_log_arg, redirect_output
+from .util import LockTimeout, http_get, log, pop_log_arg, redirect_output
 
 # lookup() state: the open read-only database and the (inode, mtime) it belongs to
 _db = None
@@ -258,14 +258,18 @@ def regenerate_config() -> bool:
     site) is in use; per-site rules keep their own copy of the lists."""
     from . import config, countries, engine, panel
 
-    with config.lock():
-        cfg = config.load()
-        sites = panel.sites()
-        if countries.global_rule(cfg)[0] == "off" and not any(
-            e["mode"] != "off" for e in countries.site_overrides(cfg, sites).values()
-        ):
-            return False
-        r = engine.apply(cfg, sites)
+    try:
+        with config.lock():
+            cfg = config.load()
+            sites = panel.sites()
+            if countries.global_rule(cfg)[0] == "off" and not any(
+                e["mode"] != "off" for e in countries.site_overrides(cfg, sites).values()
+            ):
+                return False
+            r = engine.apply(cfg, sites)
+    except LockTimeout:
+        log("Re-apply skipped: another change is being applied (the next change or daily run picks up the new lists)")
+        return False
     log("Config regenerated: {}".format(r.get("msg")))
     return True
 

@@ -157,3 +157,13 @@ def test_apply_waits_for_another_process_then_gives_up(apache):
 def test_lock_is_reentrant(apache):
     with config.lock(), config.lock():
         assert engine.apply(cfg(), SITES)["status"] is True
+
+
+def test_unsecurable_log_directory_refuses_apply(apache, monkeypatch):
+    def boom(path, mode=0o750):
+        raise OSError(40, "Too many levels of symbolic links")
+
+    monkeypatch.setattr(engine, "secure_root_dir", boom)
+    r = engine.apply(cfg(), SITES)
+    assert r["status"] is False and "log directory" in r["msg"]
+    previous_state_intact(apache)

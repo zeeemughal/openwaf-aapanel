@@ -12,7 +12,7 @@ import shutil
 import time
 
 from . import paths
-from .util import FileLock, to_int, write_json_atomic
+from .util import FileLock, LockTimeout, to_int, write_json_atomic
 from .validate import RATE_WINDOWS
 
 LOG = logging.getLogger("openwaf.config")
@@ -249,7 +249,13 @@ def load(path: str | None = None) -> dict:
             user = {}
     cfg = merge(user)
     if migrate(cfg, user) and os.path.exists(path):
-        save(cfg, path)
+        # persist the migration once - under the settings lock (re-entrant for a caller that holds it); when someone
+        # else holds it, skip: the next load migrates again
+        try:
+            with lock(timeout=0):
+                save(cfg, path)
+        except LockTimeout:
+            LOG.info("settings migration not saved now (another change is in progress)")
     return cfg
 
 

@@ -200,7 +200,11 @@ def _apply(cfg, sites):
     for d in (paths.DATA_DIR + "/tmp", paths.DATA_DIR + "/data"):  # SecTmpDir / SecDataDir: written by Apache's children
         os.makedirs(d, exist_ok=True)
         panel.shell(f"chown www:www {d} 2>/dev/null; chmod 750 {d}")
-    secure_root_dir(paths.LOG_DIR)  # root only: Apache's root parent opens audit.log, cron/panel write the others
+    try:
+        secure_root_dir(paths.LOG_DIR)  # root only: Apache's root parent opens audit.log, cron/panel write the others
+    except OSError as e:
+        LOG.error("log directory %s: %s", paths.LOG_DIR, e)
+        return err(f"The log directory {paths.LOG_DIR} could not be secured: {e}")
     new_dir = paths.CONF_DIR + ".new"
     shutil.rmtree(new_dir, ignore_errors=True)
     try:

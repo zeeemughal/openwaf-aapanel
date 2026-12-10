@@ -21,7 +21,7 @@ import os
 import time
 
 from . import paths
-from .util import http_get, log, norm_ip, pop_log_arg, read_json, redirect_output, write_json_atomic
+from .util import LockTimeout, http_get, log, norm_ip, pop_log_arg, read_json, redirect_output, write_json_atomic
 
 X4B = "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/{}/{}.txt"
 
@@ -175,11 +175,14 @@ def main(argv: list) -> int:
         from . import config, engine
 
         update()
-        with config.lock():  # load + apply under the lock: never re-apply settings that the panel just replaced
-            cfg = config.load()
-            if in_use(cfg) and cfg.get("enabled"):
-                r = engine.apply(cfg)
-                log(f"Config re-applied: {r.get('msg')}")
+        try:
+            with config.lock():  # load + apply under the lock: never re-apply settings that the panel just replaced
+                cfg = config.load()
+                if in_use(cfg) and cfg.get("enabled"):
+                    r = engine.apply(cfg)
+                    log(f"Config re-applied: {r.get('msg')}")
+        except LockTimeout:
+            log("Re-apply skipped: another change is being applied (the next change or daily run picks up the new lists)")
         log("Done")
         return 0
     print(__doc__)

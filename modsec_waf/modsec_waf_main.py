@@ -103,7 +103,10 @@ class modsec_waf_main:
         _bind()
         for d in (paths.DATA_DIR, paths.CONF_DIR, paths.STATE_DIR, paths.DATA_DIR + "/db", paths.GEO_DIR):
             os.makedirs(d, exist_ok=True)
-        util.secure_root_dir(paths.LOG_DIR)  # also migrates installs from before 1.6 (directory owned by www)
+        try:
+            util.secure_root_dir(paths.LOG_DIR)  # also migrates installs from before 1.6 (directory owned by www)
+        except OSError as e:  # never block the whole plugin UI on this; apply() refuses until it is fixed
+            LOG.error("log directory %s: %s", paths.LOG_DIR, e)
         util.setup_logging(paths.LOG_DIR)
 
     # ------------------------------------------------------------------ helpers

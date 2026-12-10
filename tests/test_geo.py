@@ -119,3 +119,11 @@ def test_lookup_notices_a_rebuilt_database(clean_geo, monkeypatch):
     geo.update("dbip", force=True)
     assert geo.lookup("81.2.69.9") == "IE"
     assert geo.lookup("10.1.2.3") == "LAN" and geo.lookup("not an ip") == ""
+
+
+def test_reapply_is_skipped_while_another_change_holds_the_lock(monkeypatch):
+    def busy(timeout=None):
+        raise util.LockTimeout("busy")
+
+    monkeypatch.setattr(config, "lock", busy)
+    assert geo.regenerate_config() is False
