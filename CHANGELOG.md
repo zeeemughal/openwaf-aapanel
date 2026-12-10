@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.6.0] - 2026-12-10
 
 ### Security
 - **Oversized request bodies are rejected (413) instead of partly inspected.** With `ProcessPartial` and a fixed 1 MB
