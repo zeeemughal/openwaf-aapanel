@@ -292,14 +292,13 @@ class AnonCheck:
         self.memo: dict = {}
 
     def ip_category(self, ip: str) -> str:
-        r = self.memo.get(ip)
-        if r is None:
+        if ip not in self.memo:
             r = ""
             if not any(ip in x for x in self.allow):
                 # rules run in this order; a Monitor category only logs, so the first BLOCK match denies
                 r = next((self.NAMES[c] for c, lst in self.lists if lst is not None and ip in lst), "")
             self.memo[ip] = r
-        return r
+        return str(self.memo[ip])
 
     def __call__(self, site: str, ip: str, path: str) -> str:
         if not self.blocking or (site and site in self.exempt_sites):
