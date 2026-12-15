@@ -686,7 +686,7 @@ def relabel_all(cfg: dict | None = None) -> int:
 def backfill(cfg: dict, after: int, limit: int, path: str | None = None) -> tuple:
     """Re-classify up to `limit` events with id > after from their stored audit details: action, category, the
     1.7 fields network / target / rule_targets (WAF time cannot be recovered: the stopwatch was never stored).
-    Returns (rows changed, last id done, or None when there is nothing left)."""
+    Returns (rows changed, last id done, or None when there is nothing left after this batch)."""
     with closing(open_db(path)) as db:
         rows = db.execute(
             "SELECT id, detail, action, category, network, target, rule_targets FROM events WHERE id>? ORDER BY id LIMIT ?",
@@ -712,7 +712,7 @@ def backfill(cfg: dict, after: int, limit: int, path: str | None = None) -> tupl
                 )
                 n += 1
         db.commit()
-        return n, rows[-1][0]
+        return n, (rows[-1][0] if len(rows) == limit else None)  # a short batch was the last one
 
 
 def _maintenance(st, cfg):

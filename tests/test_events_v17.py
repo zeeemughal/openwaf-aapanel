@@ -213,8 +213,7 @@ def test_old_database_gets_the_columns_and_is_backfilled_in_batches(tmp_path, mo
     for _ in range(2):
         collector._maintenance(st, dict(MODES, log_days=36500))
         assert st["schema"] == 3 and st["backfill_after"]
-    collector._maintenance(st, dict(MODES, log_days=36500))  # 7th row
-    collector._maintenance(st, dict(MODES, log_days=36500))  # nothing left
+    collector._maintenance(st, dict(MODES, log_days=36500))  # 7th row: a short batch is the last one
     assert st["schema"] == 4 and "backfill_after" not in st and st["backfill_changed"] == 7
     rows = collector.open_db().execute("SELECT category, network, target FROM events").fetchall()
     assert set(rows) == {("XSS", "VPN", "ARGS:msg_area")}
@@ -232,7 +231,10 @@ def test_network_filter_and_new_installs(tmp_path, monkeypatch, sites):
     assert stats.logs(dict(base, category="VPN"), sites)["count"] == 1
     assert stats.logs(dict(base, network="VPN%"), sites)["count"] == 2  # unknown network names are ignored
     assert stats.logs(base, sites)["networks"] == ["VPN"]
-    st: dict = {}
+    st = {"schema": 3}
+    collector._maintenance(st, dict(MODES))  # an upgrade with fewer rows than one batch: done in one run
+    assert st["schema"] == collector.SCHEMA_VERSION
+    st = {}
     collector._maintenance(st, dict(MODES))  # fresh install: no backfill pending
     assert st["schema"] == collector.SCHEMA_VERSION
 
