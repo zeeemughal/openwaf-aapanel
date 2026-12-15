@@ -6,12 +6,14 @@ from __future__ import annotations
 import re
 
 from .ids import PLUGIN_ID_RANGES, RESERVED_ID_RANGES  # noqa: F401 - RESERVED_ID_RANGES is part of this module's API
+from .util import norm_path
 
 TARGET_RE = re.compile(
     r"^(ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|ARGS_GET_NAMES|ARGS_POST_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|"
     r"REQUEST_HEADERS|REQUEST_HEADERS_NAMES|REQUEST_BODY|XML|FILES|FILES_NAMES|REQUEST_URI|REQUEST_FILENAME|"
     r"REQUEST_BASENAME|QUERY_STRING|REQUEST_LINE|TX)(:[A-Za-z0-9_\-\.\[\]/@]{1,128})?$"
 )
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 RULES_RE = re.compile(r"^(\d{1,9}(-\d{1,9})?)$")
 TAG_RE = re.compile(r"^tag:[A-Za-z0-9_\-/\.]{1,100}$")
 PATH_SAFE_RE = re.compile(r"^/[A-Za-z0-9_\-\./~%+=:@!,;()*]{0,500}$")
@@ -71,6 +73,9 @@ def check_url(url: str, match: str | None, site: str | None = None, known_sites:
             return f"Invalid regular expression: {e}"
     elif not PATH_SAFE_RE.match(url or ""):
         return "The path must start with / and contain only URL-safe characters"
+    elif CONTROL_RE.search(norm_path(url)):
+        # the path is compared after URL-decoding: %0a / %0d / %00 would end up as control characters in the rule
+        return "The path must not contain encoded control characters (%00-%1f, %7f)"
     if site and known_sites is not None and site not in known_sites:
         return "Unknown site"
     return None

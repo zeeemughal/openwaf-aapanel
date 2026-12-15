@@ -17,6 +17,7 @@ import zlib
 from contextlib import closing
 
 from . import collector, generator, validate
+from .util import norm_path
 
 PREVIEW_DAYS = 30
 PREVIEW_MAX_EVENTS = 2000
@@ -66,6 +67,9 @@ def proposal(
         hit = [r for r in hit if r in rules]
     path = (uri or "").split("?", 1)[0]
     e = validate.check_url(path, "exact")
+    if not e and norm_path(path) != path:
+        # the path comes from the request too: only a plain one (no %-encoding, //, /./, /../) is taken over as is
+        e = "it is not a plain path (%-encoding, //, /./ or /../) - create the exclusion by hand in Rules & Exclusions"
     if e:
         return None, "The event's path cannot be used for an exclusion: " + e
     site = site_of(host, sites) if with_site else ""

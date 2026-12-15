@@ -24,8 +24,8 @@ def db_path(tmp_path, monkeypatch):
     other = msg("942100", 'Pattern match "x" at ARGS:q.', tags=("attack-sqli",))
     for i, (uri, msgs) in enumerate(
         [
-            ("/compose.php", [VPN, XSS1, XSS2]),  # 10 points: both matches on msg_area
-            ("/compose.php?draft=1", [XSS1, XSS2, other]),  # 15: still 5 without msg_area
+            ("/compose.php", [VPN, XSS1, XSS2]),  # 10 points: both matches on body_html
+            ("/compose.php?draft=1", [XSS1, XSS2, other]),  # 15: still 5 without body_html
             ("/other.php", [XSS1, XSS2]),  # another path: not touched
         ]
     ):
@@ -36,35 +36,35 @@ def db_path(tmp_path, monkeypatch):
 
 
 def test_proposal_validates_everything(db_path, sites):
-    ex, e = tuning.proposal(1, "ARGS:msg_area", sites, db_path=db_path)
+    ex, e = tuning.proposal(1, "ARGS:body_html", sites, db_path=db_path)
     assert e is None and ex == {
         "rules": ["941100", "941160"],
-        "target": "ARGS:msg_area",
+        "target": "ARGS:body_html",
         "url": "/compose.php",
         "match": "exact",
         "site": "waftest.example.org",
     }
-    assert tuning.proposal(1, "ARGS:msg_area", sites, rules=["941160"], db_path=db_path)[0]["rules"] == ["941160"]
-    assert "did not match" in tuning.proposal(1, "ARGS:msg_area", sites, rules=["4107052"], db_path=db_path)[1]
+    assert tuning.proposal(1, "ARGS:body_html", sites, rules=["941160"], db_path=db_path)[0]["rules"] == ["941160"]
+    assert "did not match" in tuning.proposal(1, "ARGS:body_html", sites, rules=["4107052"], db_path=db_path)[1]
     assert "No OWASP rule" in tuning.proposal(1, "ARGS:q", sites, db_path=db_path)[1]
     assert "cannot be used" in tuning.proposal(1, 'ARGS:x"', sites, db_path=db_path)[1]
     assert "cannot be used" in tuning.proposal(1, "ARGS:/.*/", sites, db_path=db_path)[1]
     assert tuning.proposal(99, "ARGS:q", sites, db_path=db_path)[1] == "Event not found"
-    ex, e = tuning.proposal(2, "ARGS:msg_area", sites, with_site=False, db_path=db_path)
+    ex, e = tuning.proposal(2, "ARGS:body_html", sites, with_site=False, db_path=db_path)
     assert ex["url"] == "/compose.php" and ex["site"] == ""  # path without the query string
-    assert "not a site" in tuning.proposal(1, "ARGS:msg_area", {}, db_path=db_path)[1]
+    assert "not a site" in tuning.proposal(1, "ARGS:body_html", {}, db_path=db_path)[1]
 
 
 def test_generated_rule_is_scoped_and_lints(db_path, sites):
-    ex, _ = tuning.proposal(1, "ARGS:msg_area", sites, db_path=db_path)
+    ex, _ = tuning.proposal(1, "ARGS:body_html", sites, db_path=db_path)
     text = tuning.generated_rule(ex, sites)
     assert '"@streq /compose.php"' in text and "SERVER_NAME" in text
-    assert "ctl:ruleRemoveTargetById=941100;ARGS:msg_area,ctl:ruleRemoveTargetById=941160;ARGS:msg_area" in text
+    assert "ctl:ruleRemoveTargetById=941100;ARGS:body_html,ctl:ruleRemoveTargetById=941160;ARGS:body_html" in text
     assert lint({"pre.conf": text}) == []
 
 
 def test_impact(db_path, sites):
-    ex, _ = tuning.proposal(1, "ARGS:msg_area", sites, db_path=db_path)
+    ex, _ = tuning.proposal(1, "ARGS:body_html", sites, db_path=db_path)
     cfg = dict(collector.load_config(), inbound_threshold=5, _modes={})
     im = tuning.impact(ex, sites, cfg, db_path=db_path)
     assert im["events"] == 2 and im["below"] == 1  # the one with the extra ARGS:q match stays over the threshold
@@ -90,17 +90,17 @@ def main(tmp_path, monkeypatch, sites, db_path):
 
 
 def test_panel_field_exclusion(main):
-    r = main.preview_field_exclusion({"log_id": "1", "target": "ARGS:msg_area"})
+    r = main.preview_field_exclusion({"log_id": "1", "target": "ARGS:body_html"})
     assert r["status"] and r["impact"]["events"] == 2 and not r["exists"] and "4103001" in r["rule_text"]
     assert main.preview_field_exclusion({"log_id": "1", "target": "ARGS:a b"})["status"] is False
-    r = main.add_field_exclusion({"log_id": "1", "target": "ARGS:msg_area", "rule_list": "941100"})
+    r = main.add_field_exclusion({"log_id": "1", "target": "ARGS:body_html", "rule_list": "941100"})
     assert r["status"], r
     ex = config.load()["exclusions"]
     assert len(ex) == 1 and ex[0]["rules"] == ["941100"] and ex[0]["note"] == "false positive from event #1"
-    assert main.add_field_exclusion({"log_id": "1", "target": "ARGS:msg_area", "rule_list": "941100"})["msg"].startswith(
+    assert main.add_field_exclusion({"log_id": "1", "target": "ARGS:body_html", "rule_list": "941100"})["msg"].startswith(
         "This exclusion exists"
     )
-    assert main.preview_field_exclusion({"log_id": "1", "target": "ARGS:msg_area", "rule_list": "941100"})["exists"]
+    assert main.preview_field_exclusion({"log_id": "1", "target": "ARGS:body_html", "rule_list": "941100"})["exists"]
 
 
 def test_status_warns_about_monitor_without_end(main, sites):
@@ -194,3 +194,29 @@ def test_anon_update_reports_changes(tmp_path, monkeypatch):
     anon.update(["tor"], changed=changed)
     assert changed == []  # same content: not rewritten, no re-apply
     assert json.loads((tmp_path / "anon.json").read_text())["tor"]["entries"] == 100
+
+
+@pytest.mark.parametrize(
+    "uri",
+    ["/c%22%0aSecRuleEngine%20Off", "/c%0d%0aSecRuleEngine%20Off", "/a%5cb.php", "/a%00b", "/x/../compose.php", "//compose.php"],
+)
+def test_event_path_must_be_plain(tmp_path, sites, uri):
+    """The path of the event comes from the request as well: a decoded quote / line break must never reach a rule."""
+    path = str(tmp_path / "p.db")
+    db = collector.open_db(path)
+    assert collector.store(db, entry([XSS1, XSS2], uid="p1", host="waftest.example.org", uri=uri), MODES, lambda ip: "")
+    db.commit()
+    ex, e = tuning.proposal(1, "ARGS:body_html", sites, db_path=path)
+    assert ex is None and e.startswith("The event's path cannot be used")
+
+
+def test_control_characters_never_reach_a_rule(sites):
+    from openwaf import generator, validate
+
+    for url in ("/c%0aSecRuleEngine%20Off", "/c%0d", "/a%7f", "/a%00"):
+        assert "control characters" in validate.check_url(url, "exact")
+        with pytest.raises(ValueError):
+            generator.url_op("exact", url)
+    with pytest.raises(ValueError):
+        generator.url_op("regex", "^/a\nb")
+    assert validate.check_url("/a%20b", "prefix") is None  # an encoded space is fine

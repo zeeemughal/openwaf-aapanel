@@ -35,6 +35,8 @@ from . import anon, collector, countries, exempt, paths
 from .util import norm_path, open_nofollow
 
 MAX_READ = 64 * 1024 * 1024  # newest bytes read per access log
+MAX_TOTAL = 128 * 1024 * 1024  # ... and over all logs of one preview (memory: the panel process does the work)
+MAX_URI = 500  # characters of a request target kept for matching and display
 MAX_DAYS = 30
 DAYS = (1, 3, 7, 14, 30)
 TOP = 15
@@ -94,27 +96,29 @@ class _Clock:
             return None
 
 
-def read_log(path: str, since: int, until: int, cap: int = MAX_READ) -> tuple:
-    """Parsed requests of one access log within [since, until): ([(ts, ip, method, uri, status)], info).
+def iter_log(path: str, since: int, until: int, info: dict, cap: int = MAX_READ):
+    """Yield the parsed requests (ts, ip, method, uri, status) of one access log within [since, until).
 
     Opened like every file root reads from a directory the web server user owns: no symlinks, no hard links, regular
-    files only. Only the newest `cap` bytes are read; info says which period the lines really cover."""
-    info: dict = {"file": path, "lines": 0, "first": None, "last": None, "truncated": False, "error": ""}
-    rows: list = []
+    files only. Only the newest `cap` bytes are read; `info` (filled in) says which period the lines really cover and
+    how many bytes were read."""
+    info.update(file=path, lines=0, first=None, last=None, truncated=False, error="", bytes=0)
     try:
         fd = open_nofollow(path, os.O_RDONLY)
     except OSError as e:
         info["error"] = f"not readable ({e.strerror or e})" if os.path.lexists(path) else "no log file"
-        return rows, info
+        return
+    clock = _Clock()
     first: int | None = None
     last: int | None = None
-    clock = _Clock()
+    n = 0
     with os.fdopen(fd, "rb") as f:
         size = os.fstat(f.fileno()).st_size
         if size > cap:
             f.seek(size - cap)
             f.readline()  # skip the partial first line
             info["truncated"] = True
+        info["bytes"] = min(size, cap)
         for raw in f:
             m = LINE_RE.match(raw.decode("utf-8", "replace"))
             if not m:
@@ -125,8 +129,15 @@ def read_log(path: str, since: int, until: int, cap: int = MAX_READ) -> tuple:
             first = ts if first is None else min(first, ts)
             last = ts if last is None else max(last, ts)
             if since <= ts < until:
-                rows.append((ts, m.group(1), m.group(3), m.group(4), int(m.group(5))))
-    info.update(lines=len(rows), first=first, last=last)
+                n += 1
+                yield ts, m.group(1), m.group(3), m.group(4)[:MAX_URI], int(m.group(5))
+    info.update(lines=n, first=first, last=last)
+
+
+def read_log(path: str, since: int, until: int, cap: int = MAX_READ) -> tuple:
+    """([(ts, ip, method, uri, status)], info) - iter_log as a list (tests, small logs)."""
+    info: dict = {}
+    rows = list(iter_log(path, since, until, info, cap))
     return rows, info
 
 
@@ -261,24 +272,48 @@ def country_denies(mode: str, codes: list, cc: str) -> bool:
     return False
 
 
+class AnonCheck:
+    """anon_denies for one cfg["anon"]: the lists are resolved once and each client IP is looked up once."""
+
+    NAMES = {"tor": "Tor", "vpn": "VPN", "datacenter": "Datacenter"}
+
+    def __init__(self, cfg: dict):
+        a = cfg.get("anon") or {}
+        cats = a.get("categories") or {}
+        self.blocking = [c for c in anon.CATEGORIES if cats.get(c) == "block"]
+        self.exempt_sites = set(a.get("exempt_sites") or [])
+        self.scope = [norm_path(p).lower() for p in a.get("paths") or []]
+        self.allow = [
+            x
+            for x in (network_list(k) for k, f in (("crawlers", "allow_crawlers"), ("relay", "allow_relay")) if a.get(f, True))
+            if x is not None
+        ]
+        self.lists = [(c, network_list(c)) for c in self.blocking]
+        self.memo: dict = {}
+
+    def ip_category(self, ip: str) -> str:
+        r = self.memo.get(ip)
+        if r is None:
+            r = ""
+            if not any(ip in x for x in self.allow):
+                # rules run in this order; a Monitor category only logs, so the first BLOCK match denies
+                r = next((self.NAMES[c] for c, lst in self.lists if lst is not None and ip in lst), "")
+            self.memo[ip] = r
+        return r
+
+    def __call__(self, site: str, ip: str, path: str) -> str:
+        if not self.blocking or (site and site in self.exempt_sites):
+            return ""
+        if self.scope:
+            p = norm_path(path).lower()
+            if not any(p.startswith(x) for x in self.scope):
+                return ""
+        return self.ip_category(ip)
+
+
 def anon_denies(cfg: dict, site: str, ip: str, uri: str) -> str:
     """The Tor / VPN / datacenter category that would DENY this request under cfg["anon"], or ""."""
-    a = cfg.get("anon") or {}
-    cats = a.get("categories") or {}
-    blocking = [c for c in anon.CATEGORIES if cats.get(c) == "block"]
-    if not blocking or (site and site in (a.get("exempt_sites") or [])):
-        return ""
-    if a.get("paths") and not any(_path_match("prefix", p, uri.split("?", 1)[0], enforce=True) for p in a["paths"]):
-        return ""
-    for key, flag in (("crawlers", "allow_crawlers"), ("relay", "allow_relay")):
-        lst = network_list(key) if a.get(flag, True) else None
-        if lst is not None and ip in lst:
-            return ""
-    for c in blocking:  # rules run in this order; a Monitor category only logs, so the first BLOCK match denies
-        lst = network_list(c)
-        if lst is not None and ip in lst:
-            return {"tor": "Tor", "vpn": "VPN", "datacenter": "Datacenter"}[c]
-    return ""
+    return AnonCheck(cfg)(site, ip, uri.split("?", 1)[0])
 
 
 def loopback(ip: str) -> bool:
@@ -293,7 +328,8 @@ def _since(days: int, now: int) -> int:
 class _Acc:
     """Collects the requests a proposal would block."""
 
-    def __init__(self):
+    def __init__(self, deny: int = 403):
+        self.deny = deny
         self.requests = 0
         self.by: Counter = Counter()
         self.ips: Counter = Counter()
@@ -310,7 +346,7 @@ class _Acc:
         self.ips[ip] += n
         self.paths[(site or "(bare IP / other host)") + " " + path[:200]] += n
         self.sites[site or "(bare IP / other host)"] += n
-        if status == 403:
+        if status == self.deny:
             self.already += n
         p = norm_path(path)
         if p.startswith(VALIDATION_PREFIXES):
@@ -333,22 +369,59 @@ def _likely_users(acc: _Acc, traffic: dict, subtract: Counter | None = None) -> 
     return out[:TOP]
 
 
-def _traffic(rows_by_site: dict) -> dict:
-    """{ip: {"ok": successful requests, "all": requests, "paths": distinct successful paths}} over all read logs."""
-    t: dict = {}
-    seen: dict = {}
-    for rows in rows_by_site.values():
-        for _ts, ip, _m, uri, status in rows:
-            x = t.setdefault(ip, {"ok": 0, "all": 0, "paths": 0})
-            x["all"] += 1
+class Logs:
+    """The access logs of the period, aggregated while reading (a large log is never held in memory line by line):
+    shapes[site] = Counter((ip, method, path, has query string, status)) and per-client traffic
+    {ip: [successful, all, {paths}]}. Only what the rules look at is kept: the presence of a query string, the method
+    as GET / HEAD or "other", the status as the deny status or 200 - so similar requests share one entry."""
+
+    PATHS_PER_IP = 1000
+
+    def __init__(self, deny: int = 403):
+        self.deny = deny
+        self.shapes: dict = {}
+        self.traffic: dict = {}
+        self.sources: list = []
+        self.strings: dict = {}
+
+    def add(self, site: str, rows) -> None:
+        shapes = self.shapes.setdefault(site, Counter())
+        traffic = self.traffic
+        strings, deny = self.strings, self.deny
+        for _ts, ip, method, uri, status in rows:
+            path, q, _ = uri.partition("?")
+            # one copy of every IP / path string, however often it repeats
+            ip = strings.setdefault(ip, ip)
+            path = strings.setdefault(path, path)
+            shapes[(ip, method if method in exempt.METHODS else "OTHER", path, bool(q), deny if status == deny else 200)] += 1
+            t = traffic.get(ip)
+            if t is None:
+                t = traffic[ip] = [0, 0, set()]
+            t[1] += 1
             if 200 <= status < 400:
-                x["ok"] += 1
-                s = seen.setdefault(ip, set())
-                if len(s) < 1000:
-                    s.add(uri.split("?", 1)[0])
-    for ip, s in seen.items():
-        t[ip]["paths"] = len(s)
-    return t
+                t[0] += 1
+                if len(t[2]) < self.PATHS_PER_IP:
+                    t[2].add(path)
+
+    def users(self) -> dict:
+        return {ip: {"ok": t[0], "all": t[1], "paths": len(t[2])} for ip, t in self.traffic.items()}
+
+    @classmethod
+    def read(cls, sites: dict, since: int, now: int, only: str | None = None, budget: int = MAX_TOTAL, deny: int = 403) -> Logs:
+        logs = cls(deny)
+        for name, path in site_logs(sites):
+            if only is not None and name != only:
+                continue
+            info: dict = {}
+            if budget <= 0:
+                info.update(file=path, lines=0, first=None, last=None, truncated=True, error="not read (size budget)")
+            else:
+                logs.add(name, iter_log(path, since, now, info, cap=min(MAX_READ, budget)))
+                budget -= info.get("bytes") or 0
+            info["site"] = name or "(default vhost: bare IP / other hosts)"
+            logs.sources.append(info)
+        logs.strings = {}  # only needed while reading
+        return logs
 
 
 def _result(
@@ -402,19 +475,6 @@ def _result(
     }
 
 
-def _read_all(sites: dict, since: int, now: int, only: str | None = None) -> tuple:
-    rows_by_site: dict = {}
-    sources = []
-    for name, log in site_logs(sites):
-        if only is not None and name != only:
-            continue
-        rows, info = read_log(log, since, now)
-        info["site"] = name or "(default vhost: bare IP / other hosts)"
-        rows_by_site[name] = rows
-        sources.append(info)
-    return rows_by_site, sources
-
-
 LOG_NOTES = [
     "Estimated from the access logs: they have no request headers or bodies, so exempt paths are assumed to get plain "
     "GET / HEAD requests without a body.",
@@ -430,16 +490,15 @@ def preview_lists(
     days: int,
     lookup_cc,
     now: int | None = None,
-    rows_by_site: dict | None = None,
-    sources: list | None = None,
+    logs: Logs | None = None,
 ) -> dict:
     """kind = "country" (proposal: {"mode", "list"} for the global rule), "anon" (proposal: the cfg["anon"] that would
     be saved) or "direct_ip" (direct-IP blocking switched on). Counts the requests in the access logs of the period
     that the proposal would deny and that the current settings let through to it."""
     now = now or int(time.time())
     since = _since(days, now)
-    if rows_by_site is None:
-        rows_by_site, sources = _read_all(sites, since, now)
+    if logs is None:
+        logs = Logs.read(sites, since, now, deny=int(cfg.get("deny_status", 403)))
     new = dict(cfg)
     if kind == "country":
         new["country"] = {"mode": proposal.get("mode", "off"), "list": list(proposal.get("list") or [])}
@@ -447,7 +506,7 @@ def preview_lists(
         new["anon"] = dict(cfg.get("anon") or {}, **proposal)
     elif kind == "direct_ip":
         new["block_direct_ip"] = True
-    acc = _Acc()
+    acc = _Acc(int(cfg.get("deny_status", 403)))
     cc_cache: dict = {}
 
     def cc(ip):
@@ -455,42 +514,47 @@ def preview_lists(
             cc_cache[ip] = lookup_cc(ip) or ""
         return cc_cache[ip]
 
-    for site, rows in rows_by_site.items():
-        # per request shape: (ip, method, uri, status) -> count (the same request repeats a lot)
-        shapes = Counter((ip, m, uri, st) for _ts, ip, m, uri, st in rows)
-        for (ip, method, uri, status), n in shapes.items():
+    deny = int(cfg.get("deny_status", 403))
+    check_new, check_old = AnonCheck(new), AnonCheck(cfg)
+
+    def global_rule(c):
+        mode, codes = countries.global_rule(c)
+        return {"mode": mode, "list": codes}
+
+    for site, shapes in logs.shapes.items():
+        # site-level decisions once per site
+        rule_new = countries.effective(new, site) if site else global_rule(new)
+        rule_old = countries.effective(cfg, site) if site else global_rule(cfg)
+        for (ip, method, path, query, status), n in shapes.items():
             if loopback(ip) and not site:
                 continue  # the server itself (direct-IP rule skips it; panel / cron checks)
-            if before_lists(new, site, ip, method, uri):
+            if before_lists(new, site, ip, method, path):
                 continue
-            exempt_req = exempt_request(new, method, uri)
+            exempt_req = exempt_request(new, method, path + ("?" if query else ""))
             bare = not site
             if kind == "direct_ip":
                 if bare and not cfg.get("block_direct_ip", True) and not exempt_req and not loopback(ip):
-                    acc.add("Direct IP access", site, ip, method, uri, status, n)
+                    acc.add("Direct IP access", site, ip, method, path, status, n)
                 continue
-            if bare and cfg.get("block_direct_ip", True) and not exempt_req and not loopback(ip):
-                continue  # already denied by direct-IP blocking (runs before country / network rules)
+            if bare and cfg.get("block_direct_ip", True) and not exempt_req and not loopback(ip) and status == deny:
+                # denied by direct-IP blocking already (it runs before the country / network rules). The default site
+                # also gets names that are not a panel site; those were answered normally and are counted.
+                continue
             if exempt_req:
                 continue
             if kind == "country":
-                e = (
-                    countries.effective(new, site)
-                    if site
-                    else {"mode": new["country"]["mode"], "list": sorted(new["country"]["list"])}
-                )
-                old = countries.effective(cfg, site) if site else dict(zip(("mode", "list"), countries.global_rule(cfg)))
                 c = cc(ip)
-                if country_denies(e["mode"], e["list"], c) and not country_denies(old["mode"], old["list"], c):
-                    acc.add("Country " + (c or "unknown"), site, ip, method, uri, status, n)
+                if country_denies(rule_new["mode"], rule_new["list"], c) and not country_denies(
+                    rule_old["mode"], rule_old["list"], c
+                ):
+                    acc.add("Country " + (c or "unknown"), site, ip, method, path, status, n)
                 continue
             # anon: a country rule that already denies runs first
-            cur = countries.effective(cfg, site) if site else dict(zip(("mode", "list"), countries.global_rule(cfg)))
-            if country_denies(cur["mode"], cur["list"], cc(ip)):
+            if rule_old["mode"] != "off" and country_denies(rule_old["mode"], rule_old["list"], cc(ip)):
                 continue
-            what = anon_denies(new, site, ip, uri)
-            if what and not anon_denies(cfg, site, ip, uri):
-                acc.add(what, site, ip, method, uri, status, n)
+            what = check_new(site, ip, path)
+            if what and not check_old(site, ip, path):
+                acc.add(what, site, ip, method, path, status, n)
     title = {
         "country": "Country rule",
         "anon": "VPN & Datacenter = Block",
@@ -501,8 +565,8 @@ def preview_lists(
         missing = [c for c in anon.CATEGORIES if (proposal.get("categories") or {}).get(c) == "block" and not network_list(c)]
         if missing:
             notes.append("Lists not downloaded: " + ", ".join(missing) + " (not counted).")
-    users = _likely_users(acc, _traffic(rows_by_site))
-    return _result(kind, title, days, since, now, acc, cc, sources or [], notes, users)
+    users = _likely_users(acc, logs.users())
+    return _result(kind, title, days, since, now, acc, cc, logs.sources, notes, users)
 
 
 def preview_crs(
@@ -513,8 +577,7 @@ def preview_crs(
     lookup_cc,
     now: int | None = None,
     db_path: str | None = None,
-    rows_by_site: dict | None = None,
-    sources: list | None = None,
+    logs: Logs | None = None,
 ) -> dict:
     """Monitor -> Protection for the OWASP rules, globally (site "") or for one site: the events stored as "let
     through" in the period (they were over the threshold) are what Protection would block. Sites with their own
@@ -530,7 +593,7 @@ def preview_crs(
     if not site:
         own = [d for n in sites if n not in scope for d in sites[n].get("domains") or []]
     host_site = {d: n for n, s in sites.items() for d in s.get("domains") or []}
-    acc = _Acc()
+    acc = _Acc(int(cfg.get("deny_status", 403)))
     events: Counter = Counter()
     with closing(collector.open_db(db_path)) as db:
         if site:
@@ -554,9 +617,9 @@ def preview_crs(
             continue  # plugin rules enforce in Monitor mode too: nothing changes for them
         acc.add(f"{cat} ({rid})" if cat else rid, host_site.get(host, host), ip, method or "", uri or "", status or 0, hits or 1)
         events[ip] += hits or 1
-    if rows_by_site is None:
-        rows_by_site, sources = _read_all(sites, since, now, only=site if site else None)
-    users = _likely_users(acc, _traffic(rows_by_site), subtract=events)
+    if logs is None:
+        logs = Logs.read(sites, since, now, only=site if site else None, deny=int(cfg.get("deny_status", 403)))
+    users = _likely_users(acc, logs.users(), subtract=events)
     notes = [
         "From the attack log: requests stored as 'Let through' in this period were over the anomaly threshold - "
         "Protection mode would block them (HTTP {}).".format(int(cfg.get("deny_status", 403))),
@@ -565,4 +628,4 @@ def preview_crs(
     if not site:
         notes.append("Sites with their own mode (Sites page) are not changed by the global mode and not counted.")
     title = "Protection mode" + (" for " + site if site else " (global)")
-    return _result("crs", title, days, since, now, acc, lookup_cc, sources or [], notes, users)
+    return _result("crs", title, days, since, now, acc, lookup_cc, logs.sources, notes, users)

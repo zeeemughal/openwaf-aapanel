@@ -76,7 +76,7 @@ def test_read_log_window_and_cap(env):
     assert rows[0][1:] == ("192.0.2.10", "GET", "/app/page0.php", 200)
     assert info["first"] == NOW - 40 * 86400  # what the file covers (the old line), not what was counted
     rows, info = preview.read_log(str(env["logs"] / "waftest-custom.log"), NOW - 7 * 86400, NOW, cap=600)
-    assert info["truncated"] and 0 < len(rows) < 21
+    assert info["truncated"] and 0 < len(rows) < 21 and info["bytes"] == 600
     rows, info = preview.read_log(str(env["logs"] / "missing"), 0, NOW)
     assert rows == [] and info["error"] == "no log file"
 
@@ -87,6 +87,14 @@ def test_read_log_refuses_symlinks(env, tmp_path):
     os.symlink(str(secret), str(env["logs"] / "link.log"))
     rows, info = preview.read_log(str(env["logs"] / "link.log"), 0, NOW)
     assert rows == [] and info["error"].startswith("not readable")
+
+
+def test_total_read_budget(env, sites):
+    write_logs(env, staff_and_scanner(), [line(NOW - 100, "192.0.2.50", "GET /.env HTTP/1.1", 404, combined=False)])
+    logs = preview.Logs.read(sites, NOW - 7 * 86400, NOW, budget=800)
+    by_site = {s["site"]: s for s in logs.sources}
+    assert by_site["waftest.example.org"]["truncated"]  # second.example.org has no log; the budget runs out here
+    assert by_site["(default vhost: bare IP / other hosts)"]["error"] == "not read (size budget)"
 
 
 def test_ip_ranges():
@@ -158,8 +166,12 @@ def test_direct_ip_preview_uses_the_default_vhost_log(env, sites):
     # with direct-IP blocking already on, bare-IP requests never reach the country / network rules
     cfg_on = config.merge({"anon": {"categories": {"tor": "off", "vpn": "off", "datacenter": "off"}}})
     prop = dict(cfg_on["anon"], categories={"tor": "off", "vpn": "off", "datacenter": "block"})
-    write_logs(env, [], [line(NOW - 100, "198.51.100.20", "GET / HTTP/1.1", 200, combined=False)])
+    write_logs(env, [], [line(NOW - 100, "198.51.100.20", "GET / HTTP/1.1", 403, combined=False)])
     assert preview.preview_lists("anon", cfg_on, prop, sites, 7, CC.get, now=NOW)["requests"] == 0
+    # ... but a host name that is no panel site also lands in the default site's log, answered normally: counted
+    write_logs(env, [], [line(NOW - 100, "198.51.100.20", "GET / HTTP/1.1", 200, combined=False)])
+    assert preview.preview_lists("anon", cfg_on, prop, sites, 7, CC.get, now=NOW)["requests"] == 1
+    write_logs(env, [], [line(NOW - 100, "198.51.100.20", "GET / HTTP/1.1", 403, combined=False)])
     cfg_off = config.merge({"block_direct_ip": False})
     prop_off = dict(cfg_off["anon"], categories={"tor": "off", "vpn": "off", "datacenter": "block"})
     assert preview.preview_lists("anon", cfg_off, prop_off, sites, 7, CC.get, now=NOW)["requests"] == 1

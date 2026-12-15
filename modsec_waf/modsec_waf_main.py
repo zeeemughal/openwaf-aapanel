@@ -163,7 +163,7 @@ class modsec_waf_main:
             "geo_built_source": geo.installed()[0],
             "geo_sources": geo.SOURCES,
             "geo_error": geo.last_error(),
-            "geo_running": panel.script_running("geo.py"),
+            "geo_running": panel.script_running("geo.py") or panel.script_running("lists.py"),
             "building": engine.build_running(),
             "build": build,
             "enabled": bool(cfg.get("enabled")) and os.path.exists(paths.INCLUDE_FILE),
@@ -505,7 +505,7 @@ class modsec_waf_main:
         panel.start_script("geo.py", ["update", "--force"] if force else ["update"], log=paths.GEO_LOG)
 
     def update_geo(self, args):
-        if panel.script_running("geo.py"):
+        if panel.script_running("geo.py") or panel.script_running("lists.py"):
             return err("The country database update is already running")
         self._start_geo_update(force=True)
         name = geo.SOURCES.get(config.load().get("geo_source", "dbip"), {}).get("name", "country database")
@@ -516,7 +516,7 @@ class modsec_waf_main:
         source = arg(args, "geo_source", "")
         if source not in geo.SOURCES:
             return err("Unknown country database")
-        if panel.script_running("geo.py"):
+        if panel.script_running("geo.py") or panel.script_running("lists.py"):
             return err("A country database update is running - try again in a minute")
         cfg = config.load()
         cfg["geo_source"] = source
@@ -729,7 +729,7 @@ class modsec_waf_main:
             "exempt_paths": cfg.get("network_exempt_paths") or [],
             "lists": lists,
             "sites": sorted(self._sites()),
-            "updating": panel.script_running("anon.py"),
+            "updating": panel.script_running("anon.py") or panel.script_running("lists.py"),
         }
 
     def _anon_from_args(self, args, a):
@@ -772,7 +772,7 @@ class modsec_waf_main:
         return self._acme_note(self._save_apply(cfg, "Anonymous network rules saved"), cfg)
 
     def update_anon(self, args):
-        if panel.script_running("anon.py"):
+        if panel.script_running("anon.py") or panel.script_running("lists.py"):
             return err("An update is already running")
         panel.start_script("anon.py", ["update"], log=paths.ANON_LOG)
         return ok("Downloading the lists in the background (about a minute)")

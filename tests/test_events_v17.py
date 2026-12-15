@@ -46,13 +46,13 @@ XSS1 = msg(
     "941100",
     "detected XSS using libinjection.",
     tags=("attack-xss",),
-    data="Matched Data: XSS data found within ARGS:msg_area: <script>alert(1)</script>",
+    data="Matched Data: XSS data found within ARGS:body_html: <script>alert(1)</script>",
 )
 XSS2 = msg(
     "941160",
-    'Pattern match "(?i)<script" at ARGS:msg_area.',
+    'Pattern match "(?i)<script" at ARGS:body_html.',
     tags=("attack-xss",),
-    data="Matched Data: <script found within ARGS:msg_area: <script>",
+    data="Matched Data: <script found within ARGS:body_html: <script>",
 )
 
 
@@ -62,8 +62,8 @@ def test_attack_wins_over_a_monitor_list_rule():
     c = collector.classify(e, MODES)
     assert (c.action, c.category) == ("monitored", "XSS") and c.rule_id.startswith("941")
     x = collector.extras(e, c.rule_id)
-    assert x.network == "VPN" and x.target == "ARGS:msg_area"
-    assert x.rule_targets == "941100=ARGS:msg_area,941160=ARGS:msg_area"
+    assert x.network == "VPN" and x.target == "ARGS:body_html"
+    assert x.rule_targets == "941100=ARGS:body_html,941160=ARGS:body_html"
 
 
 def test_low_score_attack_does_not_relabel_the_list_event():
@@ -87,7 +87,7 @@ def test_plugin_deny_keeps_its_category():
 @pytest.mark.parametrize(
     "text,data,want",
     [
-        ('Pattern match "x" at ARGS:msg_area.', "", "ARGS:msg_area"),
+        ('Pattern match "x" at ARGS:body_html.', "", "ARGS:body_html"),
         ('Pattern match "x" at ARGS:json.user.name.', "", "ARGS:json.user.name"),
         ('Pattern match "x" at ARGS:user[name].', "", "ARGS:user[name]"),
         ('Matched phrase "nikto" at REQUEST_HEADERS:User-Agent.', "", "REQUEST_HEADERS:User-Agent"),
@@ -127,7 +127,7 @@ def test_store_writes_the_new_fields_without_matched_values(tmp_path):
     db = _db(tmp_path)
     assert collector.store(db, entry([VPN, XSS1, XSS2], stopwatch={"p1": 100, "p2": 2400}), MODES, lambda ip: "GB")
     row = db.execute("SELECT category, network, target, rule_targets, waf_us, hits FROM events").fetchone()
-    assert row == ("XSS", "VPN", "ARGS:msg_area", "941100=ARGS:msg_area,941160=ARGS:msg_area", 2500, 1)
+    assert row == ("XSS", "VPN", "ARGS:body_html", "941100=ARGS:body_html,941160=ARGS:body_html", 2500, 1)
 
 
 def _deny(uid, ts, ip="192.0.2.9", rid="4100123", tag="direct-ip", host="203.0.113.1"):
@@ -216,7 +216,22 @@ def test_old_database_gets_the_columns_and_is_backfilled_in_batches(tmp_path, mo
     collector._maintenance(st, dict(MODES, log_days=36500))  # 7th row: a short batch is the last one
     assert st["schema"] == 4 and "backfill_after" not in st and st["backfill_changed"] == 7
     rows = collector.open_db().execute("SELECT category, network, target FROM events").fetchall()
-    assert set(rows) == {("XSS", "VPN", "ARGS:msg_area")}
+    assert set(rows) == {("XSS", "VPN", "ARGS:body_html")}
+
+
+def test_backfill_keeps_the_action(tmp_path, monkeypatch):
+    """The action depends on the site's mode at the time: a later switch to Protection must not turn old 'let through'
+    events into 'blocked by server'. (The category uses today's thresholds: an approximation for old events.)"""
+    path = str(tmp_path / "k.db")
+    db = collector.open_db(path)
+    collector.store(db, entry([VPN, XSS1, XSS2], uid="k1", status=403), MODES, lambda ip: "")
+    db.commit()
+    db.execute("UPDATE events SET category='VPN', network=''")
+    db.commit()
+    later = {"_modes": {"global": "block", "hosts": {}}, "inbound_threshold": 5, "outbound_threshold": 4}
+    assert collector.classify(json.loads(json.dumps(entry([VPN, XSS1, XSS2], status=403))), later).action == "server"
+    collector.backfill(later, 0, 10, path=path)
+    assert db.execute("SELECT action, category, network FROM events").fetchone() == ("monitored", "XSS", "VPN")
 
 
 def test_network_filter_and_new_installs(tmp_path, monkeypatch, sites):

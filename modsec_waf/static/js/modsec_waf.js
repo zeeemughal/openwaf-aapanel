@@ -806,7 +806,7 @@
             + formRow('Path', '<code>' + esc((d.uri || '').split('?')[0]) + '</code> <span class="mw-help">(exactly this path)</span>')
             + formRow('Site', '<label><input type="checkbox" id="mw-fx-site" checked> only on <b>' + esc(d.site || '-') + '</b></label>')
             + '</div><div id="mw-fx-prev" class="mw-mt10"><div class="mw-empty">Loading preview...</div></div></div>';
-        var idx = layer.open({ type: 1, title: 'Exclude a field', area: ['760px', 'auto'], content: h, btn: ['Add exclusion', 'Cancel'],
+        var idx = layer.open({ type: 1, title: 'Exclude a field', area: ['760px', '620px'], content: h, btn: ['Add exclusion', 'Cancel'],
             yes: function () {
                 api('add_field_exclusion', args(), function (r) {
                     done(r);

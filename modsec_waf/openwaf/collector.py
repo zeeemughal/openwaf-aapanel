@@ -677,15 +677,19 @@ def relabel_all(cfg: dict | None = None) -> int:
     n = 0
     after = 0
     while True:
-        changed, after = backfill(cfg, after, BACKFILL_BATCH)
+        changed, last = backfill(cfg, after, BACKFILL_BATCH, with_action=True)
         n += changed
-        if after is None:
+        if last is None:
             return n
+        after = last
 
 
-def backfill(cfg: dict, after: int, limit: int, path: str | None = None) -> tuple:
-    """Re-classify up to `limit` events with id > after from their stored audit details: action, category, the
-    1.7 fields network / target / rule_targets (WAF time cannot be recovered: the stopwatch was never stored).
+def backfill(cfg: dict, after: int, limit: int, path: str | None = None, with_action: bool = False) -> tuple:
+    """Re-classify up to `limit` events with id > after from their stored audit details: category and the 1.7 fields
+    network / target / rule_targets (WAF time cannot be recovered: the stopwatch was never stored). The action is
+    left alone unless with_action: it depends on the site's mode and threshold at the time of the request, and those
+    may have changed since. The category ("attack first" needs the OWASP score over the threshold) uses today's
+    thresholds - an approximation for events from before a threshold change.
     Returns (rows changed, last id done, or None when there is nothing left after this batch)."""
     with closing(open_db(path)) as db:
         rows = db.execute(
@@ -702,7 +706,7 @@ def backfill(cfg: dict, after: int, limit: int, path: str | None = None) -> tupl
                 continue
             c = classify(entry, cfg)
             x = extras(entry, c.rule_id)
-            new = [c.action, c.category, x.network, x.target, x.rule_targets]
+            new = [c.action if with_action else old[0], c.category, x.network, x.target, x.rule_targets]
             if c.category == "Request body too large":
                 new[1] = old[1]  # nothing to re-derive
             if new != list(old):

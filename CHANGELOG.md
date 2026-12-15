@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [1.7.0] - 2026-12-15
 
+### Security
+- Paths in rules (URL allowlist, exclusions, access and rate rules) are compared after URL-decoding, so an encoded
+  control character (`%0a`, `%0d`, `%00`, ...) would have become a line break inside the generated rule. Such paths are
+  refused when saved, and the rule generator refuses them as well (the apply fails and the previous configuration
+  stays). Matters most for *Exclude field*, which takes the path from a request: only plain paths (no %-encoding,
+  `//`, `/./`, `/../`) are taken over.
+
 ### Added
 - **Preview before switching to Block.** Before a change that blocks more - Protection mode globally or for one site,
   a country rule, a VPN & Datacenter type set to *Block*, direct-IP blocking switched on - a dialog shows what the last
@@ -14,7 +21,8 @@ All notable changes to this project are documented here. The format follows
   and direct-IP rules - which have no events while they are off - from the sites' access logs, each client IP checked
   against the country database and the downloaded lists, following the plugin's rule order, exempt paths and
   allowances. The access logs are read like every file root reads from a web-user directory (no symlinks or hard
-  links), only their newest 64 MB, and the preview says which period they really cover.
+  links), only their newest 64 MB (128 MB in all, aggregated while reading), and the preview says which period they
+  really cover. Per-site country rules have no preview yet.
 - **Matched field per event and *Exclude field*.** The field each OWASP rule matched (e.g. `ARGS:comment`) is stored
   with the event - only the name, never the value - and shown in Attack Logs. *Exclude field* in the event details
   proposes an exclusion of that field from exactly the rules that matched it, on that exact path and (optionally) site,
@@ -29,7 +37,8 @@ All notable changes to this project are documented here. The format follows
   would need `%D` in aaPanel's access-log format, which the plugin leaves alone). CSV export has the new columns.
 - **Summarise list denials** (Settings, off by default): country, direct-IP and Tor / VPN / datacenter denials can be
   stored as one row per IP, rule and site per hour with a counter (`×N`), with the first request's details. Statistics,
-  charts and top lists add up the counters, so they still count every request.
+  charts and top lists add up the counters, so they still count every request (a summarised row counts under the URL
+  of its first request).
 - The Overview warns when Monitor mode has no end date (globally or for a site).
 
 ### Changed
@@ -45,7 +54,8 @@ All notable changes to this project are documented here. The format follows
 - Run `bash install.sh install` in the plugin directory after copying the files (as for every release) so the cron
   file gets the single daily job; until then the old two jobs keep working.
 - The events database gets new columns on first use. The collector then re-labels existing events (attack first,
-  network tags, matched fields) in batches of 5,000 per minute; events from before 1.7 have no WAF time.
+  network tags, matched fields) in batches of 5,000 per minute; their result (blocked / let through) is kept as it
+  was. Events from before 1.7 have no WAF time.
 - Summarising is off: nothing changes in what is logged until you switch it on.
 
 ## [1.6.1] - 2026-12-15
