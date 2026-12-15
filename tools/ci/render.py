@@ -16,6 +16,7 @@ SITES = {
     "site-b.test": {"id": 2, "domains": ["site-b.test"]},
     "site-c.test": {"id": 3, "domains": ["site-c.test"]},
     "site-d.test": {"id": 4, "domains": ["site-d.test"]},
+    "site-fc.test": {"id": 5, "domains": ["site-fc.test"]},  # front controller, Monitor: only plugin rules deny
 }
 
 
@@ -42,6 +43,7 @@ def scenario():
                 "site-b.test": {"mode": "detect"},
                 "site-c.test": {"mode": "off"},
                 "site-d.test": {"mode": "block", "inbound_threshold": 25},
+                "site-fc.test": {"mode": "detect"},
             },
             # fake anonymous-network lists from tools/ci/e2e.sh (127.0.0.10 tor, .11 vpn, .12/.13 datacenter, .13 crawler)
             "anon": {
@@ -86,6 +88,18 @@ def scenario():
                     "action": "only",
                     "status": 403,
                 },
+                # the exempt paths must not skip access rules: 127.0.0.14 is blocked on site-a, also on /.well-known/
+                {
+                    "id": "a5",
+                    "name": "Block on exempt path",
+                    "enabled": True,
+                    "site": "site-a.test",
+                    "path": "",
+                    "match": "",
+                    "ips": ["127.0.0.14"],
+                    "action": "block",
+                    "status": 403,
+                },
                 {
                     "id": "a3",
                     "name": "Trust partner",
@@ -99,7 +113,8 @@ def scenario():
                 },
             ],
             # fake country codes from tools/ci/e2e.sh: XA = 127.0.0.4, XB = 127.0.0.5
-            "country": {"mode": "block", "list": ["XA"], "exempt_paths": ["/.well-known/"]},
+            "country": {"mode": "block", "list": ["XA"]},
+            "network_exempt_paths": ["/.well-known/", "/hook"],
             "country_sites": {"site-b.test": {"setting": "changes", "base_mode": "block", "add": ["XB"], "remove": ["XA"]}},
             "rate_rules": [
                 {
@@ -127,6 +142,22 @@ def scenario():
                     "match": "prefix",
                     "methods": ["POST"],
                     "count_static": False,
+                    "limit": 10,
+                    "window": 60,
+                    "action": "block",
+                    "penalty": 0,
+                    "status": 429,
+                },
+                # ... nor rate limits
+                {
+                    "id": "ci4",
+                    "name": "CI exempt path",
+                    "enabled": True,
+                    "site": "",
+                    "path": "/.well-known/rl/",
+                    "match": "prefix",
+                    "methods": [],
+                    "count_static": True,
                     "limit": 10,
                     "window": 60,
                     "action": "block",

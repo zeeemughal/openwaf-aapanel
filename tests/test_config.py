@@ -15,7 +15,9 @@ def test_defaults_are_safe():
 def test_merge_keeps_defaults_for_missing_keys():
     cfg = config.merge({"mode": "block", "country": {"mode": "block", "list": ["CN"]}})
     assert cfg["mode"] == "block" and cfg["paranoia"] == 1
-    assert cfg["country"]["exempt_paths"] == ["/.well-known/"]  # merged dict keeps default sub-keys
+    assert cfg["country"] == {"mode": "block", "list": ["CN"]}
+    assert cfg["anon"]["categories"]["tor"] == "off"  # merged dict keeps default sub-keys
+    assert cfg["network_exempt_paths"] == ["/.well-known/"]
 
 
 def test_migrate_v10_cc_to_rate_rules(tmp_path):
@@ -88,3 +90,45 @@ def test_migrate_v14_to_v15_geo_source(tmp_path, monkeypatch):
     cfg = config.merge({"geo_source": "user"})
     config.migrate(cfg, {"geo_source": "user", "body_nofiles_limit_mb": 1})
     assert cfg["geo_source"] == "user"
+
+
+def test_new_install_default_exempt_paths():
+    cfg = config.load("/nonexistent/config.json")
+    assert cfg["network_exempt_paths"] == ["/.well-known/"] and "exempt_paths" not in cfg["country"]
+
+
+def test_migrate_v160_country_exempt_paths(tmp_path):
+    """1.6.0 -> 1.6.1: country.exempt_paths becomes the shared network_exempt_paths; the old key is removed."""
+    p = tmp_path / "config.json"
+
+    def load(user):
+        p.write_text(json.dumps(user))
+        return config.load(str(p)), json.loads(p.read_text())
+
+    # a 1.6.0 install with the default list keeps /.well-known/ (now also for Tor / VPN / datacenter)
+    cfg, saved = load({"enabled": True, "country": {"mode": "allow", "list": ["GB"], "exempt_paths": ["/.well-known/"]}})
+    assert cfg["network_exempt_paths"] == ["/.well-known/"] and "exempt_paths" not in cfg["country"]
+    assert saved["network_exempt_paths"] == ["/.well-known/"] and "exempt_paths" not in saved["country"]  # persisted
+    assert cfg["country"] == {"mode": "allow", "list": ["GB"]}
+    # own entries are kept (normalised the way the rules always compared them); direct-IP blocking (on by default)
+    # always exempted /.well-known/, so it stays exempt
+    cfg, _ = load({"country": {"mode": "block", "list": ["CN"], "exempt_paths": ["/api/hook", "/x//y/", "/api/hook"]}})
+    assert cfg["network_exempt_paths"] == ["/api/hook", "/x/y/", "/.well-known/"]
+    # ... unless direct-IP blocking is off: an emptied list stays empty (and the overview warns)
+    cfg, _ = load({"block_direct_ip": False, "country": {"mode": "block", "list": ["CN"], "exempt_paths": []}})
+    assert cfg["network_exempt_paths"] == []
+    # entries the panel refuses now are dropped and listed: a country-only "/" must not switch off the network and
+    # bare-IP rules site-wide
+    cfg, saved = load({"country": {"mode": "block", "list": ["CN"], "exempt_paths": ["/", "/a;b/", "/ok/"]}})
+    assert cfg["network_exempt_paths"] == ["/ok/", "/.well-known/"] and cfg["exempt_paths_dropped"] == ["/", "/a;b/"]
+    assert saved["exempt_paths_dropped"] == ["/", "/a;b/"]
+    cfg, _ = load({"block_direct_ip": False, "country": {"mode": "block", "list": ["CN"], "exempt_paths": ["/"]}})
+    assert cfg["network_exempt_paths"] == [] and cfg["exempt_paths_dropped"] == ["/"]
+    # 1.6.0 install that never saved a country section: the old default applied
+    cfg, _ = load({"enabled": True})
+    assert cfg["network_exempt_paths"] == ["/.well-known/"]
+    # already migrated: an explicit empty list is a choice and is kept; a stray old key is dropped
+    cfg, saved = load({"network_exempt_paths": [], "country": {"mode": "off", "list": [], "exempt_paths": ["/x/"]}})
+    assert cfg["network_exempt_paths"] == [] and "exempt_paths" not in saved["country"]
+    done = {"geo_source": "user", "body_nofiles_limit_mb": 1, "network_exempt_paths": ["/a/"], "country": {"mode": "off"}}
+    assert config.migrate(config.merge(done), done) is False  # nothing left to migrate

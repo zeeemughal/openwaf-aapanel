@@ -102,7 +102,7 @@ def test_incomplete_download_is_rejected(clean_geo, monkeypatch):
 )
 def test_database_update_reapplies_when_any_country_rule_is_active(monkeypatch, country, country_sites, applied):
     calls = []
-    cfg = dict(config.defaults(), country=dict(country, exempt_paths=[]), country_sites=country_sites)
+    cfg = dict(config.defaults(), country=dict(country), network_exempt_paths=[], country_sites=country_sites)
     monkeypatch.setattr(config, "load", lambda: cfg)
     monkeypatch.setattr(panel, "sites", lambda: {"a.org": {"domains": ["a.org"]}, "b.org": {"domains": ["b.org"]}})
     monkeypatch.setattr(engine, "apply", lambda c, s=None: calls.append(c) or {"status": True, "msg": "ok"})

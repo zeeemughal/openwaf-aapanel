@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Country rules: global rule + per-site settings with inheritance ("inherit plus changes").
 
-Global rule  cfg["country"]       = {"mode": "off|block|allow", "list": [...], "exempt_paths": [...]}
+Global rule  cfg["country"]       = {"mode": "off|block|allow", "list": [...]}  (exempt paths: exempt.py)
 Per site     cfg["country_sites"] = {site: {"setting": ..., ...}}
 
   setting "default"  follow the global rule (also used when a site has no entry)

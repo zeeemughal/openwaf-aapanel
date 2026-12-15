@@ -12,7 +12,9 @@ import shutil
 import time
 
 from . import paths
-from .util import FileLock, LockTimeout, to_int, write_json_atomic
+from .exempt import DEFAULT as DEFAULT_EXEMPT_PATHS
+from .exempt import check_one as check_exempt_path
+from .util import FileLock, LockTimeout, norm_path, to_int, write_json_atomic
 from .validate import RATE_WINDOWS
 
 LOG = logging.getLogger("openwaf.config")
@@ -117,7 +119,7 @@ DEFAULTS = {
     "categories": dict((c[0], c[0] != "leakage") for c in CATEGORIES),
     "ip_allow": [],
     "ip_block": [],
-    "country": {"mode": "off", "list": [], "exempt_paths": ["/.well-known/"]},
+    "country": {"mode": "off", "list": []},
     "country_sites": {},  # per-site country settings, see countries.py
     "url_allow": [],
     "rate_rules": [DEFAULT_RATE_RULE],
@@ -130,6 +132,8 @@ DEFAULTS = {
     "log_lowscore": False,
     "auto_rebuild": True,  # rebuild the module automatically after Apache is reinstalled/upgraded
     "block_direct_ip": True,  # reject requests to the server's IP address / without a Host header (scanners)
+    # paths that skip the country, Tor / VPN / datacenter and direct-IP rules (see exempt.py)
+    "network_exempt_paths": list(DEFAULT_EXEMPT_PATHS),
     "geo_source": "user",  # country database: user (ip-location-db user-country, daily) | dbip (DB-IP Lite, monthly)
     # anonymous networks (see anon.py): per category off|monitor|block, optional exemptions, scope
     "anon": {
@@ -184,8 +188,36 @@ def migrate(cfg: dict, user: dict | None) -> bool:
     so country rules do not change after an upgrade until the owner switches.
     v1.5 -> v1.6: request bodies over the limits are rejected instead of partly inspected; an install that still has the
     old default body limit (12 MB) gets the new default, so uploads that passed before keep passing.
+    v1.6.0 -> v1.6.1: the country-only country.exempt_paths become network_exempt_paths, shared by the country,
+    Tor / VPN / datacenter and direct-IP rules. The direct-IP rule always exempted /.well-known/, so it is kept in the
+    list when direct-IP blocking is on (otherwise IP certificates would stop renewing). Entries the panel would refuse
+    now (e.g. "/", which would switch off the network and bare-IP rules site-wide) are dropped, logged and listed in
+    exempt_paths_dropped (shown in the panel until the list is saved again).
     """
     changed = "cc" in cfg or any("cc_limit" in sc for sc in (cfg.get("sites") or {}).values())
+    old_exempt = (cfg.get("country") or {}).pop("exempt_paths", None)
+    if old_exempt is not None:
+        changed = True
+    if user and "network_exempt_paths" not in user:
+        if old_exempt is None:  # no country section saved: the old default applied
+            old_exempt = list(DEFAULT_EXEMPT_PATHS)
+        moved: list = []
+        dropped: list = []
+        for raw in old_exempt if isinstance(old_exempt, list) else []:
+            p = norm_path(str(raw).strip()) if str(raw).strip() else ""
+            if not p or p in moved:
+                continue
+            if check_exempt_path(p):
+                dropped.append(str(raw))
+                LOG.warning("country exempt path %r not migrated: %s", raw, check_exempt_path(p))
+                continue
+            moved.append(p)
+        if dropped:
+            cfg["exempt_paths_dropped"] = dropped
+        if cfg.get("block_direct_ip", True) and "/.well-known/" not in moved and "/.well-known" not in moved:
+            moved.append("/.well-known/")
+        cfg["network_exempt_paths"] = moved
+        changed = True
     if user and "geo_source" not in user:
         if os.path.exists(os.path.join(paths.STATE_DIR, "geo_version")):
             cfg["geo_source"] = "dbip"

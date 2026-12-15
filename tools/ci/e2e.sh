@@ -92,6 +92,23 @@ for s in site-a site-b site-c site-d; do
 VH
     sudo a2ensite -q $s >/dev/null
 done
+# a front controller (every unknown URL runs the "application", like WordPress / Laravel): the exempt paths must not
+# open it to blocked sources with a query string, a body or another method. Monitor mode, so every 403 there comes from
+# the plugin's country / network rules, not from the OWASP rules
+sudo mkdir -p /var/www/site-fc && echo app | sudo tee /var/www/site-fc/index.html >/dev/null
+sudo tee /etc/apache2/sites-available/site-fc.conf >/dev/null <<VH
+<VirtualHost *:80>
+    ServerName site-fc.test
+    DocumentRoot /var/www/site-fc
+    FallbackResource /index.html
+</VirtualHost>
+VH
+sudo a2ensite -q site-fc >/dev/null
+# a Let's Encrypt HTTP-01 token on every site and on the default host (bare-IP requests)
+for d in /var/www/site-a /var/www/site-b /var/www/html; do
+    sudo mkdir -p $d/.well-known/acme-challenge $d/.well-known/rl
+    echo tok | sudo tee $d/.well-known/acme-challenge/tok $d/.well-known/rl/index.html $d/hook $d/hookx >/dev/null
+done
 sudo apache2ctl -t
 sudo systemctl restart apache2
 
@@ -162,6 +179,67 @@ check "path: Off site, //wp-admin/"    403 "${P[@]}" -H 'Host: site-c.test' "htt
 check "path: Off site, /%77p-admin/"   403 "${P[@]}" -H 'Host: site-c.test' "http://127.0.0.1/%77p-admin/"
 check "path: allowlist /healthz/../ no bypass" 403 "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/healthz/../?$SQLI"
 refused "path: allowlist /healthz%2f..%2f no bypass" "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/healthz%2f..%2f?$SQLI"
+# shared exempt paths (network_exempt_paths = /.well-known/): skip the country, Tor / VPN / datacenter and direct-IP
+# rules - and nothing else. Sources: country XA .4, Tor .10, VPN .11, direct IP (.9 with Host = IP).
+ACME=/.well-known/acme-challenge/tok
+check "exempt: country XA reaches $ACME"  200 --interface 127.0.0.4 -H 'Host: site-a.test' "http://127.0.0.1$ACME"
+check "exempt: Tor reaches $ACME"         200 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1$ACME"
+check "exempt: VPN reaches $ACME"         200 --interface 127.0.0.11 -H 'Host: site-a.test' "http://127.0.0.1$ACME"
+check "exempt: Tor on a Monitor site"     200 --interface 127.0.0.10 -H 'Host: site-b.test' "http://127.0.0.1$ACME"
+check "exempt: bare IP reaches $ACME"     200 --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1$ACME"
+check "exempt: Tor elsewhere still blocked" 403 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1/index.html"
+check "exempt: IP block list still applies" 403 --interface 127.0.0.2 -H 'Host: site-a.test' "http://127.0.0.1$ACME"
+check "exempt: access rule still applies" 403 --interface 127.0.0.14 -H 'Host: site-a.test' "http://127.0.0.1$ACME"
+check "exempt: OWASP rules still apply (Tor)" 403 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1$ACME?$SQLI"
+check "exempt: OWASP rules still apply (country)" 403 --interface 127.0.0.4 -H 'Host: site-a.test' "http://127.0.0.1$ACME?$SQLI"
+codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' --interface 127.0.0.10 -H 'Host: site-a.test' http://127.0.0.1/.well-known/rl/)"; done
+case "$codes" in *429) echo "PASS  exempt: rate limit still applies";; *) echo "FAIL  exempt: rate limit skipped:$codes"; fail=1;; esac
+# path confusion must not widen the exemption, for every family (1.5.x bypass shapes); 403 = the family's rule denied
+for src in "country|--interface 127.0.0.4|site-a.test" "tor|--interface 127.0.0.10|site-a.test" \
+    "vpn|--interface 127.0.0.11|site-a.test" "tor-monitor-site|--interface 127.0.0.10|site-b.test" \
+    "bare-ip|--interface 127.0.0.9|10.1.2.3"; do
+    IFS='|' read -r fam iface host <<<"$src"
+    read -ra I <<<"$iface"
+    for u in "/.well-known/../index.html" "/.well-known/%2e%2e/index.html" "/.well-known/%2E%2E/index.html" \
+        "/.well-known/.%2e/index.html" "/.well-known/./../index.html" "//.well-known/../index.html" \
+        "/.well-known/acme-challenge/%2e%2e/%2e%2e/index.html" "/.well-known;/../index.html" \
+        "/.WELL-KNOWN/acme-challenge/tok" "/.Well-Known/acme-challenge/tok" "/.well-known" "/.well-knownx/" \
+        "/x/.well-known/acme-challenge/tok" "/index.html?/.well-known/" "/.well-known/..%5cindex.html" \
+        '/.well-known/..\index.html' '/.well-known/acme-challenge/a\b'; do
+        check "confusion [$fam]: $u" 403 "${P[@]}" "${I[@]}" -H "Host: $host" "http://127.0.0.1$u"
+    done
+    # %2f: Apache refuses it (AllowEncodedSlashes Off) or the rule denies it
+    refused "confusion [$fam]: %2f" "${P[@]}" "${I[@]}" -H "Host: $host" "http://127.0.0.1/.well-known%2f..%2findex.html"
+done
+# only a plain validation fetch skips: GET/HEAD, no query string (not even "?"), no body - on a front controller too
+FC=(-H 'Host: site-fc.test')
+check "front controller: clean IP reaches the app" 200 "${FC[@]}" "http://127.0.0.1/.well-known/x?rest_route=/wp/v2/users"
+for src in "tor|127.0.0.10" "vpn+datacenter|127.0.0.11" "country|127.0.0.4"; do
+    IFS='|' read -r fam ip <<<"$src"
+    I=(--interface "$ip")
+    check "plain [$fam]: GET exempt path"          200 "${I[@]}" "${FC[@]}" "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: HEAD exempt path"         200 "${I[@]}" "${FC[@]}" -I "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: GET ?rest_route="         403 "${I[@]}" "${FC[@]}" "http://127.0.0.1/.well-known/x?rest_route=/wp/v2/users"
+    check "plain [$fam]: GET acme?a"               403 "${I[@]}" "${FC[@]}" "http://127.0.0.1/.well-known/acme-challenge/x?a"
+    check "plain [$fam]: GET acme? (empty query)"  403 "${I[@]}" "${FC[@]}" "http://127.0.0.1/.well-known/acme-challenge/x?"
+    check "plain [$fam]: POST exempt path"         403 "${I[@]}" "${FC[@]}" -X POST -d a=b "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: POST without body"        403 "${I[@]}" "${FC[@]}" -X POST "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: OPTIONS exempt path"      403 "${I[@]}" "${FC[@]}" -X OPTIONS "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: GET with a body"          403 "${I[@]}" "${FC[@]}" -X GET -d a=b "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: GET chunked"              403 "${I[@]}" "${FC[@]}" -X GET -H 'Transfer-Encoding: chunked' -d a=b "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: GET Content-Length: 0"    200 "${I[@]}" "${FC[@]}" -H 'Content-Length: 0' "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: acme with ;"              403 "${I[@]}" "${FC[@]}" "http://127.0.0.1/.well-known/acme-challenge/x;a=b"
+done
+B=(--interface 127.0.0.9 -H 'Host: 10.1.2.3')
+check "plain [bare-ip]: GET acme"              200 "${B[@]}" "http://127.0.0.1$ACME"
+check "plain [bare-ip]: HEAD acme"             200 "${B[@]}" -I "http://127.0.0.1$ACME"
+check "plain [bare-ip]: GET ?rest_route="      403 "${B[@]}" "http://127.0.0.1$ACME?rest_route=/wp/v2/users"
+check "plain [bare-ip]: GET acme? (empty)"     403 "${B[@]}" "http://127.0.0.1$ACME?"
+check "plain [bare-ip]: POST acme"             403 "${B[@]}" -X POST -d a=b "http://127.0.0.1$ACME"
+# an entry without a trailing slash covers whole segments only (/hook, /hook/x - never /hookx)
+check "exempt: /hook (no trailing slash)"   200 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1/hook"
+check "exempt: /hookx is not /hook"         403 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1/hookx"
+check "exempt: /hook on bare IP"            200 --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1/hook"
 check "threshold 25: one SQLi passes"  200 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI"
 check "threshold: site-d blocks 2 attacks" 403 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI&x=%3Cscript%3Ealert(1)%3C/script%3E"
 codes=""; for _ in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/rl/)"; done

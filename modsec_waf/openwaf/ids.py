@@ -17,6 +17,7 @@ class IdRange(NamedTuple):
 # in id order (the order of the generated sections is documented in generator.generate)
 RANGES = {
     "mode": IdRange(4100000, 4100001, 4100002, "protection mode (global)"),
+    "exempt": IdRange(4100000, 4100010, 4100012, "exempt paths: is this a plain validation fetch?"),
     "ip_allow": IdRange(4100000, 4100100, 4100100, "IP allow list"),
     "ip_block": IdRange(4100000, 4100110, 4100110, "IP block list"),
     "direct_ip": IdRange(4100000, 4100120, 4100123, "direct IP access"),
@@ -25,7 +26,7 @@ RANGES = {
     "url_allow": IdRange(4102000, 4102001, 4102999, "URL allowlist entries"),
     "exclusions": IdRange(4103000, 4103001, 4103999, "site / URL scoped exclusions"),
     "rate": IdRange(4104000, 4104001, 4104999, "rate limiting (4104001-003 shared, then 10 ids per rule)"),
-    "country_exempt": IdRange(4105000, 4105001, 4105099, "country exempt paths"),
+    "country_exempt": IdRange(4105000, 4105001, 4105099, "country: exempt paths (network_exempt_paths)"),
     "country_sites": IdRange(4105000, 4105100, 4105589, "sites with their own country rule (selectors)"),
     "country_skip": IdRange(4105000, 4105590, 4105590, "country: skip the global rule for those sites"),
     "country_lists": IdRange(4105000, 4105601, 4105899, "distinct per-site country lists"),

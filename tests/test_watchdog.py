@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Watchdog decisions with the Apache/engine side mocked out."""
 
+import json
+
 import pytest
 
-from openwaf import config, engine, panel, paths, watchdog
+from openwaf import VERSION, config, engine, panel, paths, watchdog
 
 
 @pytest.fixture
@@ -59,6 +61,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(watchdog, "_start_rebuild", rebuild)
     inc.write_text("x")
     w["inc"] = inc
+    (state / "engine.json").write_text(json.dumps({"applied_version": VERSION}))  # already applied by this version
     return w
 
 
@@ -143,3 +146,19 @@ def test_monitor_deadline_switches_to_protection(env, monkeypatch):
     monkeypatch.setattr(config, "save", lambda c: saved.append(c["mode"]))
     st = watchdog.run(now=1000)
     assert saved == ["block"] and env["applied"] >= 1 and st["monitor_switched"]["what"] == ["global"]
+
+
+def test_plugin_upgrade_reapplies_once(env):
+    """An upgrade only replaces the plugin files: the watchdog regenerates the rules once with the new generator
+    (e.g. 1.6.1's exempt paths for the Tor / VPN / datacenter rules), not only at the next settings change."""
+    with open(paths.ENGINE_STATE, "w") as f:
+        json.dump({"applied_version": "1.6.0"}, f)
+    st = watchdog.run(now=1000)
+    assert env["applied"] == 1 and st["applied_version"] == VERSION
+    watchdog.run(now=1060)
+    assert env["applied"] == 1  # once
+    env["enabled"] = False
+    with open(paths.ENGINE_STATE, "w") as f:
+        json.dump({}, f)
+    watchdog.run(now=1120)
+    assert env["applied"] == 1  # WAF off: nothing to regenerate

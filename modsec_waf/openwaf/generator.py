@@ -13,13 +13,12 @@ generate().
 from __future__ import annotations
 
 import re
-from urllib.parse import unquote_plus
 
-from . import countries
+from . import countries, exempt
 from .config import CATEGORIES
 from .ids import rule_id
 from .rules import MAX_ACCESS_RULES, MAX_RATE_RULES
-from .util import esc, rx_escape
+from .util import esc, norm_path, rx_escape
 from .validate import DOMAIN_RE
 
 ALWAYS_FILES_PRE = [
@@ -59,22 +58,6 @@ def _version_at_least(cur, want):
         return False
 
 
-def norm_path(path: str) -> str:
-    """A configured path as REQUEST_FILENAME looks after t:urlDecodeUni,t:normalizePath: decoded, no //, /./ or /../."""
-    p = unquote_plus(path)
-    segs: list = []
-    for seg in p.split("/"):
-        if seg in ("", "."):
-            continue
-        if seg == "..":
-            if segs:
-                segs.pop()
-            continue
-        segs.append(seg)
-    out = "/" + "/".join(segs)
-    return out + "/" if p.endswith("/") and out != "/" else out
-
-
 def url_op(match: str | None, url: str, enforce: bool = False) -> tuple:
     """(operator, transformations) for matching REQUEST_FILENAME against a configured path.
 
@@ -101,6 +84,42 @@ def chain(rid: int, conds: list, first: str, last: str = "") -> list:
         acts = [f"id:{rid}", "phase:1", tf, first, tail] if k == 0 else [tf, tail]
         out.append('{}SecRule {} "{}" "{}"'.format("    " if k else "", var, op, ",".join(a for a in acts if a)))
     return out
+
+
+def exempt_request_rules(cfg: dict) -> list:
+    """tx.modsec_waf_exempt=1 for a plain validation fetch of an exempt path (cfg["network_exempt_paths"], see
+    exempt.py): path match (case-sensitive, decoded and normalised like every path match), GET/HEAD, no "?" in the
+    request line, no Transfer-Encoding, Content-Length absent or 0. Runs before the direct-IP rules."""
+    rx = exempt.rx(cfg.get("network_exempt_paths"))
+    if not rx:
+        return []
+    return [
+        f'SecAction "id:{rule_id("exempt", 10)},phase:1,t:none,pass,nolog,setvar:tx.modsec_waf_exempt=0"',
+        *chain(
+            rule_id("exempt", 11),
+            [
+                ("REQUEST_FILENAME", "@rx " + esc(rx), PATH_TF),
+                ("REQUEST_METHOD", "@rx ^(?:GET|HEAD)$", "t:none"),
+                ("REQUEST_LINE", "!@contains ?", "t:none"),
+                ("&REQUEST_HEADERS:Transfer-Encoding", "@eq 0", "t:none"),
+            ],
+            "pass,nolog",
+            "setvar:tx.modsec_waf_exempt=1",
+        ),
+        *chain(
+            rule_id("exempt", 12),
+            [("REQUEST_HEADERS:Content-Length", "!@rx ^0*$", "t:none")],
+            "pass,nolog,setvar:tx.modsec_waf_exempt=0",
+        ),
+    ]
+
+
+def exempt_skip(rid: int, cfg: dict, end_marker: str) -> list:
+    """The shared exempt-path skip: jumps to `end_marker` only, i.e. past the one rule block it opens (country,
+    Tor / VPN / datacenter or direct IP) - never past anything else. See exempt_request_rules."""
+    if not exempt.rx(cfg.get("network_exempt_paths")):
+        return []
+    return chain(rid, [("TX:MODSEC_WAF_EXEMPT", "@eq 1", "t:none")], f"pass,nolog,skipAfter:{end_marker}")
 
 
 def label(name: str) -> str:
@@ -189,8 +208,12 @@ def anon_rules(cfg: dict, sites: dict, ctx: dict) -> list:
     out = ["SecMarker MODSEC_WAF_ANON_BEGIN"]
     skip = "pass,nolog,skipAfter:MODSEC_WAF_ANON_END"
     n = 0
-    exempt = [name for name in (a.get("exempt_sites") or []) if name in sites]
-    rx = site_rx([d for name in exempt for d in sites[name].get("domains", [])]) if exempt else None
+    ex = exempt_skip(rule_id("anon_skip", n + 1), cfg, "MODSEC_WAF_ANON_END")
+    if ex:
+        n += 1
+        out += ex
+    ex_sites = [name for name in (a.get("exempt_sites") or []) if name in sites]
+    rx = site_rx([d for name in ex_sites for d in sites[name].get("domains", [])]) if ex_sites else None
     if rx:
         n += 1
         out += chain(rule_id("anon_skip", n), [("SERVER_NAME", "@rx " + esc(rx), "t:none,t:lowercase")], skip)
@@ -421,8 +444,7 @@ def country_rules(cfg: dict, sites: dict, conf_dir: str, deny: int, gmode: str, 
         return []
     skip = "pass,nolog,skipAfter:MODSEC_WAF_COUNTRY_END"
     p = ["SecMarker MODSEC_WAF_COUNTRY_BEGIN"]
-    for i, path in enumerate(cfg["country"].get("exempt_paths") or [], start=1):
-        p += chain(rule_id("country_exempt", i), [("REQUEST_FILENAME", "@beginsWith " + esc(norm_path(path)), PATH_TF)], skip)
+    p += exempt_skip(rule_id("country_exempt", 1), cfg, "MODSEC_WAF_COUNTRY_END")
     if site_group:
         p.append(f'SecAction "id:{rule_id("country_sites", 100)},phase:1,t:none,pass,nolog,setvar:tx.modsec_waf_geo=0"')
         for i, name in enumerate(sorted(site_group), start=1):
@@ -455,7 +477,7 @@ def country_rules(cfg: dict, sites: dict, conf_dir: str, deny: int, gmode: str, 
 
 def direct_ip_rules(cfg: dict, deny: int) -> list:
     """Host header missing or a bare IP address (scanners). Requests from the server itself, the global allow list
-    (earlier) and /.well-known/ are not affected. Enforced in Monitor mode too."""
+    (earlier) and the exempt paths (network_exempt_paths) are not affected. Enforced in Monitor mode too."""
     if not cfg.get("block_direct_ip", True):
         return []
     skip = "pass,nolog,skipAfter:MODSEC_WAF_DIRECTIP_END"
@@ -463,7 +485,7 @@ def direct_ip_rules(cfg: dict, deny: int) -> list:
     return [
         "SecMarker MODSEC_WAF_DIRECTIP_BEGIN",
         *chain(rule_id("direct_ip", 120), [("REMOTE_ADDR", "@ipMatch 127.0.0.1,::1", "t:none")], skip),
-        *chain(rule_id("direct_ip", 121), [("REQUEST_FILENAME", "@beginsWith /.well-known/", PATH_TF)], skip),
+        *exempt_skip(rule_id("direct_ip", 121), cfg, "MODSEC_WAF_DIRECTIP_END"),
         *chain(
             rule_id("direct_ip", 122),
             [("&REQUEST_HEADERS:Host", "@eq 0", "t:none")],
@@ -556,6 +578,7 @@ def generate(cfg: dict, sites: dict, ctx: dict) -> dict:
       3. direct IP access                          4. URL allowlist
       5. sites switched off                        6. global IP block list
       7. country rules                             8. anonymous networks (Tor / VPN / datacenter)
+    The exempt paths (network_exempt_paths) skip only 3, 7 and 8, each inside its own block.
       9. rate limiting                             10. protection mode / paranoia, global then per site
       11. site / URL scoped exclusions
     """
@@ -576,6 +599,7 @@ def generate(cfg: dict, sites: dict, ctx: dict) -> dict:
         cond = ("REMOTE_ADDR", f"@ipMatchFromFile {conf_dir}/ip_allow.txt", "t:none")
         p += chain(rule_id("ip_allow", 100), [cond], "allow,nolog", "ctl:ruleEngine=Off")
     p += access_rules(cfg, sites, conf_dir, files)
+    p += exempt_request_rules(cfg)
     p += direct_ip_rules(cfg, deny)
     for i, u in enumerate(cfg["url_allow"], start=1):
         p += url_rule(rule_id("url_allow", i), u, "allow", "ctl:ruleEngine=Off", sites)

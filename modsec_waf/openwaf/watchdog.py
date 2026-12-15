@@ -7,6 +7,8 @@ Runs every minute from cron (lib/watchdog.py):
                                               then rebuild the module against the new Apache
   * include file gone while enabled        -> re-apply the configuration
   * after a successful rebuild             -> re-apply (re-attach) and clear the problem
+  * plugin upgraded (new VERSION)          -> re-apply once, so the new rule generator takes effect at once
+                                              (not only at the next settings change or daily list update)
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from __future__ import annotations
 import os
 import time
 
-from . import config, engine, panel, paths
+from . import VERSION, config, engine, panel, paths
 from .util import LockTimeout, read_json
 
 REBUILD_EVERY = 1800  # seconds between automatic rebuild attempts
@@ -110,9 +112,13 @@ def _run(now=None):
             sites_changed = sites_sig is not None and st.get("sites_sig") not in (None, sites_sig)
             if sites_sig is not None:
                 st["sites_sig"] = sites_sig
-            if st.get("problem") or not os.path.exists(paths.INCLUDE_FILE) or sites_changed:
+            upgraded = st.get("applied_version") != VERSION
+            if st.get("problem") or not os.path.exists(paths.INCLUDE_FILE) or sites_changed or upgraded:
                 r = engine.apply(cfg)
                 if r.get("status"):
+                    if upgraded:
+                        panel.write_log(f"Watchdog: configuration regenerated for OpenWAF {VERSION}")
+                        st["applied_version"] = VERSION
                     if st.get("problem"):
                         panel.write_log("Watchdog: protection restored")
                         st["recovered"] = now
