@@ -3,6 +3,69 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.7.0] - 2026-12-15
+
+### Security
+- Paths in rules (URL allowlist, exclusions, access and rate rules) are compared after URL-decoding, so an encoded
+  control character (`%0a`, `%0d`, `%00`, ...) would have become a line break inside the generated rule. Such paths are
+  refused when saved, and the rule generator refuses them as well (the apply fails and the previous configuration
+  stays). Matters most for *Exclude field*, which takes the path from a request: only plain paths (no %-encoding,
+  `//`, `/./`, `/../`) are taken over.
+- **Rule ids and tags are read only from ModSecurity's own part of a log message.** ModSecurity writes argument names
+  unescaped into the message text, so a client could send a parameter named like `a"b[id "4100123"][tag
+  "modsec_waf/direct-ip"]x` and its blocked attack was filed as a direct-IP denial (and, with summarising on, folded
+  into one row). The id, tags, severity and message now come only from the metadata after the last `[file "...`, which
+  ModSecurity escapes; such names are also never offered by *Exclude field*.
+- The VPN & Datacenter path scope refuses encoded control characters like the other path settings.
+
+### Added
+- **Preview before switching to Block.** Before a change that blocks more - Protection mode globally or for one site,
+  a country rule, a VPN & Datacenter type set to *Block*, direct-IP blocking switched on - a dialog shows what the last
+  1-30 days would have looked like: requests and client IPs by rule, top IPs and paths, and warnings for certificate
+  validation paths (Let's Encrypt), **likely real users** (clients with mostly successful traffic, e.g. staff on a VPN)
+  and admin / login paths. Protection mode is previewed from the attack log (*Let through* events); the country, network
+  and direct-IP rules - which have no events while they are off - from the sites' access logs, each client IP checked
+  against the country database and the downloaded lists, following the plugin's rule order, exempt paths and
+  allowances. The access logs are read like every file root reads from a web-user directory (no symlinks or hard
+  links), only their newest 64 MB (128 MB in all, aggregated while reading), and the preview says which period they
+  really cover. At most 200,000 distinct requests are evaluated per preview (anything beyond is reported as not
+  evaluated), and only one preview runs at a time. Per-site country rules have no preview yet.
+- **Matched field per event and *Exclude field*.** The field each OWASP rule matched (e.g. `ARGS:comment`) is stored
+  with the event - only the name, never the value - and shown in Attack Logs. *Exclude field* in the event details
+  proposes an exclusion of that field from exactly the rules that matched it, on that exact path and (optionally) site,
+  with the generated rule and its effect on the last 30 days (events touched, and how many would have stayed under the
+  threshold). Field names come from the request: only plain names (letters, digits, `_ - . [ ]`, no `/`, which
+  ModSecurity would read as a regular expression) are stored and offered; the name is taken from ModSecurity's own
+  "at ARGS:x" wording, or for libinjection rules from the first "found within" of the log data, never from the
+  matched value.
+- **Slow requests:** the WAF processing time of every logged request (the audit log stopwatch, phases 1-5) is stored;
+  Attack Logs → *Slow requests* lists the slowest paths and rules and sorts the events by it. It is the time
+  ModSecurity spent, not the response time of the site, and only logged requests have it (the full request duration
+  would need `%D` in aaPanel's access-log format, which the plugin leaves alone). CSV export has the new columns.
+- **Summarise list denials** (Settings, off by default): country, direct-IP and Tor / VPN / datacenter denials can be
+  stored as one row per IP, rule and site per hour with a counter (`×N`), with the first request's details. Statistics,
+  charts and top lists add up the counters, so they still count every request. A summarised row keeps its first five
+  paths with their counts (the rest as "other paths"), so *Top targeted URLs* and search still find them.
+- The Overview warns when Monitor mode has no end date (globally or for a site).
+
+### Changed
+- **Attack first, lists as tags.** When a list rule only logged (e.g. VPN or Datacenter in Monitor) and the OWASP rules
+  scored the same request over the threshold, the event's type was the list (*VPN*); it is now the attack (*XSS*), and
+  the list is shown as a tag. A new **Networks** filter in Attack Logs finds both. A single OWASP match below the
+  threshold does not change the label.
+- **One daily update for the country database and the network lists** (`lib/lists.py`, 04:23) instead of two cron jobs
+  that each reloaded Apache: the configuration is re-applied once, and only when a list that is in use changed (an
+  unchanged network list is no longer rewritten). A re-apply that was skipped (busy) or failed is retried by the next
+  run. The *Update now* buttons work as before.
+
+### Upgrade notes
+- Run `bash install.sh install` in the plugin directory after copying the files (as for every release) so the cron
+  file gets the single daily job; until then the old two jobs keep working.
+- The events database gets new columns on first use. The collector then re-labels existing events (attack first,
+  network tags, matched fields) in batches of 5,000 per minute; their result (blocked / let through) is kept as it
+  was. Events from before 1.7 have no WAF time.
+- Summarising is off: nothing changes in what is logged until you switch it on.
+
 ## [1.6.1] - 2026-12-15
 
 ### Fixed

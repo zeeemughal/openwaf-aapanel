@@ -9,6 +9,7 @@ Sources (downloaded by each server, never bundled):
   relay       Apple iCloud Private Relay egress ranges (exemption)
 
   anon.py update [--log FILE]   download all lists (keeps the old file when a download fails), then re-apply the config
+                                (the daily cron runs lib/lists.py instead: country database + these lists, one re-apply)
 """
 
 from __future__ import annotations
@@ -120,7 +121,8 @@ def _fetch(url):
     return http_get(url, timeout=120)[0].decode("utf-8", "replace")
 
 
-def update_one(name: str) -> int:
+def update_one(name: str) -> tuple:
+    """Download one list. Returns (entries, changed): an unchanged list is not rewritten."""
     src = SOURCES[name]
     entries = []
     for url in src["urls"]:
@@ -128,21 +130,31 @@ def update_one(name: str) -> int:
     if len(entries) < MIN_ENTRIES.get(name, 1):
         raise RuntimeError(f"{name}: only {len(entries)} entries - keeping the previous list")
     entries = merge(entries)
+    text = "".join(e + "\n" for e in entries)
+    try:
+        with open(path(name)) as f:
+            if f.read() == text:
+                return len(entries), False
+    except OSError:
+        pass
     os.makedirs(paths.ANON_DIR, exist_ok=True)
     tmp = path(name) + ".tmp"
     with open(tmp, "w") as f:
-        f.write("".join(e + "\n" for e in entries))
+        f.write(text)
     os.chmod(tmp, 0o644)
     os.rename(tmp, path(name))
-    return len(entries)
+    return len(entries), True
 
 
-def update(names: list | None = None) -> dict:
+def update(names: list | None = None, changed: list | None = None) -> dict:
+    """Download the lists; names of lists whose content changed are appended to `changed`."""
     ok = {}
     for name in names or SOURCES:
         try:
-            ok[name] = update_one(name)
-            log(f"{name}: {ok[name]} entries")
+            ok[name], diff = update_one(name)
+            log("{}: {} entries{}".format(name, ok[name], "" if diff else " (unchanged)"))
+            if diff and changed is not None:
+                changed.append(name)
         except Exception as e:
             log(f"ERROR {name}: {e}")
     st = status()

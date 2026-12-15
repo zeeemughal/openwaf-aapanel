@@ -64,7 +64,7 @@ def overview(args, cfg: dict, sites: dict, db: sqlite3.Connection | None = None)
             w += f" AND site IN ({_in(len(hosts))})"
             pr = pr + tuple(hosts)
         sel = "action IN ('blocked','server','monitored')"
-        totals = dict((r[0], r[1]) for r in q(f"SELECT action, COUNT(*) FROM events WHERE {w} GROUP BY action", pr))
+        totals = dict((r[0], r[1]) for r in q(f"SELECT action, SUM(hits) FROM events WHERE {w} GROUP BY action", pr))
         uniq = q(f"SELECT COUNT(DISTINCT ip) FROM events WHERE {w} AND {sel}", pr)[0][0]
         fmt = "%Y-%m-%d %H:00" if gran == "hour" else "%Y-%m-%d"
         step = 3600 if gran == "hour" else 86400
@@ -74,16 +74,16 @@ def overview(args, cfg: dict, sites: dict, db: sqlite3.Connection | None = None)
             buckets.append(time.strftime(fmt, time.localtime(t)))
             t += step
         series: dict = {"blocked": {}, "monitored": {}}
-        for ts, action in q(f"SELECT ts, action FROM events WHERE {w} AND {sel}", pr):
+        for ts, action, hits in q(f"SELECT ts, action, hits FROM events WHERE {w} AND {sel}", pr):
             k = time.strftime(fmt, time.localtime(ts))
             a = "blocked" if action == "server" else action
-            series[a][k] = series[a].get(k, 0) + 1
+            series[a][k] = series[a].get(k, 0) + hits  # a summarised row stands for `hits` requests of its hour
 
         def top(col, n=10):
             return [
                 {"key": r[0] or "-", "count": r[1]}
                 for r in q(
-                    f"SELECT {col}, COUNT(*) c FROM events WHERE {w} AND {sel} GROUP BY {col} ORDER BY c DESC LIMIT {n}",
+                    f"SELECT {col}, SUM(hits) c FROM events WHERE {w} AND {sel} GROUP BY {col} ORDER BY c DESC LIMIT {n}",
                     pr,
                 )
             ]
@@ -107,10 +107,11 @@ def overview(args, cfg: dict, sites: dict, db: sqlite3.Connection | None = None)
                 "monitored": [series["monitored"].get(b, 0) for b in buckets],
             },
             "categories": top("category", 12),
+            "networks": [x for x in top("network", 8) if x["key"] != "-"],
             "top_ips": [
                 {"key": r[0], "country": r[1] or "", "count": r[2], "blocked": r[3]}
                 for r in q(
-                    f"SELECT ip, MAX(country), COUNT(*) c, SUM(action='blocked') FROM events WHERE {w} AND {sel} "
+                    f"SELECT ip, MAX(country), SUM(hits) c, SUM((action='blocked') * hits) FROM events WHERE {w} AND {sel} "
                     "GROUP BY ip ORDER BY c DESC LIMIT 10",
                     pr,
                 )
@@ -118,12 +119,12 @@ def overview(args, cfg: dict, sites: dict, db: sqlite3.Connection | None = None)
             "top_rules": [
                 {"key": r[0], "msg": r[1], "count": r[2]}
                 for r in q(
-                    f"SELECT rule_id, MAX(rule_msg), COUNT(*) c FROM events WHERE {w} AND {sel} "
+                    f"SELECT rule_id, MAX(rule_msg), SUM(hits) c FROM events WHERE {w} AND {sel} "
                     "GROUP BY rule_id ORDER BY c DESC LIMIT 10",
                     pr,
                 )
             ],
-            "top_urls": top("site || ' ' || uri"),
+            "top_urls": top_urls(q, w, sel, pr),
             "top_sites": top("site"),
             "top_countries": top("country"),
             "lists": {
@@ -135,6 +136,18 @@ def overview(args, cfg: dict, sites: dict, db: sqlite3.Connection | None = None)
             },
         }
     return result
+
+
+def top_urls(q, w: str, sel: str, pr: tuple, n: int = 10) -> list:
+    """Top "site uri" by requests; a summarised row counts under each of the paths it kept (collector.summary_paths)."""
+    c: dict = {}
+    for key, hits in q(f"SELECT site || ' ' || uri, SUM(hits) FROM events WHERE {w} AND {sel} AND paths='' GROUP BY 1", pr):
+        c[key or "-"] = c.get(key or "-", 0) + hits
+    for site, uri, raw in q(f"SELECT site, uri, paths FROM events WHERE {w} AND {sel} AND paths!=''", pr):
+        for path, hits in collector.summary_paths(raw, uri).items():
+            key = f"{site} {path}" if path else f"{site} (other paths)"
+            c[key] = c.get(key, 0) + hits
+    return [{"key": k, "count": v} for k, v in sorted(c.items(), key=lambda x: -x[1])[:n]]
 
 
 def monitor_in_use(cfg: dict, site: str = "") -> bool:
@@ -159,19 +172,27 @@ def log_where(args, sites: dict) -> tuple:
         hosts = site_hosts(sites, site)
         where.append(f"site IN ({_in(len(hosts))})")
         params += hosts
-    for key, col in (("ip", "ip"), ("category", "category"), ("country", "country")):
+    for key, col in (("ip", "ip"), ("category", "category"), ("country", "country"), ("target", "target")):
         v = (arg(args, key, "") or "").strip()
         if v:
             where.append(f"{col}=?")
             params.append(v)
+    net = (arg(args, "network", "") or "").strip()
+    if net in collector.NETWORK_TAGS.values():  # a fixed set of names (no LIKE wildcards in them)
+        where.append("(',' || network || ',') LIKE ?")
+        params.append("%," + net + ",%")
+    slow = to_int(arg(args, "min_waf_ms", 0), 0, 0, 600000)
+    if slow:
+        where.append("waf_us>=?")
+        params.append(slow * 1000)
     rule = (arg(args, "rule_id", "") or "").strip()
     if rule:
         where.append("(',' || rule_ids || ',') LIKE ?")
         params.append("%," + rule + ",%")
     kw = (arg(args, "keyword", "") or "").strip()
     if kw:
-        where.append("(uri LIKE ? OR ua LIKE ? OR rule_msg LIKE ?)")
-        params += ["%" + kw + "%"] * 3
+        where.append("(uri LIKE ? OR ua LIKE ? OR rule_msg LIKE ? OR paths LIKE ?)")  # paths: summarised rows
+        params += ["%" + kw + "%"] * 4
     return " AND ".join(where), params
 
 
@@ -179,12 +200,13 @@ def logs(args, sites: dict) -> dict:
     p = to_int(arg(args, "p", 1), 1, 1)
     rows = to_int(arg(args, "rows", 20), 20, 5, 200)
     where, params = log_where(args, sites)
+    order = "waf_us DESC, ts DESC, id DESC" if arg(args, "sort", "") == "waf" else "ts DESC, id DESC"
     with closing(collector.open_db()) as db:
-        count = db.execute("SELECT COUNT(*) FROM events WHERE " + where, params).fetchone()[0]
+        count, requests = db.execute("SELECT COUNT(*), COALESCE(SUM(hits), 0) FROM events WHERE " + where, params).fetchone()
         data = []
         for r in db.execute(
-            "SELECT id, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, score, ua "
-            f"FROM events WHERE {where} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
+            "SELECT id, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, score, ua, "
+            f"network, target, waf_us, hits, last_ts FROM events WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
             params + [rows, (p - 1) * rows],
         ):
             data.append(
@@ -203,17 +225,76 @@ def logs(args, sites: dict) -> dict:
                     "rule_msg": r[11],
                     "score": r[12],
                     "ua": r[13],
+                    "network": r[14] or "",
+                    "target": r[15] or "",
+                    "waf_ms": None if r[16] is None else round(r[16] / 1000.0, 1),
+                    "hits": r[17] or 1,
+                    "last": time.strftime("%H:%M:%S", time.localtime(r[18])) if r[18] else "",
                 }
             )
         cats = [r[0] for r in db.execute("SELECT DISTINCT category FROM events WHERE category IS NOT NULL ORDER BY 1")]
-    return {"data": data, "count": count, "p": p, "rows": rows, "categories": cats, "sites": sorted(sites)}
+        nets: list = []
+        for (v,) in db.execute("SELECT DISTINCT network FROM events WHERE network != ''"):
+            nets += [n for n in v.split(",") if n and n not in nets]
+    return {
+        "data": data,
+        "count": count,
+        "requests": requests,
+        "p": p,
+        "rows": rows,
+        "categories": cats,
+        "networks": [n for n in collector.NETWORK_TAGS.values() if n in nets],
+        "sites": sorted(sites),
+    }
+
+
+def slow(args, sites: dict) -> dict:
+    """WAF processing time (audit stopwatch, phases 1-5) of logged events: the slowest paths and rules.
+
+    Only events in the attack log have a time (ModSecurity writes no stopwatch for requests it does not log), so this
+    shows what the OWASP rules cost on suspicious requests - not the response time of the site."""
+    where, params = log_where(dict(_plain(args), log_action=arg(args, "log_action", "all")), sites)
+    where += " AND waf_us IS NOT NULL"
+    with closing(collector.open_db()) as db:
+        n, avg, mx = db.execute(f"SELECT COUNT(*), AVG(waf_us), MAX(waf_us) FROM events WHERE {where}", params).fetchone()
+
+        def group(col, label):
+            return [
+                {
+                    label: r[0] or "-",
+                    "count": r[1],
+                    "avg_ms": round((r[2] or 0) / 1000.0, 1),
+                    "max_ms": round((r[3] or 0) / 1000.0, 1),
+                }
+                for r in db.execute(
+                    f"SELECT {col}, COUNT(*), AVG(waf_us), MAX(waf_us) FROM events WHERE {where} GROUP BY {col} "
+                    "ORDER BY MAX(waf_us) DESC LIMIT 15",
+                    params,
+                )
+            ]
+
+        paths = group("site || ' ' || CASE WHEN instr(uri, '?') THEN substr(uri, 1, instr(uri, '?') - 1) ELSE uri END", "path")
+        rules = group("rule_id", "rule")
+    return {
+        "events": n,
+        "avg_ms": round((avg or 0) / 1000.0, 1),
+        "max_ms": round((mx or 0) / 1000.0, 1),
+        "paths": paths,
+        "rules": rules,
+    }
+
+
+def _plain(args) -> dict:
+    """Panel args (an object with attributes, or a dict) as a dict of the log filter keys."""
+    keys = ("range", "start", "end", "site_name", "ip", "category", "country", "network", "rule_id", "keyword", "target")
+    return {k: arg(args, k) for k in keys if arg(args, k) is not None}
 
 
 def detail(eid: int) -> dict | None:
     with closing(collector.open_db()) as db:
         r = db.execute(
             "SELECT id, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, rule_ids, "
-            "score, ua, uid, detail FROM events WHERE id=?",
+            "score, ua, uid, detail, network, target, rule_targets, waf_us, hits, last_ts, paths FROM events WHERE id=?",
             (eid,),
         ).fetchone()
     if not r:
@@ -223,6 +304,10 @@ def detail(eid: int) -> dict | None:
     except Exception:
         d = {}
     ad = d.get("audit_data", {}) or {}
+    raw = [m for m in ad.get("messages", []) or [] if isinstance(m, str)]
+    msgs = collector.parse_messages(raw)
+    for m, text in zip(msgs, raw):
+        m["target"] = collector.message_target(text) if collector.is_crs_rule(m["id"]) else ""
     return {
         "id": r[0],
         "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[1])),
@@ -240,9 +325,16 @@ def detail(eid: int) -> dict | None:
         "score": r[13],
         "ua": r[14],
         "unique_id": r[15],
+        "network": r[17] or "",
+        "target": r[18] or "",
+        "rule_targets": r[19] or "",
+        "waf_ms": None if r[20] is None else round(r[20] / 1000.0, 1),
+        "hits": r[21] or 1,
+        "last": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[22])) if r[22] else "",
+        "paths": [{"path": k, "count": v} for k, v in collector.summary_paths(r[23], r[6]).items()] if r[23] else [],
         "request": d.get("request", {}),
         "response": d.get("response", {}),
-        "messages": collector.parse_messages(ad.get("messages", []) or []),
+        "messages": msgs,
         "engine": ad.get("engine_mode", ""),
         "targets": collector.suggest_targets(d),
     }
@@ -269,14 +361,19 @@ def export_csv(args, sites: dict) -> str:
                 "rule_ids",
                 "score",
                 "user_agent",
+                "network",
+                "target",
+                "waf_ms",
+                "requests",
             ]
         )
         for r in db.execute(
             "SELECT ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, rule_ids, "
-            f"score, ua FROM events WHERE {where} ORDER BY ts DESC LIMIT 100000",
+            f"score, ua, network, target, waf_us, hits FROM events WHERE {where} ORDER BY ts DESC LIMIT 100000",
             params,
         ):
             # neutralise spreadsheet formula injection from attacker-controlled values
+            r = r[:16] + (None if r[16] is None else round(r[16] / 1000.0, 1), r[17])
             cells = [("'" + c) if isinstance(c, str) and c[:1] in ("=", "+", "-", "@", "\t", "\r") else c for c in r[1:]]
             w.writerow([time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[0]))] + cells)
     return buf.getvalue()
@@ -319,7 +416,7 @@ def site_counts_24h(now: int | None = None) -> dict:
     counts: dict = {}
     with closing(collector.open_db()) as db:
         for site, action, n in db.execute(
-            "SELECT site, action, COUNT(*) FROM events WHERE ts>=? GROUP BY site, action", (now - 86400,)
+            "SELECT site, action, SUM(hits) FROM events WHERE ts>=? GROUP BY site, action", (now - 86400,)
         ):
             counts.setdefault(site, {})[action] = n
     return counts

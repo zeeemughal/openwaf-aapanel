@@ -19,7 +19,7 @@ from .config import CATEGORIES
 from .ids import rule_id
 from .rules import MAX_ACCESS_RULES, MAX_RATE_RULES
 from .util import esc, norm_path, rx_escape
-from .validate import DOMAIN_RE
+from .validate import CONTROL_RE, DOMAIN_RE
 
 ALWAYS_FILES_PRE = [
     "REQUEST-901-INITIALIZATION.conf",
@@ -66,6 +66,9 @@ def url_op(match: str | None, url: str, enforce: bool = False) -> tuple:
     `enforce` (deny / limit / scope rules) also ignores case: that widens what the rule covers. Rules that EXEMPT
     something (URL allowlist, exclusions, exempt paths) stay case-sensitive, and user regexes are never lowercased
     (t:lowercase would change what \\D, \\S or \\W mean)."""
+    if CONTROL_RE.search(url if match == "regex" else norm_path(url)):
+        # never a line break (or any control character) inside a generated rule, whatever passed validation earlier
+        raise ValueError("A configured path contains a control character: " + repr(url)[:80])
     if match == "regex":
         return f"@rx {esc(url)}", PATH_TF
     op = "@streq" if match == "exact" else "@beginsWith"
@@ -218,6 +221,8 @@ def anon_rules(cfg: dict, sites: dict, ctx: dict) -> list:
         n += 1
         out += chain(rule_id("anon_skip", n), [("SERVER_NAME", "@rx " + esc(rx), "t:none,t:lowercase")], skip)
     if a.get("paths"):
+        if any(CONTROL_RE.search(norm_path(p)) for p in a["paths"]):
+            raise ValueError("A VPN & Datacenter path contains a control character")
         # scope = these paths only: compared like an enforcing rule (decoded, normalised, any case)
         rx = "^(?:" + "|".join(rx_escape(norm_path(p).lower()) for p in a["paths"]) + ")"
         n += 1

@@ -27,7 +27,8 @@ sys.path.insert(0, _HERE)
 # Bound by _bind() below: the openwaf package is (re)imported when its files change on disk. Declared here so the
 # names are known to readers and linters; None until the first _bind().
 VERSION = CATEGORIES = None
-anon = collector = config = countries = engine = exempt = geo = panel = paths = rules = stats = watchdog = V = util = None
+anon = collector = config = countries = engine = exempt = geo = panel = paths = preview = rules = stats = tuning = None
+watchdog = V = util = None
 arg = err = norm_ip = ok = to_bool = to_int = None
 
 
@@ -50,7 +51,8 @@ def _bind():
         for name in [n for n in sys.modules if n == "openwaf" or n.startswith("openwaf.")]:
             del sys.modules[name]
     import openwaf
-    from openwaf import anon, collector, config, countries, engine, exempt, geo, panel, paths, rules, stats, watchdog
+    from openwaf import anon, collector, config, countries, engine, exempt, geo, panel, paths, preview, rules, stats
+    from openwaf import tuning, watchdog
     from openwaf import validate
     from openwaf import util
 
@@ -68,6 +70,8 @@ def _bind():
         watchdog=watchdog,
         countries=countries,
         anon=anon,
+        preview=preview,
+        tuning=tuning,
         exempt=exempt,
         V=validate,
         CATEGORIES=config.CATEGORIES,
@@ -159,7 +163,7 @@ class modsec_waf_main:
             "geo_built_source": geo.installed()[0],
             "geo_sources": geo.SOURCES,
             "geo_error": geo.last_error(),
-            "geo_running": panel.script_running("geo.py"),
+            "geo_running": panel.script_running("geo.py") or panel.script_running("lists.py"),
             "building": engine.build_running(),
             "build": build,
             "enabled": bool(cfg.get("enabled")) and os.path.exists(paths.INCLUDE_FILE),
@@ -171,6 +175,9 @@ class modsec_waf_main:
             "log_max_mb": cfg.get("log_max_mb"),
             "acme_warning": exempt.acme_warning(cfg, self._sites()),
             "exempt_paths_dropped": cfg.get("exempt_paths_dropped") or [],
+            # Monitor mode without an end date (global and / or site names): the Overview warns
+            "monitor_open": config.open_monitors(cfg, self._sites()) if cfg.get("enabled") else [],
+            "global_monitor_until": cfg.get("monitor_until", 0),
         }
         r.update(watchdog.status())
         return r
@@ -312,7 +319,7 @@ class modsec_waf_main:
             "deny_status",
         ):
             cfg[key] = config.clamp(key, arg(args, key, cfg.get(key)))
-        for key in ("response_inspection", "log_lowscore", "auto_rebuild", "block_direct_ip"):
+        for key in ("response_inspection", "log_lowscore", "log_summarize", "auto_rebuild", "block_direct_ip"):
             if arg(args, key) is not None:
                 cfg[key] = to_bool(arg(args, key))
         for key in ("log_days", "log_max_mb"):
@@ -498,7 +505,7 @@ class modsec_waf_main:
         panel.start_script("geo.py", ["update", "--force"] if force else ["update"], log=paths.GEO_LOG)
 
     def update_geo(self, args):
-        if panel.script_running("geo.py"):
+        if panel.script_running("geo.py") or panel.script_running("lists.py"):
             return err("The country database update is already running")
         self._start_geo_update(force=True)
         name = geo.SOURCES.get(config.load().get("geo_source", "dbip"), {}).get("name", "country database")
@@ -509,7 +516,7 @@ class modsec_waf_main:
         source = arg(args, "geo_source", "")
         if source not in geo.SOURCES:
             return err("Unknown country database")
-        if panel.script_running("geo.py"):
+        if panel.script_running("geo.py") or panel.script_running("lists.py"):
             return err("A country database update is running - try again in a minute")
         cfg = config.load()
         cfg["geo_source"] = source
@@ -722,43 +729,51 @@ class modsec_waf_main:
             "exempt_paths": cfg.get("network_exempt_paths") or [],
             "lists": lists,
             "sites": sorted(self._sites()),
-            "updating": panel.script_running("anon.py"),
+            "updating": panel.script_running("anon.py") or panel.script_running("lists.py"),
         }
 
-    @_locked
-    def set_anon(self, args):
-        cfg = config.load()
-        a = dict(cfg["anon"])
+    def _anon_from_args(self, args, a):
+        """The cfg["anon"] a set_anon / preview request describes: (dict, error)."""
         cats = {}
         for c in anon.CATEGORIES:
             v = arg(args, "cat_" + c, (a.get("categories") or {}).get(c, "off"))
             if v not in ("off", "monitor", "block"):
-                return err("Invalid action for " + c)
+                return None, "Invalid action for " + c
             cats[c] = v
         paths_ = [p.strip() for p in (arg(args, "anon_paths", "") or "").splitlines() if p.strip()]
         for p in paths_:
-            if not V.PATH_SAFE_RE.match(p):
-                return err("Invalid path: " + p)
+            e = V.check_url(p, "prefix")
+            if e:
+                return None, f"Invalid path {p}: {e}"
         sites = self._sites()
-        exempt = [s for s in re.split(r"[\s,]+", arg(args, "exempt_sites", "") or "") if s]
-        if any(s not in sites for s in exempt):
-            return err("Unknown site in the exempt list")
-        a.update(
+        exempt_sites = [s for s in re.split(r"[\s,]+", arg(args, "exempt_sites", "") or "") if s]
+        if any(s not in sites for s in exempt_sites):
+            return None, "Unknown site in the exempt list"
+        out = dict(a)
+        out.update(
             categories=cats,
             paths=paths_,
-            exempt_sites=exempt,
+            exempt_sites=exempt_sites,
             allow_crawlers=to_bool(arg(args, "allow_crawlers", "1")),
             allow_relay=to_bool(arg(args, "allow_relay", "1")),
             status=to_int(arg(args, "status", a.get("status", 403)), 403, 400, 599),
         )
-        missing = [c for c, v in cats.items() if v != "off" and not anon.counts().get(c)]
+        return out, None
+
+    @_locked
+    def set_anon(self, args):
+        cfg = config.load()
+        a, e = self._anon_from_args(args, cfg["anon"])
+        if e:
+            return err(e)
+        missing = [c for c, v in a["categories"].items() if v != "off" and not anon.counts().get(c)]
         if missing:
             return err("The lists are not downloaded yet ({}). Click 'Update lists' first.".format(", ".join(missing)))
         cfg["anon"] = a
         return self._acme_note(self._save_apply(cfg, "Anonymous network rules saved"), cfg)
 
     def update_anon(self, args):
-        if panel.script_running("anon.py"):
+        if panel.script_running("anon.py") or panel.script_running("lists.py"):
             return err("An update is already running")
         panel.start_script("anon.py", ["update"], log=paths.ANON_LOG)
         return ok("Downloading the lists in the background (about a minute)")
@@ -804,6 +819,91 @@ class modsec_waf_main:
         cfg = config.load()
         cfg["exclusions"] = [x for x in cfg["exclusions"] if x.get("id") != uid]
         return self._save_apply(cfg, "Exclusion removed")
+
+    # ------------------------------------------------------------------ one-click field exclusion (from a log event)
+    def _field_exclusion(self, args):
+        rules_ = [r for r in re.split(r"[\s,]+", arg(args, "rule_list", "") or "") if r]
+        return tuning.proposal(
+            to_int(arg(args, "log_id", 0), 0),
+            (arg(args, "target", "") or "").strip(),
+            self._sites(),
+            with_site=to_bool(arg(args, "with_site", "1")),
+            rules=rules_ or None,
+        )
+
+    def preview_field_exclusion(self, args):
+        """What "exclude this field from these rules on this path" would add, the rule text and its effect."""
+        ex, e = self._field_exclusion(args)
+        if e:
+            return err(e)
+        sites = self._sites()
+        cfg = collector.load_config()
+        cfg_full = config.load()
+        return {
+            "status": True,
+            "exclusion": ex,
+            "rule_text": tuning.generated_rule(ex, sites),
+            "impact": tuning.impact(ex, sites, dict(cfg, inbound_threshold=cfg_full["inbound_threshold"])),
+            "exists": any(tuning.same(ex, x) for x in cfg_full["exclusions"]),
+        }
+
+    @_locked
+    def add_field_exclusion(self, args):
+        ex, e = self._field_exclusion(args)
+        if e:
+            return err(e)
+        cfg = config.load()
+        if any(tuning.same(ex, x) for x in cfg["exclusions"]):
+            return err("This exclusion exists already")
+        eid = to_int(arg(args, "log_id", 0), 0)
+        ex.update(id=panel.random_id(), note=f"false positive from event #{eid}", time=int(time.time()))
+        cfg["exclusions"].append(ex)
+        return self._save_apply(
+            cfg, "Exclusion added: {} no longer checked by {} on {}".format(ex["target"], ", ".join(ex["rules"]), ex["url"])
+        )
+
+    # ------------------------------------------------------------------ preview before switching to Block
+    def preview_block(self, args):
+        """What a stricter setting would have blocked in the last days (see openwaf/preview.py).
+
+        kind: crs (OWASP rules Monitor -> Protection; site_name = one site, empty = global), country (mode, codes),
+        anon (the VPN & Datacenter form), direct_ip. days: 1-30."""
+        try:
+            with preview.single_flight():
+                return self._preview_block(args)
+        except preview.Busy:
+            return err("A preview is already running - try again when it has finished")
+
+    def _preview_block(self, args):
+        self._collect()
+        kind = arg(args, "kind", "crs")
+        days = to_int(arg(args, "days", 7), 7, 1, preview.MAX_DAYS)
+        cfg = config.load()
+        sites = self._sites()
+        if kind == "crs":
+            site = arg(args, "site_name", "") or ""
+            if site and site not in sites:
+                return err("Unknown site")
+            return dict(preview.preview_crs(cfg, sites, site, days, geo.lookup), status=True)
+        if kind == "country":
+            mode = arg(args, "mode", "off")
+            if mode not in ("off", "block", "allow"):
+                return err("Invalid mode")
+            proposal = {"mode": mode, "list": self._country_codes(arg(args, "codes", ""))}
+        elif kind == "anon":
+            proposal, e = self._anon_from_args(args, cfg["anon"])
+            if e:
+                return err(e)
+        elif kind == "direct_ip":
+            proposal = {}
+        else:
+            return err("Unknown preview")
+        return dict(preview.preview_lists(kind, cfg, proposal, sites, days, geo.lookup), status=True)
+
+    def get_slow(self, args):
+        """Slowest paths and rules by WAF processing time (logged events only)."""
+        self._collect()
+        return stats.slow(args, self._sites())
 
     # ------------------------------------------------------------------ custom rules
     @_locked

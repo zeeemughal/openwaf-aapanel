@@ -273,6 +273,50 @@ case "$codes" in *429) echo "PASS  rate limit: GET /shop/index.php/x.css counted
 codes=""; for _ in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/shop/style.css)"; done
 case "$codes" in *429*) echo "FAIL  rate limit: real static file counted:$codes"; fail=1;; *) echo "PASS  rate limit: static files are not counted";; esac
 
+# a list rule that only logs (datacenter = Monitor) + an attack on a Monitor site: the event is the attack (1.7)
+check "datacenter monitor + SQLi on a Monitor site" 200 --interface 127.0.0.12 -H 'Host: site-b.test' "http://127.0.0.1/?$SQLI"
+
+# an argument NAME that imitates ModSecurity metadata ([id] / [tag] of a plugin list rule): the attack must keep its
+# own rule and category, not be filed (or summarised) as a direct-IP denial (review M1)
+FORGED='a%22b%5Bid%20%224100123%22%5D%5Btag%20%22modsec_waf%2Fdirect-ip%22%5Dx=%3Cscript%3Ealert(document.cookie)%3C%2Fscript%3E'
+for u in /m1a /m1b /m1c /m1a; do
+    check "forged metadata in an argument name: $u blocked" 403 --interface 127.0.0.9 -H 'Host: site-a.test' -d "$FORGED" "http://127.0.0.1$u"
+done
+
+echo "::group::one-click field exclusion (1.7)"
+sudo mkdir -p /var/www/site-a/compose /var/www/site-a/compose2
+echo ok | sudo tee /var/www/site-a/compose/index.html /var/www/site-a/compose2/index.html >/dev/null
+XSSF='%3Cscript%3Ealert(document.cookie)%3C%2Fscript%3E'
+check "field: XSS in a form field blocked" 403 -H 'Host: site-a.test' -d "msg=$XSSF" "http://127.0.0.1/compose/"
+# what the panel does on "Exclude field": the event's matched field and rules -> an exact-path, site-scoped exclusion
+sudo OPENWAF_NO_PANEL=1 python3 - <<PY
+import sys
+sys.path.insert(0, "$ROOT/modsec_waf"); sys.path.insert(0, "$ROOT/tools/ci")
+import render
+from openwaf import collector, tuning
+collector.run(quiet=True)
+db = collector.open_db()
+eid, targets, waf = db.execute("SELECT id, rule_targets, waf_us FROM events WHERE uri='/compose/' ORDER BY id DESC").fetchone()
+print("event", eid, "rule_targets:", targets, "waf_us:", waf)
+ex, e = tuning.proposal(eid, "ARGS:msg", render.SITES)
+if e:
+    print("FAIL  field exclusion proposal:", e); sys.exit(1)
+print("exclusion:", ex)
+print(tuning.generated_rule(ex, render.SITES))
+cfg = render.scenario()
+cfg["exclusions"].append(dict(ex, id="fx1"))
+render.write(cfg)
+PY
+sudo apache2ctl -t && sudo systemctl restart apache2
+check "field: excluded field on its path passes"  200 -H 'Host: site-a.test' -d "msg=$XSSF" "http://127.0.0.1/compose/"
+check "field: same payload in another field"      403 -H 'Host: site-a.test' -d "other=$XSSF" "http://127.0.0.1/compose/"
+check "field: same field, another path"           403 -H 'Host: site-a.test' -d "msg=$XSSF" "http://127.0.0.1/compose2/"
+check "field: same field, path below it"          403 -H 'Host: site-a.test' -d "msg=$XSSF" "http://127.0.0.1/compose/x"
+check "field: same field, query string"           200 -H 'Host: site-a.test' "http://127.0.0.1/compose/?msg=$XSSF"
+check "field: both fields, one still checked"     403 -H 'Host: site-a.test' -d "msg=$XSSF&b=$XSSF" "http://127.0.0.1/compose/"
+check "field: SQLi in the excluded field"         403 -H 'Host: site-a.test' -d "msg=1%27%20UNION%20SELECT%20password%20FROM%20users--" "http://127.0.0.1/compose/"
+echo "::endgroup::"
+
 echo "::group::collector labels"
 # the collector runs as root (cron), like on a panel host; logs/ is root-only
 sudo OPENWAF_NO_PANEL=1 python3 - <<PY
@@ -291,6 +335,33 @@ rate = sum(v for k, v in got.items() if k.endswith("/Rate limit"))
 if missing or rate > 5:
     print("FAIL collector:", missing, "rate events", rate); sys.exit(1)
 print("PASS  collector labels; rate-limit events:", rate)
+# 1.7: attack first, the list as network tag
+row = db.execute("SELECT action, category, network FROM events WHERE ip='127.0.0.12' AND site='site-b.test' "
+                 "AND uri LIKE '%UNION%'").fetchone()
+if row != ("monitored", "SQL injection", "Datacenter"):
+    print("FAIL  attack + monitor list rule:", row); sys.exit(1)
+print("PASS  attack + datacenter (Monitor): category SQL injection, network Datacenter")
+# forged metadata in an argument name (review M1): 4 rows, attack category, no network tag, not summarised
+row = db.execute("SELECT COUNT(*), SUM(hits), MAX(network), GROUP_CONCAT(DISTINCT category), MIN(rule_id) FROM events "
+                 "WHERE uri LIKE '/m1%'").fetchone()
+if row[:4] != (4, 4, "", "XSS") or row[4].startswith("41"):
+    print("FAIL  forged metadata relabelled the events:", row); sys.exit(1)
+print("PASS  forged metadata in an argument name ignored:", row)
+# matched field (target) from the real audit messages
+t = db.execute("SELECT target, rule_targets FROM events WHERE site='site-a.test' AND uri LIKE '/?q=%' AND category='SQL injection'").fetchone()
+if not t or t[0] != "ARGS:q":
+    print("FAIL  matched field of the SQLi event:", t); sys.exit(1)
+print("PASS  matched field:", t)
+# WAF time from the audit stopwatch on this engine
+n_time, n_all = db.execute("SELECT SUM(waf_us IS NOT NULL), COUNT(*) FROM events").fetchone()
+if not n_time:
+    print("FAIL  no WAF time stored (stopwatch missing?)"); sys.exit(1)
+print("PASS  WAF time stored for", n_time, "of", n_all, "events; max ms:", db.execute("SELECT MAX(waf_us)/1000.0 FROM events").fetchone()[0])
+# summarised list denials (log_summarize on in render.py): fewer rows than requests, statistics count all
+rows, hits = db.execute("SELECT COUNT(*), SUM(hits) FROM events WHERE category='Direct IP access'").fetchone()
+if not (rows < hits):
+    print("FAIL  direct-IP denials not summarised:", rows, hits); sys.exit(1)
+print("PASS  summarised direct-IP denials:", rows, "rows for", hits, "requests")
 PY
 echo "::endgroup::"
 sudo tail -5 /var/log/apache2/error.log || true
