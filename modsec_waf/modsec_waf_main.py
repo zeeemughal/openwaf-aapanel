@@ -170,6 +170,7 @@ class modsec_waf_main:
             "db_size": collector.db_size(),
             "log_max_mb": cfg.get("log_max_mb"),
             "acme_warning": exempt.acme_warning(cfg, self._sites()),
+            "exempt_paths_dropped": cfg.get("exempt_paths_dropped") or [],
         }
         r.update(watchdog.status())
         return r
@@ -337,6 +338,7 @@ class modsec_waf_main:
         if e:
             return err(e)
         cfg["network_exempt_paths"] = lst
+        cfg.pop("exempt_paths_dropped", None)
         return self._acme_note(self._save_apply(cfg, "Exempt paths saved"), cfg)
 
     @_locked

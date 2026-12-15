@@ -17,6 +17,7 @@ class IdRange(NamedTuple):
 # in id order (the order of the generated sections is documented in generator.generate)
 RANGES = {
     "mode": IdRange(4100000, 4100001, 4100002, "protection mode (global)"),
+    "exempt": IdRange(4100000, 4100010, 4100012, "exempt paths: is this a plain validation fetch?"),
     "ip_allow": IdRange(4100000, 4100100, 4100100, "IP allow list"),
     "ip_block": IdRange(4100000, 4100110, 4100110, "IP block list"),
     "direct_ip": IdRange(4100000, 4100120, 4100123, "direct IP access"),

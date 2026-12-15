@@ -86,14 +86,40 @@ def chain(rid: int, conds: list, first: str, last: str = "") -> list:
     return out
 
 
-def exempt_skip(rid: int, cfg: dict, end_marker: str) -> list:
-    """The shared exempt-path skip (cfg["network_exempt_paths"], see exempt.py): jumps to `end_marker` only, i.e. past
-    the one rule block it opens (country, Tor / VPN / datacenter or direct IP) - never past anything else.
-    Case-sensitive like every exemption; decoded and normalised like every path match."""
+def exempt_request_rules(cfg: dict) -> list:
+    """tx.modsec_waf_exempt=1 for a plain validation fetch of an exempt path (cfg["network_exempt_paths"], see
+    exempt.py): path match (case-sensitive, decoded and normalised like every path match), GET/HEAD, no "?" in the
+    request line, no Transfer-Encoding, Content-Length absent or 0. Runs before the direct-IP rules."""
     rx = exempt.rx(cfg.get("network_exempt_paths"))
     if not rx:
         return []
-    return chain(rid, [("REQUEST_FILENAME", "@rx " + esc(rx), PATH_TF)], f"pass,nolog,skipAfter:{end_marker}")
+    return [
+        f'SecAction "id:{rule_id("exempt", 10)},phase:1,t:none,pass,nolog,setvar:tx.modsec_waf_exempt=0"',
+        *chain(
+            rule_id("exempt", 11),
+            [
+                ("REQUEST_FILENAME", "@rx " + esc(rx), PATH_TF),
+                ("REQUEST_METHOD", "@rx ^(?:GET|HEAD)$", "t:none"),
+                ("REQUEST_LINE", "!@contains ?", "t:none"),
+                ("&REQUEST_HEADERS:Transfer-Encoding", "@eq 0", "t:none"),
+            ],
+            "pass,nolog",
+            "setvar:tx.modsec_waf_exempt=1",
+        ),
+        *chain(
+            rule_id("exempt", 12),
+            [("REQUEST_HEADERS:Content-Length", "!@rx ^0*$", "t:none")],
+            "pass,nolog,setvar:tx.modsec_waf_exempt=0",
+        ),
+    ]
+
+
+def exempt_skip(rid: int, cfg: dict, end_marker: str) -> list:
+    """The shared exempt-path skip: jumps to `end_marker` only, i.e. past the one rule block it opens (country,
+    Tor / VPN / datacenter or direct IP) - never past anything else. See exempt_request_rules."""
+    if not exempt.rx(cfg.get("network_exempt_paths")):
+        return []
+    return chain(rid, [("TX:MODSEC_WAF_EXEMPT", "@eq 1", "t:none")], f"pass,nolog,skipAfter:{end_marker}")
 
 
 def label(name: str) -> str:
@@ -573,6 +599,7 @@ def generate(cfg: dict, sites: dict, ctx: dict) -> dict:
         cond = ("REMOTE_ADDR", f"@ipMatchFromFile {conf_dir}/ip_allow.txt", "t:none")
         p += chain(rule_id("ip_allow", 100), [cond], "allow,nolog", "ctl:ruleEngine=Off")
     p += access_rules(cfg, sites, conf_dir, files)
+    p += exempt_request_rules(cfg)
     p += direct_ip_rules(cfg, deny)
     for i, u in enumerate(cfg["url_allow"], start=1):
         p += url_rule(rule_id("url_allow", i), u, "allow", "ctl:ruleEngine=Off", sites)

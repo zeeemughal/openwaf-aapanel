@@ -14,7 +14,7 @@ var STATUS = {
     },
     geo_error: '', geo_running: false, building: false, build: { module: { status: 'ok', msg: 'ModSecurity 2.9.15', time: NOW } },
     enabled: true, enabled_setting: true, mode: 'detect', paranoia: 1, include_present: true, db_size: 5242880, log_max_mb: 1024,
-    problem: null, problem_msg: '', since: null, last_rebuild: null, recovered: null, acme_warning: null
+    problem: null, problem_msg: '', since: null, last_rebuild: null, recovered: null, acme_warning: null, exempt_paths_dropped: []
 };
 
 var CATEGORIES = [
@@ -161,6 +161,7 @@ function responses(variant) {
     }
     if (variant === 'problem') { st.problem = 'module_missing'; st.problem_msg = 'Apache was reinstalled.'; }
     if (variant === 'new') {
+        st.exempt_paths_dropped = ['/'];
         st.acme_warning = "Let's Encrypt renewals will fail: Datacenter = Block can deny /.well-known/acme-challenge/ and no path "
             + "under 'Paths that skip country, network and bare-IP blocks' (Settings) covers it. Add /.well-known/ there.";
     }

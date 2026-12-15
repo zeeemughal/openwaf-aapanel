@@ -328,6 +328,7 @@
             st = d.status;
             var h = '<div class="mw-title">Overview</div>';
             if (st.enabled && st.acme_warning) h += acmeAlert(st.acme_warning);
+            if ((st.exempt_paths_dropped || []).length) h += droppedAlert(st.exempt_paths_dropped);
             if (!st.enabled) {
                 h += '<div class="mw-alert warn">The WAF is installed but <b>switched off</b>. No requests are inspected. '
                     + '<span class="mw-btn pri sm" id="mw-turn-on">Turn on</span></div>';
@@ -1517,15 +1518,24 @@
     function exemptPathError(p, list) {
         if (!EXEMPT_PATH_RE.test(p)) return 'The path must start with / and contain only URL-safe characters';
         if (/%|\+|\/\/|\/\.\.?(\/|$)/.test(p)) return 'Write the path plainly: no %-encoding, +, //, /./ or /../';
+        if (p.indexOf(';') >= 0) return 'The path must not contain ;';
         if (p === '/') return '/ would exempt the whole site';
         if (exemptCovers(list, p)) return 'This path is already covered by the list';
         return '';
     }
     function acmeAlert(msg, here) {
-        var rest = String(msg).replace(/^Let's Encrypt renewals will fail:\s*/, '');
-        return '<div class="mw-alert warn"><b>Let\'s Encrypt renewals will fail.</b> '
-            + esc(rest.charAt(0).toUpperCase() + rest.slice(1))
+        /* "<title>: <details>" -> bold title, details */
+        var m = String(msg), k = m.indexOf(': '), title = k > 0 ? m.slice(0, k) : m, rest = k > 0 ? m.slice(k + 2) : '';
+        return '<div class="mw-alert warn"><b>' + esc(title) + '.</b> ' + esc(rest.charAt(0).toUpperCase() + rest.slice(1))
             + (here ? '' : ' <span class="mw-btn sm pri" data-exempt-go="1">Open Settings</span>') + '</div>';
+    }
+    function droppedAlert(list, here) {
+        return '<div class="mw-alert info"><b>Not migrated:</b> the old country exempt path(s) <code>'
+            + list.map(esc).join('</code>, <code>') + '</code> are not accepted any more (for example / would switch off the '
+            + 'country, network and bare-IP rules for the whole site) and were removed during the upgrade. Country rules now '
+            + 'apply there.'
+            + (here ? ' This note disappears when you save the list.' : ' <span class="mw-btn sm" data-exempt-go="1">Open Settings</span>')
+            + '</div>';
     }
     function exemptSummary(list) {
         list = list || [];
@@ -1544,16 +1554,19 @@
         return '<div class="mw-sub" id="mw-ex-card">Paths that skip country, network and bare-IP blocks'
             + tip('Requests to these paths are not checked by the <b>country rules</b>, <b>VPN &amp; Datacenter</b> (Tor, VPN, '
                 + 'datacenter) and <b>direct IP</b> blocking. Everything else still applies to them: the IP block list, access rules, '
-                + 'rate limits and the OWASP rules.<br><br>Let\'s Encrypt and other certificate validators connect from cloud '
+                + 'rate limits and the OWASP rules.<br><br>Only plain <b>GET / HEAD</b> requests without a query string or body '
+                + 'skip (that is what certificate validators send): <code>/.well-known/x?rest_route=...</code> or a POST are '
+                + 'checked like any other request.<br><br>Let\'s Encrypt and other certificate validators connect from cloud '
                 + 'datacenters in many countries (and to the server\'s IP address for IP certificates). Without '
                 + '<code>/.well-known/</code> here, certificate renewals fail as soon as one of these rules blocks.<br><br>'
                 + 'A path ending in / covers everything below it; any other path covers itself and everything below it. '
                 + 'Matching is case-sensitive and done after decoding, so /.well-known/../wp-login.php is not exempt (nor any '
-                + 'path with a backslash).')
+                + 'path with a backslash or ;).')
             + '</div>'
             + '<div class="mw-help mw-mt0">Keep <code>/.well-known/</code> so Let\'s Encrypt and other domain validations keep '
             + 'working when countries, datacenters or bare-IP requests are blocked.</div>'
             + (st.acme_warning ? acmeAlert(st.acme_warning, true) : '')
+            + ((st.exempt_paths_dropped || []).length ? droppedAlert(st.exempt_paths_dropped, true) : '')
             + '<table class="mw-tbl mw-w380 mw-mb4"><tbody>' + (list.length ? list.map(function (p) {
                 return '<tr><td><code>' + esc(p) + '</code></td><td class="mw-w70"><span class="mw-btn sm dan" data-exdel="'
                     + esc(p) + '">Remove</span></td></tr>';

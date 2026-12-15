@@ -117,6 +117,13 @@ def test_migrate_v160_country_exempt_paths(tmp_path):
     # ... unless direct-IP blocking is off: an emptied list stays empty (and the overview warns)
     cfg, _ = load({"block_direct_ip": False, "country": {"mode": "block", "list": ["CN"], "exempt_paths": []}})
     assert cfg["network_exempt_paths"] == []
+    # entries the panel refuses now are dropped and listed: a country-only "/" must not switch off the network and
+    # bare-IP rules site-wide
+    cfg, saved = load({"country": {"mode": "block", "list": ["CN"], "exempt_paths": ["/", "/a;b/", "/ok/"]}})
+    assert cfg["network_exempt_paths"] == ["/ok/", "/.well-known/"] and cfg["exempt_paths_dropped"] == ["/", "/a;b/"]
+    assert saved["exempt_paths_dropped"] == ["/", "/a;b/"]
+    cfg, _ = load({"block_direct_ip": False, "country": {"mode": "block", "list": ["CN"], "exempt_paths": ["/"]}})
+    assert cfg["network_exempt_paths"] == [] and cfg["exempt_paths_dropped"] == ["/"]
     # 1.6.0 install that never saved a country section: the old default applied
     cfg, _ = load({"enabled": True})
     assert cfg["network_exempt_paths"] == ["/.well-known/"]

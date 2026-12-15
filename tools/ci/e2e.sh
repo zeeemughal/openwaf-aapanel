@@ -92,6 +92,18 @@ for s in site-a site-b site-c site-d; do
 VH
     sudo a2ensite -q $s >/dev/null
 done
+# a front controller (every unknown URL runs the "application", like WordPress / Laravel): the exempt paths must not
+# open it to blocked sources with a query string, a body or another method. Monitor mode, so every 403 there comes from
+# the plugin's country / network rules, not from the OWASP rules
+sudo mkdir -p /var/www/site-fc && echo app | sudo tee /var/www/site-fc/index.html >/dev/null
+sudo tee /etc/apache2/sites-available/site-fc.conf >/dev/null <<VH
+<VirtualHost *:80>
+    ServerName site-fc.test
+    DocumentRoot /var/www/site-fc
+    FallbackResource /index.html
+</VirtualHost>
+VH
+sudo a2ensite -q site-fc >/dev/null
 # a Let's Encrypt HTTP-01 token on every site and on the default host (bare-IP requests)
 for d in /var/www/site-a /var/www/site-b /var/www/html; do
     sudo mkdir -p $d/.well-known/acme-challenge $d/.well-known/rl
@@ -199,6 +211,31 @@ for src in "country|--interface 127.0.0.4|site-a.test" "tor|--interface 127.0.0.
     # %2f: Apache refuses it (AllowEncodedSlashes Off) or the rule denies it
     refused "confusion [$fam]: %2f" "${P[@]}" "${I[@]}" -H "Host: $host" "http://127.0.0.1/.well-known%2f..%2findex.html"
 done
+# only a plain validation fetch skips: GET/HEAD, no query string (not even "?"), no body - on a front controller too
+FC=(-H 'Host: site-fc.test')
+check "front controller: clean IP reaches the app" 200 "${FC[@]}" "http://127.0.0.1/.well-known/x?rest_route=/wp/v2/users"
+for src in "tor|127.0.0.10" "vpn+datacenter|127.0.0.11" "country|127.0.0.4"; do
+    IFS='|' read -r fam ip <<<"$src"
+    I=(--interface "$ip")
+    check "plain [$fam]: GET exempt path"          200 "${I[@]}" "${FC[@]}" "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: HEAD exempt path"         200 "${I[@]}" "${FC[@]}" -I "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: GET ?rest_route="         403 "${I[@]}" "${FC[@]}" "http://127.0.0.1/.well-known/x?rest_route=/wp/v2/users"
+    check "plain [$fam]: GET acme?a"               403 "${I[@]}" "${FC[@]}" "http://127.0.0.1/.well-known/acme-challenge/x?a"
+    check "plain [$fam]: GET acme? (empty query)"  403 "${I[@]}" "${FC[@]}" "http://127.0.0.1/.well-known/acme-challenge/x?"
+    check "plain [$fam]: POST exempt path"         403 "${I[@]}" "${FC[@]}" -X POST -d a=b "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: POST without body"        403 "${I[@]}" "${FC[@]}" -X POST "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: OPTIONS exempt path"      403 "${I[@]}" "${FC[@]}" -X OPTIONS "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: GET with a body"          403 "${I[@]}" "${FC[@]}" -X GET -d a=b "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: GET chunked"              403 "${I[@]}" "${FC[@]}" -X GET -H 'Transfer-Encoding: chunked' -d a=b "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: GET Content-Length: 0"    200 "${I[@]}" "${FC[@]}" -H 'Content-Length: 0' "http://127.0.0.1/.well-known/x"
+    check "plain [$fam]: acme with ;"              403 "${I[@]}" "${FC[@]}" "http://127.0.0.1/.well-known/acme-challenge/x;a=b"
+done
+B=(--interface 127.0.0.9 -H 'Host: 10.1.2.3')
+check "plain [bare-ip]: GET acme"              200 "${B[@]}" "http://127.0.0.1$ACME"
+check "plain [bare-ip]: HEAD acme"             200 "${B[@]}" -I "http://127.0.0.1$ACME"
+check "plain [bare-ip]: GET ?rest_route="      403 "${B[@]}" "http://127.0.0.1$ACME?rest_route=/wp/v2/users"
+check "plain [bare-ip]: GET acme? (empty)"     403 "${B[@]}" "http://127.0.0.1$ACME?"
+check "plain [bare-ip]: POST acme"             403 "${B[@]}" -X POST -d a=b "http://127.0.0.1$ACME"
 # an entry without a trailing slash covers whole segments only (/hook, /hook/x - never /hookx)
 check "exempt: /hook (no trailing slash)"   200 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1/hook"
 check "exempt: /hookx is not /hook"         403 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1/hookx"

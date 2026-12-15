@@ -16,6 +16,7 @@ SITES = {
     "site-b.test": {"id": 2, "domains": ["site-b.test"]},
     "site-c.test": {"id": 3, "domains": ["site-c.test"]},
     "site-d.test": {"id": 4, "domains": ["site-d.test"]},
+    "site-fc.test": {"id": 5, "domains": ["site-fc.test"]},  # front controller, Monitor: only plugin rules deny
 }
 
 
@@ -42,6 +43,7 @@ def scenario():
                 "site-b.test": {"mode": "detect"},
                 "site-c.test": {"mode": "off"},
                 "site-d.test": {"mode": "block", "inbound_threshold": 25},
+                "site-fc.test": {"mode": "detect"},
             },
             # fake anonymous-network lists from tools/ci/e2e.sh (127.0.0.10 tor, .11 vpn, .12/.13 datacenter, .13 crawler)
             "anon": {

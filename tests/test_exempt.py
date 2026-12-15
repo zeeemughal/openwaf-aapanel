@@ -57,25 +57,32 @@ def generated(cfg, sites, ctx):
     return files["pre.conf"]
 
 
-def skip_rules(pre):
-    """{family: (line, operand regex as PCRE sees it)} for the three exempt skips."""
-    out = {}
-    for fam, (rid, _end, _) in FAMILIES.items():
-        line = next(ln for ln in pre.splitlines() if f"id:{rid}," in ln)
-        m = re.match(r'SecRule REQUEST_FILENAME "@rx (.*)" "(.*)"$', line)
-        assert m, line
-        out[fam] = (line, m.group(1).replace("\\\\", "\\"), m.group(2))
-    return out
+def path_rx(pre):
+    """(operand regex as PCRE sees it, actions) of the one exempt-path match (rule 4100011, before all families)."""
+    line = next(ln for ln in pre.splitlines() if "id:4100011," in ln)
+    m = re.match(r'SecRule REQUEST_FILENAME "@rx (.*)" "(.*)"$', line)
+    assert m, line
+    return m.group(1).replace("\\\\", "\\"), m.group(2)
 
 
 def test_one_setting_drives_all_three_families(sites, ctx):
     pre = generated(everything_on(["/.well-known/", "/hooks/stripe"]), sites, ctx)
-    rules = skip_rules(pre)
-    ops = {r[1] for r in rules.values()}
-    assert ops == {"^(?!.*\\\\)(?:\\/\\.well-known\\/|\\/hooks\\/stripe(?:/|$))"}  # the same match in every family
-    for fam, (_line, _op, acts) in rules.items():
-        assert "t:none,t:urlDecodeUni,t:normalizePath," in acts and "t:lowercase" not in acts  # decoded, case-sensitive
-        assert acts.endswith("pass,nolog,skipAfter:" + FAMILIES[fam][1])
+    op, acts = path_rx(pre)
+    assert op == "^(?!.*[\\\\;])(?:\\/\\.well-known\\/|\\/hooks\\/stripe(?:/|$))"
+    assert "t:none,t:urlDecodeUni,t:normalizePath," in acts and "t:lowercase" not in acts  # decoded, case-sensitive
+    lines = pre.splitlines()
+    k = next(i for i, ln in enumerate(lines) if "id:4100011," in ln)
+    # ... and only a plain validation fetch: GET/HEAD, no "?" at all, no body
+    assert lines[k + 1].strip() == 'SecRule REQUEST_METHOD "@rx ^(?:GET|HEAD)$" "t:none,chain"'
+    assert lines[k + 2].strip() == 'SecRule REQUEST_LINE "!@contains ?" "t:none,chain"'
+    assert lines[k + 3].strip() == 'SecRule &REQUEST_HEADERS:Transfer-Encoding "@eq 0" "t:none,setvar:tx.modsec_waf_exempt=1"'
+    cl = next(ln for ln in lines if "id:4100012," in ln)
+    assert cl.startswith('SecRule REQUEST_HEADERS:Content-Length "!@rx ^0*$"') and "setvar:tx.modsec_waf_exempt=0" in cl
+    assert lines.index(next(ln for ln in lines if "id:4100010," in ln)) < k  # reset first
+    assert pre.index("id:4100012,") < pre.index("MODSEC_WAF_DIRECTIP_BEGIN")  # decided before every family
+    for fam, (rid, end, _) in FAMILIES.items():
+        line = next(ln for ln in lines if f"id:{rid}," in ln)
+        assert line == f'SecRule TX:MODSEC_WAF_EXEMPT "@eq 1" "id:{rid},phase:1,t:none,pass,nolog,skipAfter:{end}"', fam
     assert "@beginsWith /.well-known/" not in pre  # nothing hard-coded any more
 
 
@@ -135,7 +142,7 @@ CONFUSION = [
     # these are covered, and harmless: the decoded / normalised path really is below /.well-known/ for Apache too
     ("//.well-known/acme-challenge/tok", True),
     ("/%2ewell-known/acme-challenge/tok", True),
-    ("/.well-known/acme-challenge/tok;a=b", True),
+    ("/.well-known/acme-challenge/tok;a=b", False),  # ";" path parameters: never exempt (Tomcat/Jetty back ends)
     ("/.well-known/a/../acme-challenge/tok", True),
     # a backslash is no separator for normalizePath or Apache on Linux, but may be for a back end: never exempt
     ("/.well-known/..\\wp-login.php", False),
@@ -145,14 +152,38 @@ CONFUSION = [
 
 
 @pytest.mark.parametrize("raw,want", CONFUSION)
-def test_path_confusion_all_families(raw, want, sites, ctx):
-    rules = skip_rules(generated(everything_on(["/.well-known/"]), sites, ctx))
+def test_path_confusion(raw, want, sites, ctx):
+    """The one path match all three families use (their skips only read tx.modsec_waf_exempt)."""
+    op, _acts = path_rx(generated(everything_on(["/.well-known/"]), sites, ctx))
     # PATH_TF = t:urlDecodeUni,t:normalizePath: ModSecurity compares the decoded, normalised path (REQUEST_FILENAME
-    # has no query string)
+    # has no query string); its PCRE runs with DOTALL
     seen = norm_path(raw.split("?", 1)[0])
-    for fam, (_line, op, _acts) in rules.items():
-        assert bool(re.match(op, seen)) is want, (fam, raw, seen)
+    assert bool(re.match(op, seen, re.DOTALL)) is want, (raw, seen)
     assert exempt.covers(["/.well-known/"], raw.split("?", 1)[0]) is want
+    assert exempt.applies(["/.well-known/"], "GET", raw) is (want and "?" not in raw)
+
+
+@pytest.mark.parametrize(
+    "method,uri,headers,want",
+    [
+        ("GET", "/.well-known/acme-challenge/tok", {}, True),
+        ("HEAD", "/.well-known/acme-challenge/tok", {}, True),
+        ("GET", "/.well-known/acme-challenge/tok", {"Content-Length": "0"}, True),
+        ("GET", "/.well-known/x?rest_route=/wp/v2/users", {}, False),  # a front controller would route this
+        ("GET", "/.well-known/acme-challenge/tok?a", {}, False),
+        ("GET", "/.well-known/acme-challenge/tok?", {}, False),  # even an empty query
+        ("POST", "/.well-known/x", {"Content-Length": "5"}, False),
+        ("POST", "/.well-known/x", {}, False),
+        ("PUT", "/.well-known/x", {}, False),
+        ("OPTIONS", "/.well-known/x", {}, False),
+        ("get", "/.well-known/x", {}, False),
+        ("GET", "/.well-known/x", {"Content-Length": "12"}, False),  # a GET with a body
+        ("GET", "/.well-known/x", {"Transfer-Encoding": "chunked"}, False),
+        ("GET", "/.well-known/x%0a%5c", {}, False),  # DOTALL: a newline does not hide the backslash
+    ],
+)
+def test_only_plain_validation_fetches_are_exempt(method, uri, headers, want):
+    assert exempt.applies(["/.well-known/"], method, uri, headers) is want
 
 
 @pytest.mark.parametrize(
@@ -176,7 +207,7 @@ def test_segment_boundary(entry, raw, want):
 def test_check_validates_input():
     assert exempt.check("/.well-known/\n\n /hooks/x \n/.well-known/") == (["/.well-known/", "/hooks/x"], None)
     assert exempt.check("")[0] == [] and exempt.check("")[1] is None
-    for bad in ["/", "well-known", "/a b", '/a"b', "/x/../y", "/x//y", "/%2e%2e/", "/a+b", "/./a", "/a\\b"]:
+    for bad in ["/", "well-known", "/a b", '/a"b', "/x/../y", "/x//y", "/%2e%2e/", "/a+b", "/./a", "/a\\b", "/a;b"]:
         lst, e = exempt.check(bad)
         assert e and lst == [], bad
     assert "At most" in exempt.check("\n".join(f"/p{i}/" for i in range(exempt.MAX + 1)))[1]
@@ -205,17 +236,31 @@ def test_acme_warning(sites):
     cfg["network_exempt_paths"] = ["/.well-known/pki-validation/"]
     assert warn(cfg, sites)
     cfg["url_allow"] = [{"id": "u", "url": "/.well-known/", "match": "prefix", "site": ""}]
-    assert warn(cfg, sites) is None  # the URL allowlist runs earlier and lets them through
+    assert warn(cfg, sites) is None  # the URL allowlist runs before the network rules and lets them through
+    cfg["block_direct_ip"] = True
+    w = warn(cfg, sites)  # ... but after direct-IP blocking: IP-address certificates still fail
+    assert w and w.startswith("Let's Encrypt renewals of IP-address certificates") and "direct IP blocking" in w
+    cfg["url_allow"] = [{"id": "u", "url": "/.well-known/acme-challenge/token", "match": "exact", "site": ""}]
+    cfg["block_direct_ip"] = False
+    assert warn(cfg, sites)  # an exact entry never covers the validator's random token
     cfg["url_allow"] = []
+    cfg["anon"]["exempt_sites"] = sorted(sites)  # every site exempt from VPN & Datacenter:
+    w = warn(cfg, sites)  # no domain warning, but a bare-IP request matches no site
+    assert w.startswith("Let's Encrypt renewals of IP-address certificates") and "Datacenter = Block" in w
+    cfg["anon"]["exempt_sites"] = ["second.example.org"]
+    assert warn(cfg, sites).startswith("Let's Encrypt renewals will fail:")  # waftest is not exempt
+    cfg["anon"]["exempt_sites"] = []
     cfg["anon"]["categories"]["datacenter"] = "off"
     cfg["block_direct_ip"] = True
-    assert "direct IP blocking" in warn(cfg, sites)
+    w = warn(cfg, sites)  # only direct-IP blocking: domain validation (Host = domain) is not affected
+    assert w.startswith("Let's Encrypt renewals of IP-address certificates") and "Domain certificates are not" in w
     cfg["block_direct_ip"] = False
     cfg["country"] = {"mode": "allow", "list": ["GB"]}
     assert "country rules" in warn(cfg, sites)
     cfg["country"] = {"mode": "off", "list": []}
     cfg["country_sites"] = {"second.example.org": {"setting": "own", "own_mode": "block", "own_list": ["CN"]}}
-    assert "country rules" in warn(cfg, sites)  # a per-site country rule counts too
+    w = warn(cfg, sites)
+    assert "country rules" in w and w.startswith("Let's Encrypt renewals will fail:")  # a per-site rule counts too
     cfg["network_exempt_paths"] = list(exempt.DEFAULT)
     assert warn(cfg, sites) is None
     assert warn(config.defaults(), sites) is None  # new install: direct-IP blocking on, /.well-known/ exempt

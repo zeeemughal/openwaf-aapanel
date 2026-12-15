@@ -240,10 +240,19 @@ def test_network_exempt_paths_api(main):
     assert saved()["network_exempt_paths"] == ["/.well-known/", "/hooks/stripe"]  # unchanged after a refused input
     # removing /.well-known/ while direct-IP blocking is on (default): saved, with the Let's Encrypt warning
     r = main.set_network_exempt_paths({"exempt_list": "/hooks/stripe"})
-    assert r["status"] and "Let's Encrypt renewals will fail" in r["msg"] and "direct IP blocking" in r["msg"]
+    assert r["status"] and "IP-address certificates" in r["msg"] and "direct IP blocking" in r["msg"]
     assert "Let's Encrypt" in (main.get_status({})["acme_warning"] or "")
     main.set_network_exempt_paths({"exempt_list": "/.well-known/acme-challenge/"})
     assert main.get_status({})["acme_warning"] is None
+
+
+def test_saving_the_list_clears_the_migration_note(main):
+    cfg = config.load()
+    cfg["exempt_paths_dropped"] = ["/"]
+    config.save(cfg)
+    assert main.get_status({})["exempt_paths_dropped"] == ["/"]
+    assert main.set_network_exempt_paths({"exempt_list": "/.well-known/"})["status"]
+    assert main.get_status({})["exempt_paths_dropped"] == [] and "exempt_paths_dropped" not in saved()
 
 
 def test_set_country_ignores_the_old_exempt_paths_parameter(main):

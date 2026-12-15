@@ -218,6 +218,9 @@ are not detected** (that needs a paid feed).
 *Settings → Paths that skip country, network and bare-IP blocks* is one list shared by the **country rules**, **VPN &
 Datacenter** (Tor / VPN / datacenter) and **direct IP** blocking. Requests to these paths are not checked by those
 three rule groups; everything else still applies to them (IP block list, access rules, rate limits, OWASP rules).
+Only plain validation fetches skip: GET or HEAD without a query string or request body. A POST, or
+`/.well-known/x?rest_route=...` that a front controller would route into the application, is checked like any other
+request.
 
 The default is `/.well-known/`: Let's Encrypt and other certificate validators connect from cloud datacenters in
 many countries (and to the server's IP address for IP certificates), so without it HTTP-01 renewals fail as soon as
@@ -225,7 +228,7 @@ a country, datacenter or direct-IP rule blocks. The Overview warns when a blocki
 `/.well-known/acme-challenge/`. A path ending in `/` covers everything below it; any other path covers itself and
 everything below it as a whole segment (`/.well-known` never covers `/.well-knownx`). Matching is case-sensitive and
 done after URL-decoding and normalisation, so `/.well-known/../wp-login.php` is not exempt; a path containing a
-backslash (or `%5c`) is never exempt.
+backslash (or `%5c`) or `;` is never exempt.
 
 ## Rate limiting
 
