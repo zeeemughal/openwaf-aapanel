@@ -32,4 +32,6 @@ INCLUDE_FILE = os.environ.get("OPENWAF_INCLUDE", "/www/server/panel/vhost/apache
 PANEL_DIR = "/www/server/panel"
 PANEL_PY = PANEL_DIR + "/pyenv/bin/python3"
 PANEL_TEMP = PANEL_DIR + "/temp"  # files the panel lets the user download
+VHOST_DIR = PANEL_DIR + "/vhost/apache"  # aaPanel's Apache vhost files (CustomLog of each site: preview.py)
+WWWLOGS = os.environ.get("OPENWAF_WWWLOGS", "/www/wwwlogs")  # aaPanel's access logs (read by the block preview)
 COUNTRY_CODES_JSON = PANEL_DIR + "/BTPanel/static/js/countryCode.json"  # aaPanel's country names

@@ -247,24 +247,36 @@ def _conn():
     return _db
 
 
+def write_error(msg: str) -> None:
+    """Record the last update error ('' = the last update worked); shown on the Settings page."""
+    _write_error(msg)
+
+
 def _write_error(msg):
     os.makedirs(paths.STATE_DIR, exist_ok=True)
     with open(paths.STATE_DIR + "/geo_error", "w") as f:
         f.write(msg)
 
 
+def in_use(cfg: dict, sites: dict) -> bool:
+    """Is a country rule (global or per site) in use, i.e. does a new database change the generated config?"""
+    from . import countries
+
+    return countries.global_rule(cfg)[0] != "off" or any(
+        e["mode"] != "off" for e in countries.site_overrides(cfg, sites).values()
+    )
+
+
 def regenerate_config() -> bool:
     """Re-apply the WAF config so country lists pick up the new database - when any country rule (global or per
     site) is in use; per-site rules keep their own copy of the lists."""
-    from . import config, countries, engine, panel
+    from . import config, engine, panel
 
     try:
         with config.lock():
             cfg = config.load()
             sites = panel.sites()
-            if countries.global_rule(cfg)[0] == "off" and not any(
-                e["mode"] != "off" for e in countries.site_overrides(cfg, sites).values()
-            ):
+            if not in_use(cfg, sites):
                 return False
             r = engine.apply(cfg, sites)
     except LockTimeout:

@@ -68,24 +68,32 @@ var LOGS = {
     data: [
         { id: 41, time: '2025-12-10 09:55:01', site: 'shop.example.org', ip: '203.0.113.7', country: 'GB', method: 'GET',
             uri: '/login.php?q=1%27%20UNION', status: 403, action: 'blocked', category: 'SQL injection', rule_id: '942100',
-            rule_msg: 'SQL Injection Attack Detected', score: 10, ua: 'curl/8' },
+            rule_msg: 'SQL Injection Attack Detected', score: 10, ua: 'curl/8', network: 'VPN', target: 'ARGS:q', waf_ms: 3.2, hits: 1,
+            last: '' },
+        { id: 39, time: '2025-12-10 09:51:00', site: '203.0.113.1', ip: '192.0.2.50', country: 'US', method: 'GET', uri: '/.env',
+            status: 403, action: 'blocked', category: 'Direct IP access', rule_id: '4100123', rule_msg: 'Direct IP access: Host is an IP',
+            score: 0, ua: 'zgrab', network: 'Direct IP access', target: '', waf_ms: null, hits: 37, last: '09:58:10' },
         { id: 40, time: '2025-12-10 09:50:00', site: 'blog.example.org', ip: '198.51.100.9', country: '', method: 'POST',
             uri: '/wp-login.php', status: 200, action: 'monitored', category: 'XSS', rule_id: '941100', rule_msg: 'XSS <script>',
-            score: 5, ua: 'Mozilla' }
+            score: 5, ua: 'Mozilla', network: '', target: 'ARGS:<b>x', waf_ms: 1.1, hits: 1, last: '' }
     ],
-    count: 2, p: 1, rows: 20, categories: ['SQL injection', 'XSS'], sites: ['blog.example.org', 'shop.example.org']
+    count: 3, requests: 39, p: 1, rows: 20, categories: ['SQL injection', 'XSS'], networks: ['Direct IP access', 'VPN'],
+    sites: ['blog.example.org', 'shop.example.org']
 };
 
 var DETAIL = {
     id: 41, time: '2025-12-10 09:55:01', site: 'shop.example.org', ip: '203.0.113.7', country: 'GB', method: 'GET',
     uri: '/login.php?q=1', status: 403, action: 'blocked', category: 'SQL injection', rule_id: '942100', rule_msg: 'SQLi',
-    rule_ids: '942100,949110', score: 10, ua: 'curl/8', unique_id: 'aBcD1234',
+    rule_ids: '942100,949110', score: 10, ua: 'curl/8', unique_id: 'aBcD1234', network: 'VPN', target: 'ARGS:q',
+    rule_targets: '942100=ARGS:q', waf_ms: 3.2, hits: 1, last: '',
     request: { request_line: 'GET /login.php?q=1 HTTP/1.1', headers: { Host: 'shop.example.org', 'User-Agent': 'curl/8' }, body: '' },
     response: { status: 403, headers: {} },
     messages: [
         { id: '942100', msg: 'SQL Injection Attack Detected via libinjection', data: 'Matched Data: s&1c found within ARGS:q',
-            severity: 'CRITICAL', tags: ['attack-sqli'], file: 'REQUEST-942-APPLICATION-ATTACK-SQLI.conf', match: '', pl: '1' },
-        { id: '949110', msg: 'Inbound Anomaly Score Exceeded', data: '', severity: '', tags: [], file: 'REQUEST-949.conf', match: '', pl: '' }
+            severity: 'CRITICAL', tags: ['attack-sqli'], file: 'REQUEST-942-APPLICATION-ATTACK-SQLI.conf', match: '', pl: '1',
+            target: 'ARGS:q' },
+        { id: '949110', msg: 'Inbound Anomaly Score Exceeded', data: '', severity: '', tags: [], file: 'REQUEST-949.conf', match: '', pl: '',
+            target: '' }
     ],
     engine: 'ENABLED', targets: ['ARGS:q']
 };
@@ -153,6 +161,33 @@ var ACCESS = {
     sites: ['blog.example.org', 'shop.example.org']
 };
 
+var PREVIEW = {
+    kind: 'anon', title: 'VPN & Datacenter = Block', days: 7, since: NOW - 7 * 86400, until: NOW, covered_from: NOW - 5 * 86400,
+    requests: 120, ips: 4, already_denied: 3,
+    by: [{ key: 'Datacenter', count: 100 }, { key: 'VPN', count: 20 }],
+    top_ips: [{ ip: '192.0.2.10', country: 'GB', count: 90 }, { ip: '198.51.100.20', country: '', count: 30 }],
+    top_paths: [{ path: 'shop.example.org /app/inbox.php', count: 80 }, { path: '(bare IP / other host) /.well-known/acme-challenge/t', count: 6 }],
+    sites: [{ site: 'shop.example.org', count: 114 }],
+    warnings: [
+        { kind: 'validation', text: 'Certificate validation requests would be blocked.', items: [{ ip: '198.51.100.20', count: 6 }] },
+        { kind: 'users', text: 'Likely real users <script>', items: [{ ip: '192.0.2.10', ok: 85, requests: 90, paths: 12 }] },
+        { kind: 'admin', text: 'Admin / login paths', items: [{ ip: '192.0.2.10', count: 4 }] }
+    ],
+    sources: [{ site: 'shop.example.org', file: '/www/wwwlogs/shop.example.org-access_log', lines: 5000, truncated: false, error: '' },
+        { site: '(default vhost: bare IP / other hosts)', file: '/www/wwwlogs/access_log', lines: 0, truncated: false, error: 'no log file' }],
+    notes: ['Estimated from the access logs.'], status: true
+};
+var SLOW = {
+    events: 25, avg_ms: 2.5, max_ms: 40.1,
+    paths: [{ path: 'shop.example.org /search.php', count: 5, avg_ms: 12.5, max_ms: 40.1 }],
+    rules: [{ rule: '942100', count: 9, avg_ms: 3.1, max_ms: 9.9 }]
+};
+var FIELD_PREVIEW = {
+    status: true, exclusion: { rules: ['942100'], target: 'ARGS:q', url: '/login.php', match: 'exact', site: 'shop.example.org' },
+    rule_text: 'SecRule REQUEST_FILENAME "@streq /login.php" "id:4103001,phase:1,..."',
+    impact: { days: 30, events: 4, below: 3, ips: [{ ip: '203.0.113.7', count: 4 }] }, exists: false
+};
+
 function responses(variant) {
     var st = JSON.parse(JSON.stringify(STATUS));
     if (variant === 'setup') {
@@ -161,6 +196,7 @@ function responses(variant) {
     }
     if (variant === 'problem') { st.problem = 'module_missing'; st.problem_msg = 'Apache was reinstalled.'; }
     if (variant === 'new') {
+        st.monitor_open = ['global', 'shop.example.org'];
         st.exempt_paths_dropped = ['/'];
         st.acme_warning = "Let's Encrypt renewals will fail: Datacenter = Block can deny /.well-known/acme-challenge/ and no path "
             + "under 'Paths that skip country, network and bare-IP blocks' (Settings) covers it. Add /.well-known/ there.";
@@ -178,7 +214,8 @@ function responses(variant) {
         get_ip_list: IPLIST, get_country: COUNTRY, get_anon: ANON, get_url_allow: URLS, get_rate_rules: RATE,
         get_access_rules: ACCESS, get_text_log: { log: 'line 1\nline 2' },
         get_build_log: { running: false, log: 'build output', status: st }, config_test: { status: true, msg: 'Syntax OK' },
-        lookup_ip: { ip: '203.0.113.7', country: 'GB' }, export_logs: { status: true, msg: '/tmp/x.csv' }
+        lookup_ip: { ip: '203.0.113.7', country: 'GB' }, export_logs: { status: true, msg: '/tmp/x.csv' },
+        preview_block: PREVIEW, get_slow: SLOW, preview_field_exclusion: FIELD_PREVIEW
     };
 }
 

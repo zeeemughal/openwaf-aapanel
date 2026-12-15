@@ -130,6 +130,9 @@ DEFAULTS = {
     "log_days": LIMITS["log_days"][2],
     "log_max_mb": LIMITS["log_max_mb"][2],  # hard cap for the attack log database
     "log_lowscore": False,
+    # store country / direct-IP / Tor / VPN / datacenter denials as one row per IP + rule + site per hour with a
+    # counter (statistics still count every request); off = one row per request, as before 1.7
+    "log_summarize": False,
     "auto_rebuild": True,  # rebuild the module automatically after Apache is reinstalled/upgraded
     "block_direct_ip": True,  # reject requests to the server's IP address / without a Host header (scanners)
     # paths that skip the country, Tor / VPN / datacenter and direct-IP rules (see exempt.py)
@@ -294,6 +297,18 @@ def load(path: str | None = None) -> dict:
 def save(cfg: dict, path: str | None = None) -> None:
     """Atomic write, readable by root only (the settings include IP lists and notes)."""
     write_json_atomic(path or paths.CONFIG_FILE, cfg, mode=0o600)
+
+
+def open_monitors(cfg: dict, sites: dict | None = None) -> list:
+    """Where Monitor mode is on without an end date ("monitor until I change it"): "global" and / or site names.
+    A site that follows the global mode is covered by "global"; sites no longer in the panel are ignored."""
+    out = []
+    if cfg.get("mode") == "detect" and not int(cfg.get("monitor_until") or 0):
+        out.append("global")
+    for name, sc in sorted((cfg.get("sites") or {}).items()):
+        if sc.get("mode") == "detect" and not int(sc.get("monitor_until") or 0) and (sites is None or name in sites):
+            out.append(name)
+    return out
 
 
 def expire_monitors(cfg: dict, now: int) -> list:
