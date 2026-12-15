@@ -20,7 +20,7 @@ def full_cfg():
                 {"id": "u1", "url": "/healthz", "match": "exact", "site": ""},
                 {"id": "u2", "url": "/admin/", "match": "prefix", "site": "waftest.example.org"},
             ],
-            "country": {"mode": "allow", "list": ["GB", "PK"], "exempt_paths": ["/.well-known/"]},
+            "country": {"mode": "allow", "list": ["GB", "PK"]},
             "exclusions": [
                 {
                     "id": "x1",
@@ -284,7 +284,7 @@ def test_path_rules_decode_and_normalise(sites, ctx):
     assert '"@beginsWith /wp-admin/"' in admin and "t:normalizePath,t:lowercase" in admin
     rx = [ln for ln in pre.splitlines() if "Access rule [Rx]" in ln][0]
     assert "^/Api/\\\\D" in rx and "t:lowercase" not in rx  # a user regex is never lowercased
-    scope = [ln for ln in pre.splitlines() if "skipAfter:MODSEC_WAF_ANON_END" in ln and "REQUEST_FILENAME" in ln][0]
+    scope = [ln for ln in pre.splitlines() if "skipAfter:MODSEC_WAF_ANON_END" in ln and "!@rx" in ln][0]
     assert "\\\\/checkout" in scope and "t:lowercase" in scope
 
 

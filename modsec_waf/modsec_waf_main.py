@@ -27,7 +27,7 @@ sys.path.insert(0, _HERE)
 # Bound by _bind() below: the openwaf package is (re)imported when its files change on disk. Declared here so the
 # names are known to readers and linters; None until the first _bind().
 VERSION = CATEGORIES = None
-anon = collector = config = countries = engine = geo = panel = paths = rules = stats = watchdog = V = util = None
+anon = collector = config = countries = engine = exempt = geo = panel = paths = rules = stats = watchdog = V = util = None
 arg = err = norm_ip = ok = to_bool = to_int = None
 
 
@@ -50,7 +50,7 @@ def _bind():
         for name in [n for n in sys.modules if n == "openwaf" or n.startswith("openwaf.")]:
             del sys.modules[name]
     import openwaf
-    from openwaf import anon, collector, config, countries, engine, geo, panel, paths, rules, stats, watchdog
+    from openwaf import anon, collector, config, countries, engine, exempt, geo, panel, paths, rules, stats, watchdog
     from openwaf import validate
     from openwaf import util
 
@@ -68,6 +68,7 @@ def _bind():
         watchdog=watchdog,
         countries=countries,
         anon=anon,
+        exempt=exempt,
         V=validate,
         CATEGORIES=config.CATEGORIES,
         arg=util.arg,
@@ -125,6 +126,13 @@ class modsec_waf_main:
         panel.write_log(msg)
         return ok(msg + (" (Apache reloaded)" if r.get("reloaded") else ""))
 
+    def _acme_note(self, r, cfg):
+        """Append the Let's Encrypt warning (exempt.acme_warning) to a successful save message."""
+        warn = exempt.acme_warning(cfg, self._sites()) if r.get("status") else None
+        if warn:
+            r["msg"] += ". Warning: " + warn
+        return r
+
     def _collect(self):
         try:
             collector.run(quiet=True, block=False)
@@ -161,6 +169,7 @@ class modsec_waf_main:
             "include_present": os.path.exists(paths.INCLUDE_FILE),
             "db_size": collector.db_size(),
             "log_max_mb": cfg.get("log_max_mb"),
+            "acme_warning": exempt.acme_warning(cfg, self._sites()),
         }
         r.update(watchdog.status())
         return r
@@ -318,7 +327,17 @@ class modsec_waf_main:
                         cfg["categories"][c[0]] = bool(cats[c[0]])
             except (ValueError, TypeError, AttributeError):
                 return err("Invalid categories")
-        return self._save_apply(cfg, "Global settings saved")
+        return self._acme_note(self._save_apply(cfg, "Global settings saved"), cfg)
+
+    @_locked
+    def set_network_exempt_paths(self, args):
+        """Paths that skip the country, Tor / VPN / datacenter and direct-IP rules (one path per line)."""
+        cfg = config.load()
+        lst, e = exempt.check(arg(args, "exempt_list", "") or "")
+        if e:
+            return err(e)
+        cfg["network_exempt_paths"] = lst
+        return self._acme_note(self._save_apply(cfg, "Exempt paths saved"), cfg)
 
     @_locked
     def set_enabled(self, args):
@@ -401,6 +420,7 @@ class modsec_waf_main:
         built_source, built_version = geo.installed()
         return {
             "config": cfg["country"],
+            "exempt_paths": cfg.get("network_exempt_paths") or [],
             "countries": codes,
             "geo_version": built_version,
             "geo_ready": ready,
@@ -426,12 +446,10 @@ class modsec_waf_main:
             return err("Select at least one country")
         if mode != "off" and not os.path.isdir(paths.GEO_DIR + "/cc"):
             return err("The country database is not downloaded yet. Click 'Update database' first.")
-        exempt = [p.strip() for p in (arg(args, "exempt_paths", "") or "").splitlines() if p.strip()]
-        for p in exempt:
-            if not V.PATH_SAFE_RE.match(p):
-                return err("Invalid exempt path: " + p)
-        cfg["country"] = {"mode": mode, "list": codes, "exempt_paths": exempt}
-        r = self._save_apply(cfg, "Country rules saved")
+        # exempt paths are a shared setting since 1.6.1 (set_network_exempt_paths); an old cached UI may still send
+        # "exempt_paths" here: it is ignored
+        cfg["country"] = {"mode": mode, "list": codes}
+        r = self._acme_note(self._save_apply(cfg, "Country rules saved"), cfg)
         stale = [n for n in sorted(self._sites()) if countries.effective(cfg, n)["stale"]]
         if r.get("status") and stale:
             r["msg"] += (
@@ -470,7 +488,9 @@ class modsec_waf_main:
         cfg["country_sites"] = cs
         if countries.effective(cfg, site)["mode"] != "off" and not os.path.isdir(paths.GEO_DIR + "/cc"):
             return err("The country database is not downloaded yet. Click 'Update database' first.")
-        return self._save_apply(cfg, f"Country rule for {site}: {countries.describe(countries.effective(cfg, site))}")
+        return self._acme_note(
+            self._save_apply(cfg, f"Country rule for {site}: {countries.describe(countries.effective(cfg, site))}"), cfg
+        )
 
     def _start_geo_update(self, force=False):
         panel.start_script("geo.py", ["update", "--force"] if force else ["update"], log=paths.GEO_LOG)
@@ -697,6 +717,7 @@ class modsec_waf_main:
         ]
         return {
             "config": cfg["anon"],
+            "exempt_paths": cfg.get("network_exempt_paths") or [],
             "lists": lists,
             "sites": sorted(self._sites()),
             "updating": panel.script_running("anon.py"),
@@ -732,7 +753,7 @@ class modsec_waf_main:
         if missing:
             return err("The lists are not downloaded yet ({}). Click 'Update lists' first.".format(", ".join(missing)))
         cfg["anon"] = a
-        return self._save_apply(cfg, "Anonymous network rules saved")
+        return self._acme_note(self._save_apply(cfg, "Anonymous network rules saved"), cfg)
 
     def update_anon(self, args):
         if panel.script_running("anon.py"):

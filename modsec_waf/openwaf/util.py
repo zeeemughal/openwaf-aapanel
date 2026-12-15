@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+from urllib.parse import unquote_plus
 
 
 def ok(msg: str = "Success", **extra) -> dict:
@@ -82,6 +83,22 @@ def esc(s) -> str:
 
 def rx_escape(s: str) -> str:
     return re.sub(r"([.^$*+?(){}\[\]|\\/])", r"\\\1", s)
+
+
+def norm_path(path: str) -> str:
+    """A configured path as REQUEST_FILENAME looks after t:urlDecodeUni,t:normalizePath: decoded, no //, /./ or /../."""
+    p = unquote_plus(path)
+    segs: list = []
+    for seg in p.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if segs:
+                segs.pop()
+            continue
+        segs.append(seg)
+    out = "/" + "/".join(segs)
+    return out + "/" if p.endswith("/") and out != "/" else out
 
 
 # ---------------------------------------------------------------- files written by root

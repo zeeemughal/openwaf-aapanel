@@ -3,6 +3,32 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.6.1] - 2026-12-15
+
+### Fixed
+- **Let's Encrypt renewals failed with VPN & Datacenter set to Block.** The Tor / VPN / datacenter rules had no path
+  exemption, so HTTP-01 validators (which run in cloud datacenters) were denied and certificates stopped renewing.
+  The country rules and direct-IP blocking already skipped `/.well-known/`; the network rules now do too.
+
+### Changed
+- **One setting for exempt paths:** *Settings → Paths that skip country, network and bare-IP blocks*
+  (`network_exempt_paths`, default `/.well-known/`) is shared by the country rules, the Tor / VPN / datacenter rules
+  and direct-IP blocking (which had `/.well-known/` hard-coded). The skip jumps only those three rule groups: the IP
+  block list, access rules, URL rules, rate limits and the OWASP rules still apply on these paths. The exempt-paths
+  field on the Country page is gone; the Country and VPN & Datacenter pages show the list and link to Settings.
+- An exempt path without a trailing `/` now covers only whole segments (`/.well-known` covers `/.well-known/x`, no
+  longer `/.well-knownx`). Matching stays case-sensitive and decodes / normalises the path first, like every path rule.
+- The Overview, and the save messages of the country, VPN & Datacenter and Settings pages, warn when a blocking
+  country, network or direct-IP rule is on and no exempt path covers `/.well-known/acme-challenge/`
+  ("Let's Encrypt renewals will fail").
+
+### Upgrade notes
+- The country exempt paths move to the new setting automatically (the old key is removed), so existing installs keep
+  `/.well-known/` - and it now also applies to Tor / VPN / datacenter. Because direct-IP blocking always exempted
+  `/.well-known/`, that entry is kept when direct-IP blocking is on even if it had been removed from the country list
+  (it is then reachable from blocked countries too). Paths are stored in their normalised form.
+- Your own exempt paths now also skip the VPN & Datacenter and direct-IP rules. Review them in Settings.
+
 ## [1.6.0] - 2026-12-10
 
 ### Security

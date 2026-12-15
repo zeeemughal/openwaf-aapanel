@@ -7,7 +7,7 @@ from modsec_lint import lint
 
 def cfg_with(global_mode="block", global_list=("CN", "RU"), sites=None):
     cfg = config.defaults()
-    cfg["country"] = {"mode": global_mode, "list": list(global_list), "exempt_paths": ["/.well-known/"]}
+    cfg["country"] = {"mode": global_mode, "list": list(global_list)}
     cfg["country_sites"] = sites or {}
     return cfg
 
@@ -97,7 +97,7 @@ def test_generated_rules(ctx):
     assert sorted(f for f in files if f.startswith("geo-")) == ["geo-1.txt", "geo-2.txt", "geo-3.txt"]
     assert pre.count("(site rule)") == 3 and "Country blocked (global rule)" in pre
     assert "setvar:tx.modsec_waf_geo=999" in pre  # d.org: no country rule
-    assert pre.index('MODSEC_WAF_COUNTRY_END"') > pre.index("/.well-known/")  # exempt paths first
+    assert pre.index('MODSEC_WAF_COUNTRY_END"') > pre.index("id:4105001,")  # exempt paths first
     assert pre.index("id:4105590") < pre.index("id:4105900")  # site rules before global
     allow_file = [f for f in files if f.startswith("geo-") and "192.168.0.0/16" in files[f]]
     assert len(allow_file) == 1 and "2.16.0.0/13" in files[allow_file[0]]  # allow-only: GB + private nets

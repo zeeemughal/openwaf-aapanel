@@ -92,6 +92,11 @@ for s in site-a site-b site-c site-d; do
 VH
     sudo a2ensite -q $s >/dev/null
 done
+# a Let's Encrypt HTTP-01 token on every site and on the default host (bare-IP requests)
+for d in /var/www/site-a /var/www/site-b /var/www/html; do
+    sudo mkdir -p $d/.well-known/acme-challenge $d/.well-known/rl
+    echo tok | sudo tee $d/.well-known/acme-challenge/tok $d/.well-known/rl/index.html >/dev/null
+done
 sudo apache2ctl -t
 sudo systemctl restart apache2
 
@@ -162,6 +167,40 @@ check "path: Off site, //wp-admin/"    403 "${P[@]}" -H 'Host: site-c.test' "htt
 check "path: Off site, /%77p-admin/"   403 "${P[@]}" -H 'Host: site-c.test' "http://127.0.0.1/%77p-admin/"
 check "path: allowlist /healthz/../ no bypass" 403 "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/healthz/../?$SQLI"
 refused "path: allowlist /healthz%2f..%2f no bypass" "${P[@]}" -H 'Host: site-a.test' "http://127.0.0.1/healthz%2f..%2f?$SQLI"
+# shared exempt paths (network_exempt_paths = /.well-known/): skip the country, Tor / VPN / datacenter and direct-IP
+# rules - and nothing else. Sources: country XA .4, Tor .10, VPN .11, direct IP (.9 with Host = IP).
+ACME=/.well-known/acme-challenge/tok
+check "exempt: country XA reaches $ACME"  200 --interface 127.0.0.4 -H 'Host: site-a.test' "http://127.0.0.1$ACME"
+check "exempt: Tor reaches $ACME"         200 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1$ACME"
+check "exempt: VPN reaches $ACME"         200 --interface 127.0.0.11 -H 'Host: site-a.test' "http://127.0.0.1$ACME"
+check "exempt: Tor on a Monitor site"     200 --interface 127.0.0.10 -H 'Host: site-b.test' "http://127.0.0.1$ACME"
+check "exempt: bare IP reaches $ACME"     200 --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1$ACME"
+check "exempt: Tor elsewhere still blocked" 403 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1/index.html"
+check "exempt: IP block list still applies" 403 --interface 127.0.0.2 -H 'Host: site-a.test' "http://127.0.0.1$ACME"
+check "exempt: access rule still applies" 403 --interface 127.0.0.14 -H 'Host: site-a.test' "http://127.0.0.1$ACME"
+check "exempt: OWASP rules still apply (Tor)" 403 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1$ACME?$SQLI"
+check "exempt: OWASP rules still apply (country)" 403 --interface 127.0.0.4 -H 'Host: site-a.test' "http://127.0.0.1$ACME?$SQLI"
+codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' --interface 127.0.0.10 -H 'Host: site-a.test' http://127.0.0.1/.well-known/rl/)"; done
+case "$codes" in *429) echo "PASS  exempt: rate limit still applies";; *) echo "FAIL  exempt: rate limit skipped:$codes"; fail=1;; esac
+# path confusion must not widen the exemption, for every family (1.5.x bypass shapes); 403 = the family's rule denied
+for src in "country|--interface 127.0.0.4|site-a.test" "tor|--interface 127.0.0.10|site-a.test" \
+    "vpn|--interface 127.0.0.11|site-a.test" "tor-monitor-site|--interface 127.0.0.10|site-b.test" \
+    "bare-ip|--interface 127.0.0.9|10.1.2.3"; do
+    IFS='|' read -r fam iface host <<<"$src"
+    read -ra I <<<"$iface"
+    for u in "/.well-known/../index.html" "/.well-known/%2e%2e/index.html" "/.well-known/%2E%2E/index.html" \
+        "/.well-known/.%2e/index.html" "/.well-known/./../index.html" "//.well-known/../index.html" \
+        "/.well-known/acme-challenge/%2e%2e/%2e%2e/index.html" "/.well-known;/../index.html" \
+        "/.WELL-KNOWN/acme-challenge/tok" "/.Well-Known/acme-challenge/tok" "/.well-known" "/.well-knownx/" \
+        "/x/.well-known/acme-challenge/tok" "/index.html?/.well-known/"; do
+        check "confusion [$fam]: $u" 403 "${P[@]}" "${I[@]}" -H "Host: $host" "http://127.0.0.1$u"
+    done
+    # Apache refuses or 404s these before a file outside /.well-known/ could be served (%2f: AllowEncodedSlashes Off;
+    # a backslash is a file-name character on Linux, not a separator)
+    for u in "/.well-known%2f..%2findex.html" "/.well-known/..%5cindex.html" '/.well-known/..\index.html'; do
+        refused "confusion [$fam]: $u" "${P[@]}" "${I[@]}" -H "Host: $host" "http://127.0.0.1$u"
+    done
+done
 check "threshold 25: one SQLi passes"  200 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI"
 check "threshold: site-d blocks 2 attacks" 403 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI&x=%3Cscript%3Ealert(1)%3C/script%3E"
 codes=""; for _ in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/rl/)"; done

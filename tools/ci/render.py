@@ -86,6 +86,18 @@ def scenario():
                     "action": "only",
                     "status": 403,
                 },
+                # the exempt paths must not skip access rules: 127.0.0.14 is blocked on site-a, also on /.well-known/
+                {
+                    "id": "a5",
+                    "name": "Block on exempt path",
+                    "enabled": True,
+                    "site": "site-a.test",
+                    "path": "",
+                    "match": "",
+                    "ips": ["127.0.0.14"],
+                    "action": "block",
+                    "status": 403,
+                },
                 {
                     "id": "a3",
                     "name": "Trust partner",
@@ -99,7 +111,8 @@ def scenario():
                 },
             ],
             # fake country codes from tools/ci/e2e.sh: XA = 127.0.0.4, XB = 127.0.0.5
-            "country": {"mode": "block", "list": ["XA"], "exempt_paths": ["/.well-known/"]},
+            "country": {"mode": "block", "list": ["XA"]},
+            "network_exempt_paths": ["/.well-known/"],
             "country_sites": {"site-b.test": {"setting": "changes", "base_mode": "block", "add": ["XB"], "remove": ["XA"]}},
             "rate_rules": [
                 {
@@ -127,6 +140,22 @@ def scenario():
                     "match": "prefix",
                     "methods": ["POST"],
                     "count_static": False,
+                    "limit": 10,
+                    "window": 60,
+                    "action": "block",
+                    "penalty": 0,
+                    "status": 429,
+                },
+                # ... nor rate limits
+                {
+                    "id": "ci4",
+                    "name": "CI exempt path",
+                    "enabled": True,
+                    "site": "",
+                    "path": "/.well-known/rl/",
+                    "match": "prefix",
+                    "methods": [],
+                    "count_static": True,
                     "limit": 10,
                     "window": 60,
                     "action": "block",

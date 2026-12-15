@@ -327,6 +327,7 @@
         api('get_overview', { range: state.range, site_name: state.site }, function (d) {
             st = d.status;
             var h = '<div class="mw-title">Overview</div>';
+            if (st.enabled && st.acme_warning) h += acmeAlert(st.acme_warning);
             if (!st.enabled) {
                 h += '<div class="mw-alert warn">The WAF is installed but <b>switched off</b>. No requests are inspected. '
                     + '<span class="mw-btn pri sm" id="mw-turn-on">Turn on</span></div>';
@@ -383,6 +384,7 @@
                 + '</div>';
             $body.html(h);
             bindCommon();
+            bindExemptLink();
             $('#mw-range [data-r]').on('click', function () { state.range = $(this).data('r'); renderOverview(st); });
             $('#mw-ov-site').on('change', function () { state.site = $(this).val(); renderOverview(st); });
             $('#mw-turn-on').on('click',
@@ -851,10 +853,7 @@
                         return '<label title="' + esc(x.name) + '"><input type="checkbox" class="mw-cc" value="' + esc(x.code) + '"'
                             + (sel[x.code] ? ' checked' : '') + '> ' + esc(x.code) + ' &middot; ' + esc(x.name) + '</label>';
                     }).join('') + '</div>')
-                + formRow('Exempt paths', '<textarea class="mw-text mw-w380" id="mw-cc-ex" rows="3">'
-                + esc((c.exempt_paths || []).join('\n'))
-                    + '</textarea><div class="mw-help">URL prefixes that are reachable from every country (keep /.well-known/ for SSL '
-                    + 'certificate renewals).</div>')
+                + formRow('Exempt paths', exemptSummary(d.exempt_paths))
                 + formRow('', '<span class="mw-btn pri" id="mw-cc-save">Save</span>')
                 + formRow('Database', (d.geo_ready ? esc(d.geo_name || '') + ' ' + esc(d.geo_version) : 'not downloaded')
                     + (d.geo_running ? ' <span class="mw-badge mw-b-orange">updating...</span>' : '')
@@ -880,7 +879,7 @@
                 var mode = $('input[name=mw-cmode]:checked').val();
                 var codes = $body.find('.mw-cc:checked').map(function () { return this.value; }).get();
                 var go = function () {
-                    api('set_country', { mode: mode, codes: codes.join(','), exempt_paths: $('#mw-cc-ex').val() },
+                    api('set_country', { mode: mode, codes: codes.join(',') },
                         function (r) { done(r, country); });
                 };
                 if (mode === 'allow') confirmBox('Only visitors from <b>' + esc(codes.join(', '))
@@ -889,6 +888,7 @@
             });
             $('#mw-geo-upd,#mw-geo-upd2').on('click', function () { api('update_geo', {}, function (r) { done(r); }); });
             $('#mw-geo-set').on('click', function () { $('#mw-menu p[data-p="settings"]').click(); });
+            bindExemptLink();
             $('#mw-geo-look').on('click', function () {
                 api('lookup_ip', { ip: $('#mw-geo-ip').val() },
                     function (r) { $('#mw-geo-res').html('<b>' + esc(r.country || 'unknown') + '</b>'); });
@@ -1143,6 +1143,7 @@
                     + '</textarea>'
                     + '<div class="mw-help">URL prefixes, one per line. Useful to stop bots on logins and forms while leaving the rest '
                     + 'of the site open.</div>')
+                + formRow('Exempt paths', exemptSummary(d.exempt_paths))
                 + formRow('Not on these sites', d.sites.length ? d.sites.map(function (s) {
                     return '<label class="mw-choice"><input type="checkbox" class="mw-an-ex" value="' + esc(s) + '"'
                         + ((c.exempt_sites || []).indexOf(s) >= 0 ? ' checked' : '') + '> ' + esc(s) + '</label>';
@@ -1158,6 +1159,7 @@
                 + '&middot; <a class="mw-link" href="https://www.bing.com/toolbox/bingbot.json" target="_blank" rel="noopener">Bing</a> '
                 + '&middot; <a class="mw-link" href="https://developer.apple.com/support/prepare-your-network-for-icloud-private-relay" '
                 + 'target="_blank" rel="noopener">Apple iCloud Private Relay</a></div>');
+            bindExemptLink();
             $body.find('#mw-an-upd').on('click', function () { api('update_anon', {}, function (r) { done(r, anonPage); }); });
             /* refresh until the download is done */
             if (d.updating) setTimeout(function () { if ($body.find('#mw-an-bar').length) anonPage(); }, POLL_MS * 2);
@@ -1504,6 +1506,89 @@
     /* ====================================================================================================
      * Settings
      * ==================================================================================================== */
+    /* Paths that skip the country, VPN & Datacenter and direct-IP rules (one shared list, server: openwaf/exempt.py) */
+    var EXEMPT_PATH_RE = /^\/[A-Za-z0-9_\-.\/~%+=:@!,;()*]{0,500}$/;
+    var ACME_PATH = '/.well-known/acme-challenge/token';
+    function exemptCovers(list, p) {
+        return (list || []).some(function (e) {
+            return e.slice(-1) === '/' ? p.indexOf(e) === 0 : (p === e || p.indexOf(e + '/') === 0);
+        });
+    }
+    function exemptPathError(p, list) {
+        if (!EXEMPT_PATH_RE.test(p)) return 'The path must start with / and contain only URL-safe characters';
+        if (/%|\+|\/\/|\/\.\.?(\/|$)/.test(p)) return 'Write the path plainly: no %-encoding, +, //, /./ or /../';
+        if (p === '/') return '/ would exempt the whole site';
+        if (exemptCovers(list, p)) return 'This path is already covered by the list';
+        return '';
+    }
+    function acmeAlert(msg, here) {
+        return '<div class="mw-alert warn"><b>Let\'s Encrypt renewals will fail.</b> ' + esc(msg)
+            + (here ? '' : ' <span class="mw-btn sm pri" data-exempt-go="1">Open Settings</span>') + '</div>';
+    }
+    function exemptSummary(list) {
+        list = list || [];
+        return (list.length ? list.map(function (p) { return '<code>' + esc(p) + '</code>'; }).join(' ') : '<i>none</i>')
+            + ' <span class="mw-help">(shared with the country, VPN &amp; Datacenter and direct IP rules - '
+            + '<a class="mw-link" data-exempt-go="1">change in Settings</a>)</span>';
+    }
+    function bindExemptLink() {
+        $body.find('[data-exempt-go]').on('click', function () {
+            state.exemptFocus = true;
+            $('#mw-menu p[data-p="settings"]').click();
+        });
+    }
+    function exemptCard(cfg, st) {
+        var list = cfg.network_exempt_paths || [];
+        return '<div class="mw-sub" id="mw-ex-card">Paths that skip country, network and bare-IP blocks'
+            + tip('Requests to these paths are not checked by the <b>country rules</b>, <b>VPN &amp; Datacenter</b> (Tor, VPN, '
+                + 'datacenter) and <b>direct IP</b> blocking. Everything else still applies to them: the IP block list, access rules, '
+                + 'rate limits and the OWASP rules.<br><br>Let\'s Encrypt and other certificate validators connect from cloud '
+                + 'datacenters in many countries (and to the server\'s IP address for IP certificates). Without '
+                + '<code>/.well-known/</code> here, certificate renewals fail as soon as one of these rules blocks.<br><br>'
+                + 'A path ending in / covers everything below it; any other path covers itself and everything below it. '
+                + 'Matching is case-sensitive and done after decoding, so /.well-known/../wp-login.php is not exempt.')
+            + '</div>'
+            + '<div class="mw-help mw-mt0">Keep <code>/.well-known/</code> so Let\'s Encrypt and other domain validations keep '
+            + 'working when countries, datacenters or bare-IP requests are blocked.</div>'
+            + (st.acme_warning ? acmeAlert(st.acme_warning, true) : '')
+            + '<table class="mw-tbl mw-w380 mw-mb4"><tbody>' + (list.length ? list.map(function (p) {
+                return '<tr><td><code>' + esc(p) + '</code></td><td class="mw-w70"><span class="mw-btn sm dan" data-exdel="'
+                    + esc(p) + '">Remove</span></td></tr>';
+            }).join('') : '<tr><td class="mw-help">No paths - every request is checked</td></tr>') + '</tbody></table>'
+            + '<div class="mw-bar"><input class="mw-input mw-w300" id="mw-ex-new" placeholder="/.well-known/" maxlength="500">'
+            + '<span class="mw-btn pri" id="mw-ex-add">Add path</span>'
+            + (exemptCovers(list, ACME_PATH) ? '' : '<span class="mw-btn" id="mw-ex-wk">Add /.well-known/</span>') + '</div>';
+    }
+    function bindExemptCard(cfg) {
+        var list = (cfg.network_exempt_paths || []).slice();
+        var save = function (next) {
+            api('set_network_exempt_paths', { exempt_list: next.join('\n') }, function (r) { done(r, settings); });
+        };
+        var add = function (p) {
+            var e = exemptPathError(p, list);
+            if (e) return layer.msg(e, { icon: 2 });
+            save(list.concat([p]));
+        };
+        $('#mw-ex-add').on('click', function () { add($.trim($('#mw-ex-new').val())); });
+        $('#mw-ex-new').on('keydown', function (e) { if (e.keyCode === 13) $('#mw-ex-add').click(); });
+        $('#mw-ex-wk').on('click', function () { add('/.well-known/'); });
+        $body.find('[data-exdel]').on('click', function () {
+            var p = String($(this).data('exdel'));
+            var next = list.filter(function (x) { return x !== p; });
+            var q = 'Remove <code>' + esc(p) + '</code>? Requests to it will be checked by the country, VPN &amp; Datacenter and '
+                + 'direct IP rules again.';
+            if (exemptCovers(list, ACME_PATH) && !exemptCovers(next, ACME_PATH)) {
+                q += '<br><b class="mw-warn-text">Let\'s Encrypt validation (/.well-known/acme-challenge/) will no longer be '
+                    + 'exempt: certificate renewals fail while any of these rules blocks.</b>';
+            }
+            confirmBox(q, function () { save(next); });
+        });
+        if (state.exemptFocus) {
+            state.exemptFocus = false;
+            var el = document.getElementById('mw-ex-card');
+            if (el && el.scrollIntoView) el.scrollIntoView();
+        }
+    }
     function settings() {
         api('get_config', {}, function (cfg) {
             api('get_status', {}, function (st) {
@@ -1516,7 +1601,7 @@
                         + 'Block requests to the server\'s IP address or without a hostname (403)</label>'
                         + tip('Visitors use your domains; requests to http://&lt;server IP&gt;/ are almost always scanners. '
                             + 'Always enforced (also in Monitor mode). '
-                            + 'Not affected: requests from the server itself, IPs on the allow list and /.well-known/.'))
+                            + 'Not affected: requests from the server itself, IPs on the allow list and the exempt paths below.'))
                     + formRow('Max log size', numInput('mw-s-maxmb', 'mw-w90', cfg, 'log_max_mb')
                         + ' MB <span class="mw-help">currently ' + (st.db_size / 1048576).toFixed(1)
                         + ' MB - the oldest events are deleted when the limit is reached</span>')
@@ -1527,6 +1612,7 @@
                         + ' Rebuild the ModSecurity module automatically when Apache is reinstalled or upgraded</label>')
                     + formRow('', '<span class="mw-btn pri" id="mw-s-save">Save</span>')
                     + '</div>'
+                    + exemptCard(cfg, st)
                     + '<div class="mw-sub">Country database</div><div class="mw-form">' + geoDbRow(st) + '</div>'
                     + '<div class="mw-sub">Engine</div><div class="mw-kv mw-form-170">'
                     + '<span class="k">ModSecurity</span><span>' + (st.module_installed ? esc(st.modsec_version) : 'not installed')
@@ -1552,6 +1638,7 @@
                     var on = !$(this).hasClass('on');
                     api('set_enabled', { enabled: on ? 1 : 0 }, function (r) { done(r, settings); });
                 });
+                bindExemptCard(cfg);
                 $('#mw-s-save').on('click', function () {
                     api('set_global', { log_days: $('#mw-s-days').val(), log_max_mb: $('#mw-s-maxmb').val(),
                         log_lowscore: $('#mw-s-low').is(':checked') ? 1 : 0, auto_rebuild: $('#mw-s-auto').is(':checked') ? 1 : 0,

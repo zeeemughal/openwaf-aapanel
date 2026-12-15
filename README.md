@@ -176,7 +176,7 @@ site can use:
 Changes to the global list reach *Default* and *Default + changes* sites automatically. If the global rule is switched
 between *block* and *allow only*, a site's changes would change meaning, so they are ignored (the site follows the
 global rule) and flagged until you review them. Private / LAN addresses are always allowed in allow-only mode, and
-exempt paths (default `/.well-known/` for SSL renewals) are reachable from every country.
+the [exempt paths](#exempt-paths) (default `/.well-known/` for certificate renewals) are reachable from every country.
 
 ## Country database
 
@@ -212,6 +212,19 @@ Detection is network-based and approximate: corporate VPNs and cloud desktops ca
 are not detected** (that needs a paid feed).
 
 ![VPN & Datacenter](docs/screenshots/vpn-datacenter.png)
+
+## Exempt paths
+
+*Settings → Paths that skip country, network and bare-IP blocks* is one list shared by the **country rules**, **VPN &
+Datacenter** (Tor / VPN / datacenter) and **direct IP** blocking. Requests to these paths are not checked by those
+three rule groups; everything else still applies to them (IP block list, access rules, rate limits, OWASP rules).
+
+The default is `/.well-known/`: Let's Encrypt and other certificate validators connect from cloud datacenters in
+many countries (and to the server's IP address for IP certificates), so without it HTTP-01 renewals fail as soon as
+a country, datacenter or direct-IP rule blocks. The Overview warns when a blocking rule is on and nothing covers
+`/.well-known/acme-challenge/`. A path ending in `/` covers everything below it; any other path covers itself and
+everything below it as a whole segment (`/.well-known` never covers `/.well-knownx`). Matching is case-sensitive and
+done after URL-decoding and normalisation, so `/.well-known/../wp-login.php` is not exempt.
 
 ## Rate limiting
 

@@ -14,7 +14,7 @@ var STATUS = {
     },
     geo_error: '', geo_running: false, building: false, build: { module: { status: 'ok', msg: 'ModSecurity 2.9.15', time: NOW } },
     enabled: true, enabled_setting: true, mode: 'detect', paranoia: 1, include_present: true, db_size: 5242880, log_max_mb: 1024,
-    problem: null, problem_msg: '', since: null, last_rebuild: null, recovered: null
+    problem: null, problem_msg: '', since: null, last_rebuild: null, recovered: null, acme_warning: null
 };
 
 var CATEGORIES = [
@@ -27,7 +27,7 @@ function config(extra) {
     var c = {
         enabled: true, mode: 'detect', paranoia: 2, inbound_threshold: 5, outbound_threshold: 4, body_limit_mb: 12,
         response_inspection: false, deny_status: 403, categories: { scanner: true, sqli: true, leakage: false },
-        ip_allow: [], ip_block: [], country: { mode: 'block', list: ['CN'], exempt_paths: ['/.well-known/'] }, country_sites: {},
+        ip_allow: [], ip_block: [], country: { mode: 'block', list: ['CN'] }, network_exempt_paths: ['/.well-known/'], country_sites: {},
         url_allow: [], rate_rules: [], monitor_until: NOW + 3 * 86400, sites: {}, log_days: 30, log_max_mb: 1024,
         log_lowscore: false, auto_rebuild: true, block_direct_ip: true, geo_source: 'user',
         exclusions: [
@@ -98,7 +98,7 @@ var IPLIST = {
 var COUNTRIES = [{ code: 'CN', name: 'China' }, { code: 'GB', name: 'United Kingdom' }, { code: 'PK', name: 'Pakistan' },
     { code: 'XK', name: 'XK' }];
 var COUNTRY = {
-    config: { mode: 'block', list: ['CN'], exempt_paths: ['/.well-known/'] }, countries: COUNTRIES, geo_version: '2025-12-09',
+    config: { mode: 'block', list: ['CN'] }, exempt_paths: ['/.well-known/'], countries: COUNTRIES, geo_version: '2025-12-09',
     geo_ready: true, geo_built_source: 'user', geo_name: 'ip-location-db user-country', geo_running: false,
     sites: [
         { name: 'shop.example.org', domains: ['shop.example.org'], setting: 'changes', add: ['PK'], remove: ['CN'], own_mode: 'block',
@@ -112,6 +112,7 @@ var COUNTRY = {
 var ANON = {
     config: { categories: { tor: 'block', vpn: 'monitor', datacenter: 'off' }, allow_crawlers: true, allow_relay: false,
         paths: ['/wp-login.php'], exempt_sites: ['blog.example.org'], status: 403 },
+    exempt_paths: ['/.well-known/'],
     lists: [
         { key: 'tor', title: 'Tor exit nodes', credit: 'Tor Project', entries: 1200, updated: NOW - 3600 },
         { key: 'vpn', title: 'VPN networks', credit: 'X4BNet', entries: 0, updated: 0 },
@@ -159,7 +160,11 @@ function responses(variant) {
         st.build = { module: { status: 'failed', msg: 'make failed', time: NOW } };
     }
     if (variant === 'problem') { st.problem = 'module_missing'; st.problem_msg = 'Apache was reinstalled.'; }
-    var cfg = config(variant === 'new' ? { body_nofiles_limit_mb: 2, limits: {
+    if (variant === 'new') {
+        st.acme_warning = "Let's Encrypt renewals will fail: Datacenter = Block can deny /.well-known/acme-challenge/ and no path "
+            + "under 'Paths that skip country, network and bare-IP blocks' (Settings) covers it. Add /.well-known/ there.";
+    }
+    var cfg = config(variant === 'new' ? { body_nofiles_limit_mb: 2, network_exempt_paths: ['/api/hook'], limits: {
         paranoia: [1, 4, 1], inbound_threshold: [1, 1000, 5], outbound_threshold: [1, 1000, 4], body_limit_mb: [1, 1024, 12],
         body_nofiles_limit_mb: [1, 64, 1], deny_status: [400, 599, 403], log_days: [1, 365, 30], log_max_mb: [50, 102400, 1024] } } : {});
     var ov = JSON.parse(JSON.stringify(OVERVIEW));
