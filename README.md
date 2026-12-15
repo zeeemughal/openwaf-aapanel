@@ -224,7 +224,8 @@ many countries (and to the server's IP address for IP certificates), so without 
 a country, datacenter or direct-IP rule blocks. The Overview warns when a blocking rule is on and nothing covers
 `/.well-known/acme-challenge/`. A path ending in `/` covers everything below it; any other path covers itself and
 everything below it as a whole segment (`/.well-known` never covers `/.well-knownx`). Matching is case-sensitive and
-done after URL-decoding and normalisation, so `/.well-known/../wp-login.php` is not exempt.
+done after URL-decoding and normalisation, so `/.well-known/../wp-login.php` is not exempt; a path containing a
+backslash (or `%5c`) is never exempt.
 
 ## Rate limiting
 

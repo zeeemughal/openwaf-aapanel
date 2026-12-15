@@ -17,7 +17,10 @@ All notable changes to this project are documented here. The format follows
   block list, access rules, URL rules, rate limits and the OWASP rules still apply on these paths. The exempt-paths
   field on the Country page is gone; the Country and VPN & Datacenter pages show the list and link to Settings.
 - An exempt path without a trailing `/` now covers only whole segments (`/.well-known` covers `/.well-known/x`, no
-  longer `/.well-knownx`). Matching stays case-sensitive and decodes / normalises the path first, like every path rule.
+  longer `/.well-knownx`). Matching stays case-sensitive and decodes / normalises the path first, like every path rule;
+  a path containing a backslash (or `%5c`) is never exempt.
+- After a plugin upgrade the watchdog regenerates the configuration once (within a minute), so rule fixes like this
+  one take effect without saving a setting first.
 - The Overview, and the save messages of the country, VPN & Datacenter and Settings pages, warn when a blocking
   country, network or direct-IP rule is on and no exempt path covers `/.well-known/acme-challenge/`
   ("Let's Encrypt renewals will fail").

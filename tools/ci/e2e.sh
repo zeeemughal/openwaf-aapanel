@@ -95,7 +95,7 @@ done
 # a Let's Encrypt HTTP-01 token on every site and on the default host (bare-IP requests)
 for d in /var/www/site-a /var/www/site-b /var/www/html; do
     sudo mkdir -p $d/.well-known/acme-challenge $d/.well-known/rl
-    echo tok | sudo tee $d/.well-known/acme-challenge/tok $d/.well-known/rl/index.html >/dev/null
+    echo tok | sudo tee $d/.well-known/acme-challenge/tok $d/.well-known/rl/index.html $d/hook $d/hookx >/dev/null
 done
 sudo apache2ctl -t
 sudo systemctl restart apache2
@@ -192,15 +192,17 @@ for src in "country|--interface 127.0.0.4|site-a.test" "tor|--interface 127.0.0.
         "/.well-known/.%2e/index.html" "/.well-known/./../index.html" "//.well-known/../index.html" \
         "/.well-known/acme-challenge/%2e%2e/%2e%2e/index.html" "/.well-known;/../index.html" \
         "/.WELL-KNOWN/acme-challenge/tok" "/.Well-Known/acme-challenge/tok" "/.well-known" "/.well-knownx/" \
-        "/x/.well-known/acme-challenge/tok" "/index.html?/.well-known/"; do
+        "/x/.well-known/acme-challenge/tok" "/index.html?/.well-known/" "/.well-known/..%5cindex.html" \
+        '/.well-known/..\index.html' '/.well-known/acme-challenge/a\b'; do
         check "confusion [$fam]: $u" 403 "${P[@]}" "${I[@]}" -H "Host: $host" "http://127.0.0.1$u"
     done
-    # Apache refuses or 404s these before a file outside /.well-known/ could be served (%2f: AllowEncodedSlashes Off;
-    # a backslash is a file-name character on Linux, not a separator)
-    for u in "/.well-known%2f..%2findex.html" "/.well-known/..%5cindex.html" '/.well-known/..\index.html'; do
-        refused "confusion [$fam]: $u" "${P[@]}" "${I[@]}" -H "Host: $host" "http://127.0.0.1$u"
-    done
+    # %2f: Apache refuses it (AllowEncodedSlashes Off) or the rule denies it
+    refused "confusion [$fam]: %2f" "${P[@]}" "${I[@]}" -H "Host: $host" "http://127.0.0.1/.well-known%2f..%2findex.html"
 done
+# an entry without a trailing slash covers whole segments only (/hook, /hook/x - never /hookx)
+check "exempt: /hook (no trailing slash)"   200 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1/hook"
+check "exempt: /hookx is not /hook"         403 --interface 127.0.0.10 -H 'Host: site-a.test' "http://127.0.0.1/hookx"
+check "exempt: /hook on bare IP"            200 --interface 127.0.0.9 -H 'Host: 10.1.2.3' "http://127.0.0.1/hook"
 check "threshold 25: one SQLi passes"  200 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI"
 check "threshold: site-d blocks 2 attacks" 403 -H 'Host: site-d.test' "http://127.0.0.1/?$SQLI&x=%3Cscript%3Ealert(1)%3C/script%3E"
 codes=""; for _ in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' http://127.0.0.1/rl/)"; done

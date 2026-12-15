@@ -1548,7 +1548,8 @@
                 + 'datacenters in many countries (and to the server\'s IP address for IP certificates). Without '
                 + '<code>/.well-known/</code> here, certificate renewals fail as soon as one of these rules blocks.<br><br>'
                 + 'A path ending in / covers everything below it; any other path covers itself and everything below it. '
-                + 'Matching is case-sensitive and done after decoding, so /.well-known/../wp-login.php is not exempt.')
+                + 'Matching is case-sensitive and done after decoding, so /.well-known/../wp-login.php is not exempt (nor any '
+                + 'path with a backslash).')
             + '</div>'
             + '<div class="mw-help mw-mt0">Keep <code>/.well-known/</code> so Let\'s Encrypt and other domain validations keep '
             + 'working when countries, datacenters or bare-IP requests are blocked.</div>'

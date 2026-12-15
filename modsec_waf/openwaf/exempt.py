@@ -8,7 +8,8 @@ rules, URL rules, rate limits and the OWASP rules still apply on these paths.
 Matching (rx, covers) is the same as every other plugin path match: the request path is URL-decoded and normalised
 first (t:urlDecodeUni,t:normalizePath), and the comparison is case-sensitive (an exemption is never widened by case).
 An entry ending in "/" covers everything below it; any other entry covers that path and everything below it as a
-whole segment ("/.well-known" covers /.well-known and /.well-known/x, never /.well-knownx).
+whole segment ("/.well-known" covers /.well-known and /.well-known/x, never /.well-knownx). A path with a backslash
+(also %5c) is never exempt: normalizePath does not treat it as a separator, but some back ends do (fail closed).
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ def entry_rx(path: str) -> str:
 def rx(paths: list | None) -> str | None:
     """Anchored regex over the normalised request path (REQUEST_FILENAME after PATH_TF), or None for no entries."""
     parts = [entry_rx(p) for p in paths or [] if p]
-    return "^(?:" + "|".join(parts) + ")" if parts else None
+    return "^(?!.*\\\\)(?:" + "|".join(parts) + ")" if parts else None
 
 
 def covers(paths: list | None, request_path: str) -> bool:

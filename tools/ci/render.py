@@ -112,7 +112,7 @@ def scenario():
             ],
             # fake country codes from tools/ci/e2e.sh: XA = 127.0.0.4, XB = 127.0.0.5
             "country": {"mode": "block", "list": ["XA"]},
-            "network_exempt_paths": ["/.well-known/"],
+            "network_exempt_paths": ["/.well-known/", "/hook"],
             "country_sites": {"site-b.test": {"setting": "changes", "base_mode": "block", "add": ["XB"], "remove": ["XA"]}},
             "rate_rules": [
                 {

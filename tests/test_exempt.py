@@ -72,7 +72,7 @@ def test_one_setting_drives_all_three_families(sites, ctx):
     pre = generated(everything_on(["/.well-known/", "/hooks/stripe"]), sites, ctx)
     rules = skip_rules(pre)
     ops = {r[1] for r in rules.values()}
-    assert ops == {"^(?:\\/\\.well-known\\/|\\/hooks\\/stripe(?:/|$))"}  # the same match in every family
+    assert ops == {"^(?!.*\\\\)(?:\\/\\.well-known\\/|\\/hooks\\/stripe(?:/|$))"}  # the same match in every family
     for fam, (_line, _op, acts) in rules.items():
         assert "t:none,t:urlDecodeUni,t:normalizePath," in acts and "t:lowercase" not in acts  # decoded, case-sensitive
         assert acts.endswith("pass,nolog,skipAfter:" + FAMILIES[fam][1])
@@ -137,10 +137,10 @@ CONFUSION = [
     ("/%2ewell-known/acme-challenge/tok", True),
     ("/.well-known/acme-challenge/tok;a=b", True),
     ("/.well-known/a/../acme-challenge/tok", True),
-    # a backslash is not a path separator for Apache on Linux (nor for normalizePath): "..\\" is a file name below
-    # /.well-known/, so no traversal out of it (the e2e test checks the response is not the site's index)
-    ("/.well-known/..\\wp-login.php", True),
-    ("/.well-known/..%5cwp-login.php", True),
+    # a backslash is no separator for normalizePath or Apache on Linux, but may be for a back end: never exempt
+    ("/.well-known/..\\wp-login.php", False),
+    ("/.well-known/..%5cwp-login.php", False),
+    ("/.well-known/acme-challenge/a\\b", False),
 ]
 
 
