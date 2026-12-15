@@ -23,6 +23,8 @@ e.g. staff on a VPN), admin / login paths.
 from __future__ import annotations
 
 import bisect
+import contextlib
+import fcntl
 import ipaddress
 import os
 import re
@@ -51,6 +53,24 @@ ADMIN_RX = re.compile(
 VALIDATION_PREFIXES = ("/.well-known/acme-challenge/", "/.well-known/pki-validation/")
 LIKELY_USER_OK = 5  # successful requests (2xx / 3xx) ...
 LIKELY_USER_SHARE = 0.5  # ... and at least this share of the client's requests
+
+
+class Busy(Exception):
+    """Another preview is running (one at a time: each can read up to MAX_TOTAL bytes in the panel process)."""
+
+
+@contextlib.contextmanager
+def single_flight():
+    os.makedirs(paths.STATE_DIR, exist_ok=True)
+    fd = os.open(os.path.join(paths.STATE_DIR, "preview.lock"), os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Busy() from None
+        yield
+    finally:
+        os.close(fd)  # releases the lock
 
 
 # ------------------------------------------------------------------ access logs
@@ -232,9 +252,10 @@ def _path_match(match: str | None, rule_path: str, req_path: str, enforce: bool 
     return p == want if match == "exact" else p.startswith(want)
 
 
-def before_lists(cfg: dict, site: str, ip: str, method: str, uri: str) -> str:
+def before_lists(cfg: dict, site: str, ip: str, method: str, uri: str, stage: str = "lists") -> str:
     """Why a request never reaches the country / network rules ("" = it does): allow list, access rules, URL
-    allowlist, site Off, IP block list. Direct IP is handled by the caller (it needs the Host)."""
+    allowlist, site Off, IP block list. Direct IP is handled by the caller (it needs the Host). stage="direct_ip":
+    only what runs before direct-IP blocking (allow list, access rules - the URL allowlist comes after it)."""
     path = uri.split("?", 1)[0]
     if _ip_in([x["ip"] for x in cfg.get("ip_allow") or []], ip):
         return "allow list"
@@ -249,6 +270,8 @@ def before_lists(cfg: dict, site: str, ip: str, method: str, uri: str) -> str:
             return "access rule (trusted)"
         if (r["action"] == "block" and inside) or (r["action"] == "only" and not inside):
             return "already denied (access rule)"
+    if stage == "direct_ip":
+        return ""
     for u in cfg.get("url_allow") or []:
         if (not u.get("site") or u["site"] == site) and _path_match(u.get("match"), u["url"], path):
             return "URL allowlist"
@@ -374,7 +397,9 @@ class Logs:
     {ip: [successful, all, {paths}]}. Only what the rules look at is kept: the presence of a query string, the method
     as GET / HEAD or "other", the status as the deny status or 200 - so similar requests share one entry."""
 
-    PATHS_PER_IP = 1000
+    PATHS_PER_IP = 20  # distinct successful paths counted per client (only "how many" is shown)
+    MAX_SHAPES = 200000  # distinct (client, path, ...) entries over all logs: bounds memory whatever the logs hold
+    MAX_IPS = 100000  # clients whose traffic is tracked for the "likely real users" warning
 
     def __init__(self, deny: int = 403):
         self.deny = deny
@@ -382,6 +407,8 @@ class Logs:
         self.traffic: dict = {}
         self.sources: list = []
         self.strings: dict = {}
+        self.n_shapes = 0
+        self.dropped = 0  # requests not evaluated because MAX_SHAPES was reached
 
     def add(self, site: str, rows) -> None:
         shapes = self.shapes.setdefault(site, Counter())
@@ -389,12 +416,20 @@ class Logs:
         strings, deny = self.strings, self.deny
         for _ts, ip, method, uri, status in rows:
             path, q, _ = uri.partition("?")
-            # one copy of every IP / path string, however often it repeats
-            ip = strings.setdefault(ip, ip)
-            path = strings.setdefault(path, path)
-            shapes[(ip, method if method in exempt.METHODS else "OTHER", path, bool(q), deny if status == deny else 200)] += 1
+            key = (ip, method if method in exempt.METHODS else "OTHER", path, bool(q), deny if status == deny else 200)
+            if key in shapes:
+                shapes[key] += 1
+            elif self.n_shapes < self.MAX_SHAPES:
+                # one copy of every IP / path string, however often it repeats
+                key = (strings.setdefault(ip, ip), key[1], strings.setdefault(path, path), key[3], key[4])
+                shapes[key] = 1
+                self.n_shapes += 1
+            else:
+                self.dropped += 1
             t = traffic.get(ip)
             if t is None:
+                if len(traffic) >= self.MAX_IPS:
+                    continue
                 t = traffic[ip] = [0, 0, set()]
             t[1] += 1
             if 200 <= status < 400:
@@ -440,8 +475,9 @@ def _result(
         warnings.append(
             {
                 "kind": "users",
-                "text": "These clients had mostly normal, successful traffic and would be blocked - likely real users "
-                "(e.g. staff on a VPN or a cloud desktop). Add them to the allow list or an access rule first.",
+                "text": "These clients had mostly normal, successful traffic and would be blocked - possibly real users "
+                "(e.g. staff on a VPN or a cloud desktop). Check who they are before you allow them (an attacker "
+                "can produce successful requests too); allow known ones with an access rule or the allow list.",
                 "items": users,
             }
         )
@@ -472,6 +508,13 @@ def _result(
         "sources": sources,
         "notes": notes,
     }
+
+
+def _dropped_note(logs: Logs) -> str:
+    return (
+        f"{logs.dropped:,} requests were not evaluated: the logs hold more than {Logs.MAX_SHAPES:,} different "
+        "requests (client, path, method, status), the most this preview keeps in memory. The numbers are a lower bound."
+    )
 
 
 LOG_NOTES = [
@@ -527,7 +570,7 @@ def preview_lists(
         for (ip, method, path, query, status), n in shapes.items():
             if loopback(ip) and not site:
                 continue  # the server itself (direct-IP rule skips it; panel / cron checks)
-            if before_lists(new, site, ip, method, path):
+            if before_lists(new, site, ip, method, path, "direct_ip" if kind == "direct_ip" else "lists"):
                 continue
             exempt_req = exempt_request(new, method, path + ("?" if query else ""))
             bare = not site
@@ -564,6 +607,8 @@ def preview_lists(
         missing = [c for c in anon.CATEGORIES if (proposal.get("categories") or {}).get(c) == "block" and not network_list(c)]
         if missing:
             notes.append("Lists not downloaded: " + ", ".join(missing) + " (not counted).")
+    if logs.dropped:
+        notes.append(_dropped_note(logs))
     users = _likely_users(acc, logs.users())
     return _result(kind, title, days, since, now, acc, cc, logs.sources, notes, users)
 

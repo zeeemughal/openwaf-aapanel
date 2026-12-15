@@ -65,8 +65,8 @@ def check_url(url: str, match: str | None, site: str | None = None, known_sites:
     if match not in ("prefix", "exact", "regex"):
         return "Invalid match type"
     if match == "regex":
-        if not url or len(url) > 300 or re.search(r"[\"\r\n]", url):
-            return "Invalid regular expression"
+        if not url or len(url) > 300 or '"' in url or CONTROL_RE.search(url):
+            return "Invalid regular expression (no quotes or control characters)"
         try:
             re.compile(url)
         except re.error as e:

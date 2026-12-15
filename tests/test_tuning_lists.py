@@ -52,7 +52,7 @@ def test_proposal_validates_everything(db_path, sites):
     assert tuning.proposal(99, "ARGS:q", sites, db_path=db_path)[1] == "Event not found"
     ex, e = tuning.proposal(2, "ARGS:body_html", sites, with_site=False, db_path=db_path)
     assert ex["url"] == "/compose.php" and ex["site"] == ""  # path without the query string
-    assert "not a site" in tuning.proposal(1, "ARGS:body_html", {}, db_path=db_path)[1]
+    assert "not one of the panel's site names" in tuning.proposal(1, "ARGS:body_html", {}, db_path=db_path)[1]
 
 
 def test_generated_rule_is_scoped_and_lints(db_path, sites):
@@ -220,3 +220,39 @@ def test_control_characters_never_reach_a_rule(sites):
     with pytest.raises(ValueError):
         generator.url_op("regex", "^/a\nb")
     assert validate.check_url("/a%20b", "prefix") is None  # an encoded space is fine
+
+
+def test_daily_update_retries_a_skipped_or_failed_apply(lists_env, monkeypatch):
+    state, applied = lists_env
+    config.save(config.merge({"country": {"mode": "block", "list": ["CN"]}}))
+    state.update(geo=True, anon=[])
+    monkeypatch.setattr(engine, "apply", lambda cfg, s=None, lock_timeout=None: {"status": False, "msg": "httpd -t failed"})
+    assert lists.update() == ["country database"]
+    with open(lists.pending_file()) as f:
+        assert json.load(f)["why"] == ["country database"]
+    # next day: nothing changed, but the owed re-apply runs
+    state.update(geo=False, anon=[])
+    monkeypatch.setattr(
+        engine, "apply", lambda cfg, s=None, lock_timeout=None: applied.append(1) or {"status": True, "msg": "ok"}
+    )
+    assert lists.update() == ["country database"] and applied == [1]
+    assert not os.path.exists(lists.pending_file())
+    assert lists.update() == [] and applied == [1]
+
+
+def test_anon_paths_refuse_control_characters(main):
+    r = main.set_anon({"cat_tor": "off", "anon_paths": "/login\n/a%0ab"})
+    assert r["status"] is False and "control characters" in r["msg"]
+    from openwaf import generator
+
+    cfg = config.defaults()
+    cfg["anon"].update(categories={"tor": "block", "vpn": "off", "datacenter": "off"}, paths=["/a%0ab"])
+    with pytest.raises(ValueError):
+        generator.anon_rules(cfg, {}, {"anon_files": {"tor": "/x/tor.txt"}})
+
+
+def test_panel_preview_refuses_a_second_one(main):
+    from openwaf import preview
+
+    with preview.single_flight():
+        assert main.preview_block({"kind": "crs"})["msg"].startswith("A preview is already running")

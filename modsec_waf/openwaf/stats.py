@@ -124,7 +124,7 @@ def overview(args, cfg: dict, sites: dict, db: sqlite3.Connection | None = None)
                     pr,
                 )
             ],
-            "top_urls": top("site || ' ' || uri"),
+            "top_urls": top_urls(q, w, sel, pr),
             "top_sites": top("site"),
             "top_countries": top("country"),
             "lists": {
@@ -136,6 +136,18 @@ def overview(args, cfg: dict, sites: dict, db: sqlite3.Connection | None = None)
             },
         }
     return result
+
+
+def top_urls(q, w: str, sel: str, pr: tuple, n: int = 10) -> list:
+    """Top "site uri" by requests; a summarised row counts under each of the paths it kept (collector.summary_paths)."""
+    c: dict = {}
+    for key, hits in q(f"SELECT site || ' ' || uri, SUM(hits) FROM events WHERE {w} AND {sel} AND paths='' GROUP BY 1", pr):
+        c[key or "-"] = c.get(key or "-", 0) + hits
+    for site, uri, raw in q(f"SELECT site, uri, paths FROM events WHERE {w} AND {sel} AND paths!=''", pr):
+        for path, hits in collector.summary_paths(raw, uri).items():
+            key = f"{site} {path}" if path else f"{site} (other paths)"
+            c[key] = c.get(key, 0) + hits
+    return [{"key": k, "count": v} for k, v in sorted(c.items(), key=lambda x: -x[1])[:n]]
 
 
 def monitor_in_use(cfg: dict, site: str = "") -> bool:
@@ -179,8 +191,8 @@ def log_where(args, sites: dict) -> tuple:
         params.append("%," + rule + ",%")
     kw = (arg(args, "keyword", "") or "").strip()
     if kw:
-        where.append("(uri LIKE ? OR ua LIKE ? OR rule_msg LIKE ?)")
-        params += ["%" + kw + "%"] * 3
+        where.append("(uri LIKE ? OR ua LIKE ? OR rule_msg LIKE ? OR paths LIKE ?)")  # paths: summarised rows
+        params += ["%" + kw + "%"] * 4
     return " AND ".join(where), params
 
 
@@ -282,7 +294,7 @@ def detail(eid: int) -> dict | None:
     with closing(collector.open_db()) as db:
         r = db.execute(
             "SELECT id, ts, site, ip, country, method, uri, status, action, category, rule_id, rule_msg, rule_ids, "
-            "score, ua, uid, detail, network, target, rule_targets, waf_us, hits, last_ts FROM events WHERE id=?",
+            "score, ua, uid, detail, network, target, rule_targets, waf_us, hits, last_ts, paths FROM events WHERE id=?",
             (eid,),
         ).fetchone()
     if not r:
@@ -319,6 +331,7 @@ def detail(eid: int) -> dict | None:
         "waf_ms": None if r[20] is None else round(r[20] / 1000.0, 1),
         "hits": r[21] or 1,
         "last": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r[22])) if r[22] else "",
+        "paths": [{"path": k, "count": v} for k, v in collector.summary_paths(r[23], r[6]).items()] if r[23] else [],
         "request": d.get("request", {}),
         "response": d.get("response", {}),
         "messages": msgs,

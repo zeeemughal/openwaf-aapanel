@@ -229,3 +229,39 @@ def test_panel_preview_block(env, monkeypatch, tmp_path, sites):
     r = m.preview_block({"kind": "anon", "cat_datacenter": "block", "anon_paths": "/app/", "days": "30"})
     assert r["status"] and r["requests"] == 12  # only the /app/ requests of the staff IP (path scope)
     assert anon.CATEGORIES == ("tor", "vpn", "datacenter")
+
+
+def test_preview_memory_is_bounded(env, sites, monkeypatch):
+    """An attacker can fill a log with unique paths: only MAX_SHAPES entries are kept, the rest is reported."""
+    monkeypatch.setattr(preview.Logs, "MAX_SHAPES", 50)
+    monkeypatch.setattr(preview.Logs, "MAX_IPS", 3)
+    write_logs(
+        env,
+        [
+            line(NOW - 3600 + i, "192.0.2.10" if i % 2 else f"198.51.100.{i % 250}", f"GET /x{i} HTTP/1.1", 404)
+            for i in range(400)
+        ],
+    )
+    logs = preview.Logs.read(sites, NOW - 86400, NOW)
+    assert logs.n_shapes == 50 and logs.dropped == 350 and len(logs.traffic) == 3
+    cfg = config.merge({})
+    prop = dict(cfg["anon"], categories={"tor": "off", "vpn": "off", "datacenter": "block"})
+    r = preview.preview_lists("anon", cfg, prop, sites, 1, CC.get, now=NOW, logs=logs)
+    assert any("not evaluated" in n for n in r["notes"])
+
+
+def test_one_preview_at_a_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "STATE_DIR", str(tmp_path))
+    with preview.single_flight(), pytest.raises(preview.Busy), preview.single_flight():
+        pass
+    with preview.single_flight():  # released
+        pass
+
+
+def test_direct_ip_preview_follows_the_rule_order(env, sites):
+    """Direct-IP blocking runs before the URL allowlist: an allowlisted path is still counted."""
+    write_logs(env, [], [line(NOW - 100, "192.0.2.50", "GET /healthz HTTP/1.1", 200, combined=False)])
+    cfg = config.merge({"block_direct_ip": False, "url_allow": [{"url": "/healthz", "match": "prefix", "site": ""}]})
+    assert preview.preview_lists("direct_ip", cfg, {}, sites, 7, CC.get, now=NOW)["requests"] == 1
+    cfg["ip_allow"] = [{"ip": "192.0.2.50"}]  # the allow list runs before it
+    assert preview.preview_lists("direct_ip", cfg, {}, sites, 7, CC.get, now=NOW)["requests"] == 0

@@ -74,7 +74,10 @@ def proposal(
         return None, "The event's path cannot be used for an exclusion: " + e
     site = site_of(host, sites) if with_site else ""
     if with_site and not site:
-        return None, "The event's host ({}) is not a site in the panel - exclude on all sites instead".format(host or "-")
+        return None, (
+            "The event's host ({}) is not one of the panel's site names (e.g. a wildcard domain or another host) - "
+            "create the exclusion by hand in Rules & Exclusions with the right site".format(host or "-")
+        )
     return {"rules": hit, "target": target, "url": path, "match": "exact", "site": site}, None
 
 

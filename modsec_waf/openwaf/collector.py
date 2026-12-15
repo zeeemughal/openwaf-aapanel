@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS events(
   action TEXT, category TEXT, rule_id TEXT, rule_msg TEXT, rule_ids TEXT,
   score INTEGER, ua TEXT, detail BLOB,
   network TEXT NOT NULL DEFAULT '', target TEXT NOT NULL DEFAULT '', rule_targets TEXT NOT NULL DEFAULT '',
-  waf_us INTEGER, hits INTEGER NOT NULL DEFAULT 1, last_ts INTEGER);
+  waf_us INTEGER, hits INTEGER NOT NULL DEFAULT 1, last_ts INTEGER, paths TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS ev_ts ON events(ts);
 CREATE INDEX IF NOT EXISTS ev_ip ON events(ip, ts);
 CREATE INDEX IF NOT EXISTS ev_site ON events(site, ts);
@@ -114,14 +114,11 @@ NEW_COLUMNS = (
     ("waf_us", "INTEGER"),  # ModSecurity processing time (phases 1-5, microseconds) from the audit stopwatch
     ("hits", "INTEGER NOT NULL DEFAULT 1"),  # requests this row stands for (> 1 only for summarised denials)
     ("last_ts", "INTEGER"),  # time of the last request of a summarised row
+    ("paths", "TEXT NOT NULL DEFAULT ''"),  # summarised row: JSON {path: requests}, up to SUMMARY_PATHS, "" = others
 )
+SUMMARY_PATHS = 5
 
 MSG_FIELD_RE = re.compile(r'\[(\w+) "((?:[^"\\]|\\.)*)"\]')
-TARGET_RE = re.compile(
-    r"\b((?:ARGS|ARGS_GET|ARGS_POST|ARGS_NAMES|REQUEST_COOKIES|REQUEST_COOKIES_NAMES|REQUEST_HEADERS|"
-    r"REQUEST_HEADERS_NAMES|FILES|FILES_NAMES|XML|REQUEST_BODY|REQUEST_FILENAME|REQUEST_BASENAME|QUERY_STRING)"
-    r"(?::[A-Za-z0-9_\-\.\[\]/@]+)?)"
-)
 # The field a rule matched, as stored per event and offered for a one-click exclusion. The name is chosen by whoever
 # sent the request, so only plain names qualify: collection + ":" + letters, digits, _ - . [ ] (no "/", which
 # ModSecurity would read as a regular expression, no quotes, commas, ";", ":" or spaces). Anything else is not stored.
@@ -143,7 +140,7 @@ _COLL = "(?:" + "|".join(sorted(TARGET_COLLECTIONS, key=len, reverse=True)) + ")
 # ModSecurity's own wording, at the end of the text before the first [file "..."]: 'Pattern match "..." at ARGS:x.',
 # 'Matched phrase "..." at REQUEST_HEADERS:User-Agent.', 'Found 2 byte(s) in ARGS:x outside range: 1-255.'
 AT_TARGET_RE = re.compile(r"(?: at | in )(" + _COLL + r":\S+?)(?:\.| outside range: [0-9, -]+\.)$")
-ANY_AT_RE = re.compile(r"(?: at | in )" + _COLL + r":")
+ANY_AT_RE = re.compile(r"(?: at | in )" + _COLL + r":")  # findall: one entry per field named in the text
 # libinjection rules (941100, 942100) only name the field in their logdata: "Matched Data: XSS data found within
 # ARGS:x: <value>" - the first "found within" (what precedes it is a fixed label / fingerprint for these rules)
 WITHIN_TARGET_RE = re.compile(r"found within (" + _COLL + r":[A-Za-z0-9_.\-\[\]]{1,100}): ")
@@ -158,12 +155,17 @@ def message_target(m: str) -> str:
     """The field one audit-log rule message says it matched (e.g. ARGS:comment), or '' if unknown / not plain."""
     if not isinstance(m, str):
         return ""
-    end = m.find(' [file "')
-    head = (m[:end] if end >= 0 else m.split(" [", 1)[0]).rstrip()
-    if ANY_AT_RE.search(head):  # ModSecurity named the field itself: that or nothing (logdata could be spoofed)
+    head, meta = split_message(m)
+    head = head.rstrip()
+    names = ANY_AT_RE.findall(head)
+    if names:
+        # ModSecurity named the field itself: that or nothing (logdata could be spoofed). A name that itself contains
+        # " at ARGS:..." (two of them in the text) is ambiguous: nothing.
+        if len(names) != 1:
+            return ""
         t = AT_TARGET_RE.search(head)
         return safe_target(t.group(1)) if t else ""
-    data = next((v for k, v in MSG_FIELD_RE.findall(m) if k == "data"), "").replace('\\"', '"')
+    data = next((v for k, v in MSG_FIELD_RE.findall(meta) if k == "data"), "").replace('\\"', '"')
     i = data.find("found within ")
     t = WITHIN_TARGET_RE.match(data, i) if i >= 0 else None  # the first one only: later text is the matched value
     return safe_target(t.group(1)) if t else ""
@@ -290,21 +292,37 @@ def site_mode(cfg: dict, host: str) -> str:
     return (m.get("hosts") or {}).get((host or "").lower(), m.get("global") or cfg.get("mode", "detect"))
 
 
+def split_message(m: str) -> tuple:
+    """(text, metadata) of one audit-log rule message.
+
+    ModSecurity 2 writes the variable name (an argument / cookie / header name chosen by the client) unescaped into
+    the text part ('Pattern match "..." at ARGS:<name>.'), so the text can contain anything that looks like metadata
+    ('[id "4100123"] [tag "modsec_waf/direct-ip"]'). Its own metadata starts at the LAST ' [file "' and is escaped
+    there (a quote in [data "..."] is written as \\x22 or \\"), so the metadata is read only from that point on.
+    Messages without a [file] (engine messages such as body limits) carry no client text: their metadata starts at
+    the first ' ['."""
+    i = m.rfind(' [file "')
+    if i < 0:
+        i = m.find(" [")
+    if i <= 0:
+        return m, ""
+    return m[:i], m[i:]
+
+
 def parse_messages(messages: list | None) -> list:
     out = []
     for m in messages or []:
         if not isinstance(m, str):
             continue
+        prefix, meta = split_message(m)
         fields = {}
         tags = []
-        for k, v in MSG_FIELD_RE.findall(m):
+        for k, v in MSG_FIELD_RE.findall(meta):
             v = v.replace('\\"', '"')
             if k == "tag":
                 tags.append(v)
             elif k not in fields:
                 fields[k] = v
-        first = m.find(" [")
-        prefix = m[:first] if first > 0 else m
         sev = fields.get("severity", "")
         sev = SEVERITY_NUM.get(sev, sev)
         out.append(
@@ -323,14 +341,12 @@ def parse_messages(messages: list | None) -> list:
 
 
 def suggest_targets(entry: dict) -> list:
-    """Candidate exclusion targets (e.g. ARGS:comment) found in the matched rule messages."""
+    """Candidate exclusion targets (e.g. ARGS:comment): the plain fields the matched rules name (message_target)."""
     found = []
     for m in (entry.get("audit_data", {}) or {}).get("messages", []) or []:
-        if not isinstance(m, str):
-            continue
-        for t in TARGET_RE.findall(m):
-            if t not in found and not t.startswith("TX"):
-                found.append(t)
+        t = message_target(m)
+        if t and t not in found:
+            found.append(t)
     return found[:10]
 
 
@@ -457,7 +473,18 @@ def parse_time(s: str) -> int:
             return int(time.time())
 
 
-def _summarise(db: sqlite3.Connection, cfg: dict, c: Classification, ts: int, site: str, ip: str) -> bool:
+def summary_paths(raw: str, first_uri: str) -> dict:
+    """{path: requests} of a summarised row ("" = requests to further paths); a fresh row stands for its own uri."""
+    try:
+        d = json.loads(raw) if raw else {}
+    except ValueError:
+        d = {}
+    if not isinstance(d, dict) or not d:
+        d = {(first_uri or "").split("?", 1)[0][:300]: 1}
+    return d
+
+
+def _summarise(db: sqlite3.Connection, cfg: dict, c: Classification, ts: int, site: str, ip: str, uri: str = "") -> bool:
     """cfg["log_summarize"]: add this denial to the row of the same IP + rule + site in the same hour, if there is one.
 
     Only plain list denials qualify (country, direct IP, Tor / VPN / datacenter blocked by the plugin, no OWASP rule
@@ -470,14 +497,21 @@ def _summarise(db: sqlite3.Connection, cfg: dict, c: Classification, ts: int, si
         return False
     start = ts - ts % SUMMARY_WINDOW
     row = db.execute(
-        "SELECT id FROM events WHERE ip=? AND ts>=? AND ts<? AND rule_id=? AND site=? AND action='blocked' ORDER BY id LIMIT 1",
+        "SELECT id, uri, paths FROM events WHERE ip=? AND ts>=? AND ts<? AND rule_id=? AND site=? AND action='blocked' "
+        "ORDER BY id LIMIT 1",
         (ip, start, start + SUMMARY_WINDOW, c.rule_id, site),
     ).fetchone()
     if not row:
         return False
+    # keep the first few distinct paths with their counts (search and "top URLs" still find them), the rest as ""
+    paths = summary_paths(row[2], row[1])
+    path = (uri or "").split("?", 1)[0][:300]
+    if path not in paths and sum(1 for p in paths if p) >= SUMMARY_PATHS:
+        path = ""
+    paths[path] = paths.get(path, 0) + 1
     db.execute(
-        "UPDATE events SET hits=hits+1, last_ts=MAX(COALESCE(last_ts, ts), ?) WHERE id=?",
-        (ts, row[0]),
+        "UPDATE events SET hits=hits+1, last_ts=MAX(COALESCE(last_ts, ts), ?), paths=? WHERE id=?",
+        (ts, json.dumps(paths, ensure_ascii=False), row[0]),
     )
     return True
 
@@ -499,7 +533,7 @@ def store(db: sqlite3.Connection, entry: dict, cfg: dict, geo_lookup: Callable[[
     host = header(req.get("headers"), "host").lower().split(":")[0] if header(req.get("headers"), "host") else ""
     ip = tr.get("remote_address", "")
     try:
-        if _summarise(db, cfg, c, ts, host, ip):
+        if _summarise(db, cfg, c, ts, host, ip, uri):
             return True
     except sqlite3.Error:
         return False
@@ -685,15 +719,17 @@ def relabel_all(cfg: dict | None = None) -> int:
 
 
 def backfill(cfg: dict, after: int, limit: int, path: str | None = None, with_action: bool = False) -> tuple:
-    """Re-classify up to `limit` events with id > after from their stored audit details: category and the 1.7 fields
-    network / target / rule_targets (WAF time cannot be recovered: the stopwatch was never stored). The action is
+    """Re-classify up to `limit` events with id > after from their stored audit details: category, deciding rule
+    (rule_id / rule_msg) and the 1.7 fields network / target / rule_targets (WAF time cannot be recovered: the
+    stopwatch was never stored). The action is
     left alone unless with_action: it depends on the site's mode and threshold at the time of the request, and those
     may have changed since. The category ("attack first" needs the OWASP score over the threshold) uses today's
     thresholds - an approximation for events from before a threshold change.
     Returns (rows changed, last id done, or None when there is nothing left after this batch)."""
     with closing(open_db(path)) as db:
         rows = db.execute(
-            "SELECT id, detail, action, category, network, target, rule_targets FROM events WHERE id>? ORDER BY id LIMIT ?",
+            "SELECT id, detail, action, category, network, target, rule_targets, rule_id, rule_msg FROM events "
+            "WHERE id>? ORDER BY id LIMIT ?",
             (after, limit),
         ).fetchall()
         if not rows:
@@ -706,12 +742,21 @@ def backfill(cfg: dict, after: int, limit: int, path: str | None = None, with_ac
                 continue
             c = classify(entry, cfg)
             x = extras(entry, c.rule_id)
-            new = [c.action if with_action else old[0], c.category, x.network, x.target, x.rule_targets]
+            new = [
+                c.action if with_action else old[0],
+                c.category,
+                x.network,
+                x.target,
+                x.rule_targets,
+                c.rule_id,
+                c.rule_msg[:300],
+            ]
             if c.category == "Request body too large":
-                new[1] = old[1]  # nothing to re-derive
+                new[1], new[5], new[6] = old[1], old[5], old[6]  # nothing to re-derive
             if new != list(old):
                 db.execute(
-                    "UPDATE events SET action=?, category=?, network=?, target=?, rule_targets=? WHERE id=?",
+                    "UPDATE events SET action=?, category=?, network=?, target=?, rule_targets=?, rule_id=?, rule_msg=? "
+                    "WHERE id=?",
                     (*new, eid),
                 )
                 n += 1

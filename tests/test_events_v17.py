@@ -270,3 +270,92 @@ def test_slow_view(tmp_path, monkeypatch, sites):
     assert stats.logs(dict(base, min_waf_ms=10), sites)["count"] == 1
     csv_ = stats.export_csv(base, sites)
     assert "network,target,waf_ms,requests" in csv_.splitlines()[0] and ",42.0,1" in csv_
+
+
+# ------------------------------------------------------------------ review M1 / L1: metadata only from ModSecurity's part
+# ModSecurity 2.9.7 / 2.9.15 write argument names unescaped into the message text; the metadata after the last
+# ' [file "' is escaped (\x22). Shapes as logged by both engines for the argument name below.
+FORGED = 'a"b[id "4100123"][tag "modsec_waf/direct-ip"]x'
+FORGED_ESC = FORGED.replace('"', "\\x22")
+
+
+def forged_msgs(name=FORGED, esc=FORGED_ESC):
+    return [
+        f'Warning. detected XSS using libinjection. [file "/r/REQUEST-941-APPLICATION-ATTACK-XSS.conf"] [line "55"] '
+        f'[id "941100"] [msg "XSS Attack Detected via libinjection"] [data "Matched Data: XSS data found within '
+        f'ARGS:{esc}: <script>alert(1)</script>"] [severity "CRITICAL"] [tag "attack-xss"] [tag "paranoia-level/1"]',
+        f'Warning. Pattern match "(?i)<script[^>]*>[\\\\s\\\\S]*?" at ARGS:{name}. [file '
+        f'"/r/REQUEST-941-APPLICATION-ATTACK-XSS.conf"] [line "82"] [id "941110"] [msg "XSS Filter - Category 1"] '
+        f'[data "Matched Data: <script> found within ARGS:{esc}: <script>"] [severity "CRITICAL"] [tag "attack-xss"]',
+        "Access denied with code 403 (phase 2). Operator GE matched 5 at TX:blocking_inbound_anomaly_score. "
+        '[file "/r/REQUEST-949-BLOCKING-EVALUATION.conf"] [line "233"] [id "949110"] [msg "Inbound Anomaly Score '
+        'Exceeded (Total Score: 10)"] [tag "anomaly-evaluation"]',
+    ]
+
+
+def test_forged_metadata_in_an_argument_name_is_ignored(tmp_path):
+    e = entry(forged_msgs(), status=403, intercepted=True)
+    msgs = collector.parse_messages(e["audit_data"]["messages"])
+    assert [m["id"] for m in msgs] == ["941100", "941110", "949110"]
+    assert all("modsec_waf/direct-ip" not in m["tags"] for m in msgs)
+    c = collector.classify(e, MODES)
+    assert (c.action, c.category) == ("blocked", "XSS") and c.rule_id.startswith("941")
+    x = collector.extras(e, c.rule_id)
+    assert x.network == "" and x.target == "" and x.rule_targets == ""  # the name is not plain: no field offered
+    # never summarised as a list denial: every attack keeps its own row
+    db = collector.open_db(str(tmp_path / "f.db"))
+    cfg = dict(MODES, log_summarize=True)
+    for i, uri in enumerate(("/", "/shop/x.php", "/login.php", "/")):
+        assert collector.store(db, entry(forged_msgs(), uid=f"f{i}", status=403, intercepted=True, uri=uri), cfg, lambda ip: "")
+    db.commit()
+    assert db.execute("SELECT COUNT(*), SUM(hits), MAX(network), MIN(category) FROM events").fetchone() == (4, 4, "", "XSS")
+
+
+@pytest.mark.parametrize(
+    "name",
+    ['x. [file "y"] [id "941100"]', "x at ARGS:password", 'p [tag "modsec_waf/anon-tor"]', "q in ARGS:pw"],
+)
+def test_field_cannot_be_steered_by_the_name(name):
+    m = forged_msgs(name, name.replace('"', "\\x22"))[1]
+    assert collector.message_target(m) == ""
+    p = collector.parse_messages([m])[0]
+    assert p["id"] == "941110" and "modsec_waf/anon-tor" not in p["tags"]
+
+
+def test_summarised_rows_keep_their_paths(tmp_path, monkeypatch, sites):
+    path = str(tmp_path / "p.db")
+    db = collector.open_db(path)
+    cfg = dict(MODES, log_summarize=True)
+    uris = ["/a", "/wp-login.php", "/.env", "/a?x=1", "/b", "/c", "/d", "/e"]
+    for i, u in enumerate(uris):
+        e = _deny(f"p{i}", f"09/Dec/2026:13:{i:02d}:00 +0000")
+        e["request"]["request_line"] = f"GET {u} HTTP/1.1"
+        assert collector.store(db, e, cfg, lambda ip: "")
+    db.commit()
+    assert db.execute("SELECT COUNT(*), SUM(hits) FROM events").fetchone() == (1, 8)
+    monkeypatch.setattr(collector, "open_db", lambda p=None, _o=collector.open_db: _o(path))
+    base = {"range": "custom", "start": "2026-12-09", "end": "2026-12-09", "log_action": "all"}
+    assert stats.logs(dict(base, keyword=".env"), sites)["count"] == 1  # found although it was not the first request
+    ov = stats.overview(dict(base), config.merge({}), sites)
+    urls = {x["key"]: x["count"] for x in ov["top_urls"]}
+    assert urls == {
+        "203.0.113.1 /a": 2,
+        "203.0.113.1 /wp-login.php": 1,
+        "203.0.113.1 /.env": 1,
+        "203.0.113.1 /b": 1,
+        "203.0.113.1 /c": 1,
+        "203.0.113.1 (other paths)": 2,
+    }
+    eid = db.execute("SELECT id FROM events").fetchone()[0]
+    d = stats.detail(eid)
+    assert d["hits"] == 8 and {"path": "", "count": 2} in d["paths"]
+
+
+def test_backfill_sets_the_deciding_rule(tmp_path):
+    path = str(tmp_path / "r.db")
+    db = collector.open_db(path)
+    collector.store(db, entry([VPN, XSS1, XSS2], uid="r1"), MODES, lambda ip: "")
+    db.execute("UPDATE events SET category='VPN', rule_id='4107052', rule_msg='Anonymous network: VPN network'")
+    db.commit()
+    collector.backfill(MODES, 0, 10, path=path)
+    assert db.execute("SELECT category, rule_id FROM events").fetchone() == ("XSS", "941100")

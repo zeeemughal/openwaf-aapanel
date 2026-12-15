@@ -276,6 +276,13 @@ case "$codes" in *429*) echo "FAIL  rate limit: real static file counted:$codes"
 # a list rule that only logs (datacenter = Monitor) + an attack on a Monitor site: the event is the attack (1.7)
 check "datacenter monitor + SQLi on a Monitor site" 200 --interface 127.0.0.12 -H 'Host: site-b.test' "http://127.0.0.1/?$SQLI"
 
+# an argument NAME that imitates ModSecurity metadata ([id] / [tag] of a plugin list rule): the attack must keep its
+# own rule and category, not be filed (or summarised) as a direct-IP denial (review M1)
+FORGED='a%22b%5Bid%20%224100123%22%5D%5Btag%20%22modsec_waf%2Fdirect-ip%22%5Dx=%3Cscript%3Ealert(document.cookie)%3C%2Fscript%3E'
+for u in /m1a /m1b /m1c /m1a; do
+    check "forged metadata in an argument name: $u blocked" 403 --interface 127.0.0.9 -H 'Host: site-a.test' -d "$FORGED" "http://127.0.0.1$u"
+done
+
 echo "::group::one-click field exclusion (1.7)"
 sudo mkdir -p /var/www/site-a/compose /var/www/site-a/compose2
 echo ok | sudo tee /var/www/site-a/compose/index.html /var/www/site-a/compose2/index.html >/dev/null
@@ -334,6 +341,12 @@ row = db.execute("SELECT action, category, network FROM events WHERE ip='127.0.0
 if row != ("monitored", "SQL injection", "Datacenter"):
     print("FAIL  attack + monitor list rule:", row); sys.exit(1)
 print("PASS  attack + datacenter (Monitor): category SQL injection, network Datacenter")
+# forged metadata in an argument name (review M1): 4 rows, attack category, no network tag, not summarised
+row = db.execute("SELECT COUNT(*), SUM(hits), MAX(network), GROUP_CONCAT(DISTINCT category), MIN(rule_id) FROM events "
+                 "WHERE uri LIKE '/m1%'").fetchone()
+if row[:4] != (4, 4, "", "XSS") or row[4].startswith("41"):
+    print("FAIL  forged metadata relabelled the events:", row); sys.exit(1)
+print("PASS  forged metadata in an argument name ignored:", row)
 # matched field (target) from the real audit messages
 t = db.execute("SELECT target, rule_targets FROM events WHERE site='site-a.test' AND uri LIKE '/?q=%' AND category='SQL injection'").fetchone()
 if not t or t[0] != "ARGS:q":

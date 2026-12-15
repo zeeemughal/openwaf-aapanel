@@ -221,6 +221,8 @@ def anon_rules(cfg: dict, sites: dict, ctx: dict) -> list:
         n += 1
         out += chain(rule_id("anon_skip", n), [("SERVER_NAME", "@rx " + esc(rx), "t:none,t:lowercase")], skip)
     if a.get("paths"):
+        if any(CONTROL_RE.search(norm_path(p)) for p in a["paths"]):
+            raise ValueError("A VPN & Datacenter path contains a control character")
         # scope = these paths only: compared like an enforcing rule (decoded, normalised, any case)
         rx = "^(?:" + "|".join(rx_escape(norm_path(p).lower()) for p in a["paths"]) + ")"
         n += 1

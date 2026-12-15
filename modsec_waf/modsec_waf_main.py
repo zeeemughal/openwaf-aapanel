@@ -742,8 +742,9 @@ class modsec_waf_main:
             cats[c] = v
         paths_ = [p.strip() for p in (arg(args, "anon_paths", "") or "").splitlines() if p.strip()]
         for p in paths_:
-            if not V.PATH_SAFE_RE.match(p):
-                return None, "Invalid path: " + p
+            e = V.check_url(p, "prefix")
+            if e:
+                return None, f"Invalid path {p}: {e}"
         sites = self._sites()
         exempt_sites = [s for s in re.split(r"[\s,]+", arg(args, "exempt_sites", "") or "") if s]
         if any(s not in sites for s in exempt_sites):
@@ -867,6 +868,13 @@ class modsec_waf_main:
 
         kind: crs (OWASP rules Monitor -> Protection; site_name = one site, empty = global), country (mode, codes),
         anon (the VPN & Datacenter form), direct_ip. days: 1-30."""
+        try:
+            with preview.single_flight():
+                return self._preview_block(args)
+        except preview.Busy:
+            return err("A preview is already running - try again when it has finished")
+
+    def _preview_block(self, args):
         self._collect()
         kind = arg(args, "kind", "crs")
         days = to_int(arg(args, "days", 7), 7, 1, preview.MAX_DAYS)

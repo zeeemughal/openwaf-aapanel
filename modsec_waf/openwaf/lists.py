@@ -15,7 +15,7 @@ import os
 import time
 
 from . import anon, config, engine, geo, panel, paths
-from .util import LockTimeout, log, open_log, redirect_output
+from .util import LockTimeout, log, open_log, read_json, redirect_output, write_json_atomic
 
 
 def _note(path: str, msg: str) -> None:
@@ -43,6 +43,21 @@ def anon_needs_apply(cfg: dict, changed: list) -> bool:
     return any(c in used for c in changed)
 
 
+def pending_file() -> str:
+    return paths.STATE_DIR + "/lists_pending.json"
+
+
+def _set_pending(why: list) -> None:
+    """Remember a re-apply that is still owed (the lists on disk are new, the generated config is not)."""
+    try:
+        if why:
+            write_json_atomic(pending_file(), {"why": why})
+        elif os.path.exists(pending_file()):
+            os.remove(pending_file())
+    except OSError:
+        pass
+
+
 def update() -> list:
     """Run both updates and re-apply once. Returns why the configuration was re-applied ([] = not needed)."""
     redirect_output(paths.GEO_LOG)
@@ -59,21 +74,31 @@ def update() -> list:
     changed: list = []
     anon.update(changed=changed)
     why: list = []
+    pending = read_json(pending_file()).get("why") or []  # a re-apply that was skipped or failed last time
     try:
+        cfg = config.load()  # what is in use decides whether a re-apply is owed (also when the lock is busy)
+        sites = panel.sites()
+        if geo_changed and geo.in_use(cfg, sites):
+            why.append("country database")
+        if changed and anon_needs_apply(cfg, changed):
+            why.append("network lists")
+        why += [w for w in pending if w not in why]
         with config.lock():  # load + apply under the lock: never re-apply settings that the panel just replaced
             cfg = config.load()
-            sites = panel.sites()
-            if geo_changed and geo.in_use(cfg, sites):
-                why.append("country database")
-            if changed and anon_needs_apply(cfg, changed):
-                why.append("network lists")
             if why:
                 r = engine.apply(cfg, sites)
                 msg = "Config re-applied once for the new {}: {}".format(" and ".join(why), r.get("msg"))
+                if not r.get("status"):
+                    raise RuntimeError(r.get("msg"))
             else:
                 msg = "No re-apply needed (nothing in use changed)"
+        _set_pending([])
     except LockTimeout:
-        msg = "Re-apply skipped: another change is being applied (the next change or daily run picks up the new lists)"
+        msg = "Re-apply skipped: another change is being applied - retried by the next daily run"
+        _set_pending(why)
+    except Exception as e:  # a failed apply: the previous configuration stays; retried by the next daily run
+        msg = f"Re-apply failed ({e}) - retried by the next daily run"
+        _set_pending(why)
     log(msg)
     log("Done")
     _note(paths.GEO_LOG, msg + " (see the network lists log)" if geo_changed else msg)

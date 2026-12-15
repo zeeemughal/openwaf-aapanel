@@ -523,8 +523,14 @@
             yes: function () { layer.close(idx); yes(); } });
         function load() {
             var a = $.extend({}, args, { kind: kind, days: state.previewDays || 7 });
-            api('preview_block', a, function (d) { $('#mw-pv-out').html(previewHtml(d)); }, { silent: true,
-                fail: function () { $('#mw-pv-out').html('<div class="mw-empty">Preview unavailable</div>'); } });
+            $('#mw-pv-days').prop('disabled', true);   /* one preview at a time (the server refuses a second one) */
+            api('preview_block', a, function (d) {
+                $('#mw-pv-days').prop('disabled', false);
+                $('#mw-pv-out').html(previewHtml(d));
+            }, { silent: true, fail: function () {
+                $('#mw-pv-days').prop('disabled', false);
+                $('#mw-pv-out').html('<div class="mw-empty">Preview unavailable</div>');
+            } });
         }
         $('#mw-pv-days').on('change', function () {
             state.previewDays = +$(this).val();
@@ -854,7 +860,10 @@
                 + '<span class="k">Type</span><span>' + esc(d.category) + netBadges(d.network, d.category) + '</span>'
                 + (d.target ? '<span class="k">Field</span><span><code>' + esc(d.target) + '</code></span>' : '')
                 + (d.hits > 1 ? '<span class="k">Requests</span><span>' + num(d.hits) + ' from this IP for this rule and site '
-                    + 'in this hour (summarised; last ' + esc(d.last) + '). Details below are of the first one.</span>' : '')
+                    + 'in this hour (summarised; last ' + esc(d.last) + '). Details below are of the first one.'
+                    + ((d.paths || []).length ? '<div class="mw-help mw-m-2-0-0">Paths: ' + d.paths.map(function (x) {
+                        return (x.path ? '<code>' + esc(x.path) + '</code>' : 'other paths') + ' &times;' + num(x.count);
+                    }).join(', ') + '</div>' : '') + '</span>' : '')
                 + (d.waf_ms !== null && d.waf_ms !== undefined ? '<span class="k">WAF time</span><span>' + esc(d.waf_ms)
                     + ' ms</span>' : '')
                 + '<span class="k">Unique ID</span><span>' + esc(d.unique_id) + '</span>'

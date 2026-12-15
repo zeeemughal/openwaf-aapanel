@@ -175,7 +175,8 @@ request duration would need `%D` in aaPanel's access-log format, which the plugi
 **Summarise list denials** (Settings, off by default): country, direct-IP (bare IP / no Host) and Tor / VPN / datacenter
 denials are often almost all of the log. With it on, repeats from the same IP for the same rule and site within an hour
 only raise a counter (`×N` in the list); the first request is kept with its details, and the dashboard and statistics
-still count every request (in *Top targeted URLs* a summarised row counts under the URL of its first request).
+still count every request; a summarised row keeps its first five paths with their counts, so *Top targeted URLs* and
+search still find them.
 
 ## Access rules
 
@@ -284,7 +285,8 @@ exempt sites, path scope), and count only requests that the current settings let
 
 It is an estimate: access logs have no headers or bodies (a GET / HEAD is taken to have no body), the default site's
 log has no host name (its requests answered with the deny status count as already denied by direct-IP blocking, the
-others as other host names), and only the newest 64 MB of each log, 128 MB in all, are read - the preview says which
+others as other host names), at most 200,000 distinct requests are evaluated, and only the newest 64 MB of each log,
+128 MB in all, are read (one preview at a time) - the preview says which
 period the logs really cover. Logs that aaPanel has already rotated away are not read. Per-site country rules
 (Country → Per-site rules) have no preview yet; the global rule has.
 
