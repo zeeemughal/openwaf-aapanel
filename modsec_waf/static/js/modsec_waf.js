@@ -723,10 +723,10 @@
             var slowView = state.logs.view === 'slow';
             var h = '<table class="mw-tbl"><thead><tr><th class="mw-w120">Time</th><th class="mw-w108">Site</th><th '
                 + 'class="mw-w138">Client IP</th>'
-                + '<th>Request</th><th class="mw-w112">Type</th><th class="mw-w62">Rule</th><th class="mw-w40">Score</th>'
-                + (slowView ? '<th class="mw-w62" title="ModSecurity processing time">WAF ms</th>' : '')
+                + '<th>Request</th><th class="mw-w112">Type</th><th class="mw-w62">Rule</th>'
+                + (slowView ? '<th class="mw-w40" title="WAF time: ModSecurity processing time in milliseconds">ms</th>' : '<th class="mw-w40">Score</th>')
                 + '<th class="mw-w112">Result</th><th class="mw-w48"></th></tr></thead><tbody>';
-            if (!d.data.length) h += '<tr><td colspan="10" class="mw-empty">No matching events</td></tr>';
+            if (!d.data.length) h += '<tr><td colspan="9" class="mw-empty">No matching events</td></tr>';
             d.data.forEach(function (x) {
                 h += '<tr><td class="nw">' + esc(x.time) + (x.hits > 1 ? '<div><span class="mw-badge mw-b-gray" title="Summarised: '
                     + esc(num(x.hits)) + ' requests of this IP for this rule and site, last at ' + esc(x.last) + '">&times;'
@@ -739,9 +739,9 @@
                     + '<span class="mw-ell mw-muted" title="' + esc(x.rule_msg) + '">' + esc(x.rule_msg) + '</span>'
                     + (x.target ? '<span class="mw-ell mw-muted" title="Field the rule matched">field <code>' + esc(x.target)
                         + '</code></span>' : '') + '</td>'
-                    + '<td>' + esc(x.category) + netBadges(x.network, x.category) + '</td><td>' + esc(x.rule_id) + '</td><td>'
-                    + esc(x.score) + '</td>'
-                    + (slowView ? '<td>' + (x.waf_ms === null || x.waf_ms === undefined ? '-' : esc(x.waf_ms)) + '</td>' : '')
+                    + '<td>' + esc(x.category) + netBadges(x.network, x.category) + '</td><td>' + esc(x.rule_id) + '</td>'
+                    + (slowView ? '<td>' + (x.waf_ms === null || x.waf_ms === undefined ? '-' : esc(x.waf_ms)) + '</td>'
+                        : '<td>' + esc(x.score) + '</td>')
                     + '<td>' + badgeAction(x.action) + '</td>'
                     + '<td><span class="mw-link" data-detail="' + x.id + '">Details</span></td></tr>';
             });

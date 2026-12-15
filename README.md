@@ -20,7 +20,7 @@ limiting.
 
 [Features](#features) · [Requirements](#requirements) · [Install](#install) · [Sites, modes and paranoia](#sites-modes-and-paranoia) ·
 [Attack logs](#attack-logs) · [Access rules](#access-rules) · [Country rules](#country-rules) ·
-[Rate limiting](#rate-limiting) · [How it works](#how-it-works) · [Limitations](#limitations) ·
+[Preview before blocking](#preview-before-blocking) · [Rate limiting](#rate-limiting) · [How it works](#how-it-works) · [Limitations](#limitations) ·
 [Tested platforms](#tested-platforms) · [Development](#development) · [License](#license-and-credits)
 
 ## Features
@@ -31,6 +31,11 @@ limiting.
 - **New sites are protected automatically** with the default mode, paranoia level and threshold.
 - **Per-site control** – Protection, Monitor or Off per site, with its own paranoia level (1–4) and anomaly threshold.
 - **Monitor until…** – Monitor for 3/7/14/30 days and the site (or the whole server) switches to Protection by itself.
+  The Overview warns while Monitor mode has no end date.
+- **Preview before blocking** – before you switch a site or the server to Protection, or set a country rule, VPN &
+  Datacenter or direct-IP blocking to block, the panel shows what the last 1–30 days would have looked like: requests and
+  client IPs by rule, top IPs and paths, and warnings for certificate validation (Let's Encrypt), likely real users and
+  admin / login paths.
 - **Rule categories** – turn whole OWASP CRS categories on or off (SQL injection, XSS, RCE, LFI/RFI, PHP, Java,
   scanners, protocol, data leakage in responses…).
 - **Custom ModSecurity rules** with a syntax check before anything is applied.
@@ -56,7 +61,9 @@ limiting.
 - **Attack logs** – every event with the full request (headers, body), every matched rule and the exact field that
   triggered it; clear result labels; search, filter, CSV export.
 - **False-positive fixes in one click** – from any event: turn off a rule (or a whole tag) for one field, one URL, one
-  site or everywhere.
+  site or everywhere, or *Exclude field*: stop checking just the matched field with just the rules that matched it, on
+  that exact path and site, with a preview of the generated rule and of the events it affects.
+- **Slow requests** – how long ModSecurity spent on each logged request, the slowest paths and rules.
 - **Built-in explanations** of modes, paranoia levels, thresholds and what is per site vs. global.
 
 **Safety and maintenance**
@@ -147,6 +154,29 @@ actions and block when set to block.
 Each event shows the request line, headers and body, every matched rule with the matched data and the field that
 triggered it, and buttons to block or allow the IP or create an exclusion.
 
+**Attack first, lists as tags.** When a request matched a list rule that only logs (e.g. *VPN* or *Datacenter* in
+Monitor) *and* the OWASP rules scored it over the threshold, its type is the attack (e.g. *XSS*) and the list shows as a
+tag next to it; the **Networks** filter finds both. Existing events are re-labelled after the upgrade (in batches, by the
+collector).
+
+**Matched field and *Exclude field*.** The field the deciding OWASP rule matched (e.g. `ARGS:comment`) is stored with
+the event (only the name, never the value) and shown in the list. In the event details every matched rule shows its
+field and an *Exclude field* button: it proposes an exclusion of that field from the rules that matched it, on exactly
+that path (and site), shows the generated rule and how many events of the last 30 days it affects - and how many of
+them would have stayed under the threshold. Field names come from the request, so only plain names (letters, digits,
+`_ - . [ ]`) are offered; anything else must be written by hand in *Rules & Exclusions*.
+
+**Slow requests** (button in Attack Logs) lists the slowest logged requests, paths and rules by **WAF time**: the time
+ModSecurity itself spent on the request (the audit log stopwatch, phases 1–5) - what the OWASP rules cost, not the
+response time of the site. Only logged requests have it: ModSecurity writes nothing for clean requests, and the full
+request duration would need `%D` in aaPanel's access-log format, which the plugin does not change. Events from before
+1.7 have no time.
+
+**Summarise list denials** (Settings, off by default): country, direct-IP (bare IP / no Host) and Tor / VPN / datacenter
+denials are often almost all of the log. With it on, repeats from the same IP for the same rule and site within an hour
+only raise a counter (`×N` in the list); the first request is kept with its details, and the dashboard and statistics
+still count every request.
+
 ## Access rules
 
 IP rules for a site and/or path (prefix, exact or regex):
@@ -230,6 +260,32 @@ everything below it as a whole segment (`/.well-known` never covers `/.well-know
 done after URL-decoding and normalisation, so `/.well-known/../wp-login.php` is not exempt; a path containing a
 backslash (or `%5c`) or `;` is never exempt.
 
+## Preview before blocking
+
+Before a change that blocks more, the panel shows what it would have done in the last 1, 3, 7, 14 or 30 days, and
+you confirm or cancel:
+
+| Change | Data the preview uses |
+|---|---|
+| Protection mode, globally (Overview, Rules & Exclusions) or for one site (Sites) | The attack log: every *Let through* event over the threshold would have been blocked. Sites with their own mode are not changed by the global mode. |
+| Country rule (block / allow-only) | The sites' access logs (`/www/wwwlogs`), each client IP looked up in the country database |
+| VPN & Datacenter: a type set to *Block* | The access logs, each client IP checked against the downloaded Tor / VPN / datacenter lists |
+| Direct IP blocking switched on (Settings) | The default site's access log |
+
+The access-log previews follow the order of the plugin's rules (allow list, access rules, direct IP, URL allowlist,
+sites Off, IP block list, country, then networks) and the exempt paths and allowances (crawlers, iCloud Private Relay,
+exempt sites, path scope), and count only requests that the current settings let through. Warnings:
+
+- **Certificate validation** – requests to `/.well-known/acme-challenge/` or `/.well-known/pki-validation/` that would
+  be blocked (renewals would fail).
+- **Likely real users** – clients with mostly successful requests (at least 5, and at least half of their requests),
+  e.g. staff on a VPN or a cloud desktop. Allow them first (allow list or an access rule).
+- **Admin / login paths** – check that none of the clients is you.
+
+It is an estimate: access logs have no headers or bodies (a GET / HEAD is taken to have no body), the default site's
+log has no host name (all of its requests count as bare-IP requests), and only the newest 64 MB of each log are read -
+the preview says which period the logs really cover. Logs that aaPanel has already rotated away are not read.
+
 ## Rate limiting
 
 Rules count requests per client IP in a fixed window (10 s – 10 min). A client over the limit is blocked until the
@@ -254,6 +310,8 @@ Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules: global allow
 - All generated configuration lives in `/www/server/modsec_waf/conf` and is rebuilt from the settings on every change.
 - A watchdog (cron, every minute) keeps Apache and the module in step, re-applies the configuration when sites or
   domains change, and ends Monitor periods.
+- One daily job (04:23, `lib/lists.py`) updates the country database and the VPN & datacenter lists and re-applies the
+  configuration **once**, and only when a list that is in use changed (logs: Settings → Logs, as before).
 - Every change is applied under one lock (panel, watchdog and the daily updates never apply at the same time); the new
   configuration is tested with `httpd -t` and everything (conf directory, include file) is rolled back if it fails.
 - Request bodies over the limits (Settings: total incl. uploads, default 64 MB; without files - forms, JSON, XML -

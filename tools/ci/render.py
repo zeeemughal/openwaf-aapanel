@@ -115,6 +115,8 @@ def scenario():
             # fake country codes from tools/ci/e2e.sh: XA = 127.0.0.4, XB = 127.0.0.5
             "country": {"mode": "block", "list": ["XA"]},
             "network_exempt_paths": ["/.well-known/", "/hook"],
+            # list denials as one row per IP + rule + site per hour (1.7, opt-in): checked by the collector step
+            "log_summarize": True,
             "country_sites": {"site-b.test": {"setting": "changes", "base_mode": "block", "add": ["XB"], "remove": ["XA"]}},
             "rate_rules": [
                 {
@@ -185,18 +187,26 @@ def scenario():
     return cfg
 
 
-def main():
+def modsec_version():
     try:  # ModSecurity built by lib/build_modsec.sh (E2E_ENGINE=pinned)
         with open(os.path.join(paths.STATE_DIR, "modsec_version")) as f:
-            modsec = f.read().strip()
+            return f.read().strip()
     except OSError:  # the distribution's package
-        modsec = (
+        return (
             subprocess.run("dpkg-query -W -f='${Version}' libapache2-mod-security2", shell=True, stdout=subprocess.PIPE)
             .stdout.decode()
             .split("-")[0]
         )
-    cfg = scenario()
+
+
+def main():
+    write(scenario())
+
+
+def write(cfg, modsec=None):
+    """Save the settings and write the generated configuration (also used by e2e.sh after adding an exclusion)."""
     config.save(cfg)
+    modsec = modsec or modsec_version()
     ctx = engine.context()
     ctx["modsec_version"] = modsec
     files = generator.generate(cfg, SITES, ctx)

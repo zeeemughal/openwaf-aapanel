@@ -12,6 +12,7 @@ does an old cron file: /etc/cron.d/modsec_waf is rewritten only by `install.sh i
 from __future__ import annotations
 
 import os
+import time
 
 from . import anon, config, engine, geo, panel, paths
 from .util import LockTimeout, log, open_log, redirect_output
@@ -22,7 +23,7 @@ def _note(path: str, msg: str) -> None:
     try:
         fd = open_log(path)
         try:
-            os.write(fd, f"{msg}\n".encode())
+            os.write(fd, "[{}] {}\n".format(time.strftime("%F %T"), msg).encode())
         finally:
             os.close(fd)
     except OSError:
