@@ -1571,7 +1571,7 @@
                 return '<tr><td><code>' + esc(p) + '</code></td><td class="mw-w70"><span class="mw-btn sm dan" data-exdel="'
                     + esc(p) + '">Remove</span></td></tr>';
             }).join('') : '<tr><td class="mw-help">No paths - every request is checked</td></tr>') + '</tbody></table>'
-            + '<div class="mw-bar"><input class="mw-input mw-w300" id="mw-ex-new" placeholder="e.g. /hooks/payment/" maxlength="500">'
+            + '<div class="mw-bar"><input class="mw-input mw-w300" id="mw-ex-new" placeholder="e.g. /.well-known/pki-validation/" maxlength="500">'
             + '<span class="mw-btn pri" id="mw-ex-add">Add path</span>'
             + (exemptCovers(list, ACME_PATH) ? '' : '<span class="mw-btn" id="mw-ex-wk">Add /.well-known/</span>') + '</div>';
     }
