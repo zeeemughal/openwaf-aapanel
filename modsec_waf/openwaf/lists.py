@@ -72,6 +72,7 @@ def update() -> list:
         geo.write_error("{}: {}".format(geo.SOURCES.get(source, {}).get("name", source), e))
         log(f"ERROR: {e} - the country database in use was kept")
     redirect_output(paths.ANON_LOG)
+    log("HTTPS downloads use the CA certificates from " + tls_source())
     changed: list = []
     anon.update(changed=changed)
     why: list = []

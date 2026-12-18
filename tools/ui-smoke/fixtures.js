@@ -123,7 +123,8 @@ var ANON = {
     exempt_paths: ['/.well-known/'],
     lists: [
         { key: 'tor', title: 'Tor exit nodes', credit: 'Tor Project', entries: 1200, updated: NOW - 3600 },
-        { key: 'vpn', title: 'VPN networks', credit: 'X4BNet', entries: 0, updated: 0 },
+        { key: 'vpn', title: 'VPN networks', credit: 'X4BNet', entries: 0, updated: 0,
+            error: 'certificate verification failed: <b>install</b> ca-certificates' },
         { key: 'datacenter', title: 'Datacenter / hosting networks', credit: 'X4BNet', entries: 50000, updated: NOW - 7200 },
         { key: 'crawlers', title: 'Google and Bing crawlers', credit: 'Google', entries: 300, updated: NOW - 7200 },
         { key: 'relay', title: 'Apple iCloud Private Relay', credit: 'Apple', entries: 14000, updated: NOW - 7200 }

@@ -331,39 +331,72 @@ CA_HINT = (
     "certificate verification failed: this server's Python finds no usable CA certificates (install the "
     "ca-certificates package), or a proxy / firewall intercepts HTTPS (add its root certificate to the system CA bundle)"
 )
+NAME_HINT = (
+    "certificate verification failed: the server's certificate is not valid for this host name (a wrong DNS answer, a "
+    "captive portal or a proxy in between?)"
+)
+OTHER_HINT = "certificate verification failed (the source's certificate is invalid or expired, or a proxy intercepts HTTPS)"
+# OpenSSL verify codes that mean "no trusted CA for this chain": unable to get issuer certificate (2), self-signed
+# certificate in chain (19), unable to get local issuer certificate (20), unable to verify the first certificate (21)
+MISSING_CA_CODES = (2, 19, 20, 21)
+HOSTNAME_MISMATCH_CODES = (62, 64)  # hostname / IP address mismatch
 _tls_lock = threading.Lock()
 _tls: dict = {}
+
+
+class TLSVerifyError(RuntimeError):
+    """A download failed the certificate check (the message says what to do)."""
+
+
+def _bundle_problem(path: str) -> str | None:
+    """Why a CA bundle file must not be trusted, or None. The bundle decides which list downloads are accepted, so it
+    must be a regular file (symlinks followed) owned by root (or by the user running this, e.g. tests) that nobody
+    else can write."""
+    real = os.path.realpath(path)
+    try:
+        st = os.stat(real)
+    except OSError as e:
+        return str(e)
+    if not stat.S_ISREG(st.st_mode):
+        return f"{real} is not a regular file"
+    if st.st_uid not in (0, os.geteuid()):
+        return f"{real} is not owned by root"
+    if st.st_mode & 0o022:
+        return f"{real} is writable by group or others"
+    return None
 
 
 def _certifi_bundle() -> str | None:
     try:
         import certifi  # aaPanel's Python ships it (requests depends on it)
-    except ImportError:
+
+        return certifi.where()
+    except Exception:  # noqa: BLE001 - a missing or broken certifi only means: no last resort
         return None
-    return certifi.where()
 
 
-def tls_context(bundles=SYSTEM_CA_BUNDLES) -> tuple:
+def tls_context(bundles=None) -> tuple:
     """(SSLContext, where its CA certificates come from) for downloads - certificate and host name checks stay on.
 
-    Python's defaults are always loaded; the first system CA bundle that exists is ADDED to them (a default CA path
-    that exists but is empty, as on the aaPanel builds above, loads nothing without an error). certifi's bundle is the
-    last resort, used only when no system bundle exists."""
+    Python's defaults are always loaded; the first usable system CA bundle (`bundles`, default SYSTEM_CA_BUNDLES as it
+    is when called) is ADDED to them (a default CA path that exists but is empty, as on the aaPanel builds above, loads
+    nothing without an error). certifi's bundle is the last resort, used only when no system bundle exists."""
+    log_ = logging.getLogger(LOGGER_NAME)
     ctx = ssl.create_default_context()
-    for path in bundles:
-        if os.path.isfile(path):
-            try:
-                ctx.load_verify_locations(cafile=path)
-                return ctx, path
-            except (OSError, ssl.SSLError) as e:
-                logging.getLogger(LOGGER_NAME).warning("CA bundle %s unusable: %s", path, e)
-    extra = _certifi_bundle()
+    candidates = [p for p in (SYSTEM_CA_BUNDLES if bundles is None else bundles) if os.path.isfile(p)]
+    extra = _certifi_bundle() if not candidates else None
     if extra and os.path.isfile(extra):
+        candidates = [extra]
+    for path in candidates:
+        why = _bundle_problem(path)
+        if why:
+            log_.warning("CA bundle %s skipped: %s", path, why)
+            continue
         try:
-            ctx.load_verify_locations(cafile=extra)
-            return ctx, extra
+            ctx.load_verify_locations(cafile=path)
+            return ctx, path
         except (OSError, ssl.SSLError) as e:
-            logging.getLogger(LOGGER_NAME).warning("CA bundle %s unusable: %s", extra, e)
+            log_.warning("CA bundle %s unusable: %s", path, e)
     return ctx, "Python defaults only"
 
 
@@ -376,26 +409,38 @@ def _shared_tls() -> ssl.SSLContext:
 
 
 def tls_source() -> str:
-    """Where the CA certificates of the download context come from (for logs and the UI)."""
-    _shared_tls()
-    return _tls["source"]
+    """Where the CA certificates of the download context come from (for logs). Never raises."""
+    try:
+        _shared_tls()
+        return _tls["source"]
+    except Exception as e:  # noqa: BLE001 - only used for a log line
+        return f"unknown ({e})"
 
 
-def _verify_failed(e: BaseException) -> bool:
+def _verify_hint(e: BaseException) -> str | None:
+    """The hint for a failed certificate check, or None when `e` is not one."""
     r = getattr(e, "reason", e)
-    return isinstance(r, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(r)
+    if isinstance(r, ssl.SSLCertVerificationError):
+        code = getattr(r, "verify_code", None)
+        if code in MISSING_CA_CODES:
+            return CA_HINT
+        if code in HOSTNAME_MISMATCH_CODES:
+            return NAME_HINT
+        return OTHER_HINT
+    return CA_HINT if "CERTIFICATE_VERIFY_FAILED" in str(r) else None
 
 
 def http_get(url: str, timeout: float = 120, method: str = "GET") -> tuple:
     """(body bytes, Last-Modified header) of a URL. HTTPS uses tls_context(); a failed certificate check raises
-    RuntimeError with what to do about it."""
+    TLSVerifyError with what to do about it."""
     req = urllib.request.Request(url, headers={"User-Agent": "openwaf-aapanel"}, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=_shared_tls()) as r:
             return r.read(), r.headers.get("Last-Modified", "")
     except (urllib.error.URLError, ssl.SSLError) as e:
-        if _verify_failed(e):
-            raise RuntimeError(f"{CA_HINT} ({e})") from e
+        hint = _verify_hint(e)
+        if hint:
+            raise TLSVerifyError(f"{hint} ({e})") from e
         raise
 
 

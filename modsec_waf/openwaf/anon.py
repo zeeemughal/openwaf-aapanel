@@ -159,6 +159,7 @@ def update_one(name: str) -> tuple:
 def update(names: list | None = None, changed: list | None = None) -> dict:
     """Download the lists; names of lists whose content changed are appended to `changed`."""
     ok = {}
+    failed = {}
     for name in names or SOURCES:
         try:
             ok[name], diff = update_one(name)
@@ -167,10 +168,13 @@ def update(names: list | None = None, changed: list | None = None) -> dict:
                 changed.append(name)
         except Exception as e:
             log(f"ERROR {name}: {e}")
+            failed[name] = str(e)[:400]
     st = status()
     now = int(time.time())
     for name, n in ok.items():
         st[name] = {"updated": now, "entries": n}
+    for name, why in failed.items():  # the list in use stays; the VPN & Datacenter page shows the last error
+        st[name] = dict(st.get(name) or {}, error=why, error_time=now)
     write_json_atomic(state_file(), st)
     return ok
 

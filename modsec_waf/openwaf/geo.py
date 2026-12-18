@@ -25,7 +25,7 @@ from contextlib import closing
 from functools import lru_cache
 
 from . import paths
-from .util import LockTimeout, http_get, log, pop_log_arg, redirect_output, tls_source
+from .util import LockTimeout, TLSVerifyError, http_get, log, pop_log_arg, redirect_output, tls_source
 
 # lookup() state: the open read-only database and the (inode, mtime) it belongs to
 _db = None
@@ -81,6 +81,8 @@ def download_dbip(have: str = "") -> tuple:
             data, _ = _get(url)
             if len(data) > 1000000:
                 return ym, gzip.decompress(data).decode("utf-8")
+        except TLSVerifyError:
+            raise  # the same for every month: say what to do (Settings shows this message)
         except Exception as e:
             log(f"  failed: {e}")
     raise RuntimeError("Could not download the DB-IP country database")

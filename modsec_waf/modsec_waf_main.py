@@ -721,6 +721,7 @@ class modsec_waf_main:
                 "credit": s["credit"],
                 "entries": cnt.get(k, 0),
                 "updated": (st.get(k) or {}).get("updated", 0),
+                "error": (st.get(k) or {}).get("error", ""),  # the last download failed (the list in use was kept)
             }
             for k, s in anon.SOURCES.items()
         ]
