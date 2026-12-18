@@ -271,7 +271,7 @@ at it (the button is bound to the SHA-256 shown, so a different update is never 
 - a country database (same source as the one in use) with far fewer or more ranges, more than 10% of all IPv4
   addresses changing country, or a country your rules use that loses (allow-only rules) or gains (block rules) more
   than 10% of its IPv4 addresses and at least 65,536 of them. The same over 30 days, against a copy of the per-country
-  IPv4 ranges in use 30 days ago (under `state/list-history/geo/`): more than 15% of all IPv4 addresses, or more than
+  IPv4 ranges in use 30 days ago (under `state/list-history/geo/`): more than 5% of all IPv4 addresses, or more than
   20% of a country your rules use - so a country cannot be shifted a little every day. A blocked country never gains a
   /8 or more in one update, or two /8s in 30 days, however large it is. These thresholds come from half a year of daily
   user-country and two years of monthly DB-IP releases: large countries change by well under 1% a day and at most a

@@ -201,8 +201,11 @@ def build(ym: str, text: str, source: str = "dbip", watch: tuple | None = None, 
 # Calibrated on ip-location-db user-country (daily, 2026-06..12) and DB-IP Lite (monthly, 2025-02..2026-12): the share
 # of a country's IPv4 addresses one update removes is below 1% (p99) for countries of a million addresses or more, but
 # real updates move up to 27% of a large country (DB-IP, GB in one month) and 73% of a small one (user-country, VG).
-# Over 30 days the largest user-country moves of countries people use were GB 0.6%, BR 1.7%, PK 2.4%, AE 3.8% (removed)
-# and 10.9% (added, the largest of any country of 16M+ addresses); DB-IP publishes monthly (one release per 30 days).
+# Over 30 days (user-country): countries of 16M+ addresses lost at most 5.1% and gained at most 10.9% (GB 0.6%, PK 2.4%,
+# AE 3.8% removed); above 20% only SC (1M+) and VG (64K+) - offshore registrations. No country gained a quarter of a /8
+# in 30 days. DB-IP publishes monthly (one release per 30 days) and gained up to 3.1 /8 in one release (US; GB 2.1,
+# CA 1.1): a block list with such a country holds those releases for review. All IPv4 changing country: at most 0.2%
+# in 30 days (user-country), 1.9% in three months (DB-IP).
 COUNTRY_MAX_SHARE = 0.10  # per update: a country in use loses (allow) / gains (block) more than this share ...
 COUNTRY_MAX_SHARE_30D = 0.20  # ... or, against the database in use 30 days ago, more than this share ...
 COUNTRY_MIN_ADDRESSES = 65536  # ... and at least this many IPv4 addresses: held
@@ -210,7 +213,7 @@ BLOCK_GAIN_CAP = 2**24  # a blocked country never gains a /8 or more in one upda
 BLOCK_GAIN_CAP_30D = 2 * 2**24  # ... or two /8s in 30 days
 MAX_RANGES_CHANGE = 0.5  # far fewer / far more ranges than the database in use: held
 MAX_MOVED = 0.10  # share of all IPv4 addresses that change country in one update: held
-MAX_MOVED_30D = 0.15  # ... against the database in use 30 days ago
+MAX_MOVED_30D = 0.05  # ... against the database in use 30 days ago
 SNAPSHOT_EVERY = 7 * 86400  # a reference copy of the per-country IPv4 ranges at most this often
 WINDOW = 30 * 86400
 
