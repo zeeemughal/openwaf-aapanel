@@ -346,3 +346,23 @@ def test_too_many_rules_is_an_error_not_silent_truncation(sites, ctx):
     ]
     with pytest.raises(ValueError, match="199 access rules"):
         generator.generate(cfg, sites, ctx)
+
+
+def test_multipart_empty_file_name_is_logged_only(sites, ctx):
+    pre = generator.generate(config.defaults(), sites, ctx)["pre.conf"]
+    rules = [ln for ln in pre.splitlines() if "id:41001" in ln and "phase:2" in ln]
+    assert [re.search(r"id:(\d+)", r).group(1) for r in rules] == ["4100130", "4100131", "4100132", "4100133"]
+    assert not any("deny" in r or "block" in r or "drop" in r for r in rules)  # detection only
+    last = rules[-1]
+    assert 'SecRule TX:MODSEC_WAF_MP_DATA "@gt %{tx.modsec_waf_mp_named}"' in last
+    # only the plugin's own counters reach the log: never a part name, file name or other request text
+    assert set(re.findall(r"%\{([^}]+)\}", last)) == {"tx.modsec_waf_mp_named", "tx.modsec_waf_mp_data"}
+    assert "MATCHED_VAR" not in "\n".join(rules)
+    assert "tag:'modsec_waf/multipart'" in last
+
+
+def test_multipart_rule_ids_are_reserved():
+    assert ids.range_of(4100133) == "multipart"
+    assert ids.rule_id("multipart", 133) == 4100133
+    with pytest.raises(ValueError):
+        ids.rule_id("multipart", 134)

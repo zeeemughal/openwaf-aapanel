@@ -151,6 +151,15 @@ Attack types include the OWASP categories (SQL injection, XSS, …) and the plug
 OWASP attack rules follow Monitor mode; IP, access, direct-IP, country, VPN/datacenter and rate rules have their own
 actions and block when set to block.
 
+**Multipart file parts with an empty file name.** ModSecurity treats every multipart part that has a `filename`
+parameter as a file, so its content is not checked by the OWASP rules (as for any upload). Browsers send an empty file
+name only for a file input left empty, and then without content; some backends other than PHP read such a part as a
+normal form field (PHP discards it). The plugin logs a request whose file parts with content outnumber those with a
+file name - then at least one part with an empty file name carries data - as *Protocol violation* (rule 4100133,
+*Let through*). It is logged only, never blocked: aaPanel's ModSecurity has no Lua, and without it a rule cannot pair
+each part's file name with its size, so a part that has a file name but no content can hide the signal. A form with an
+empty file input next to a real upload is not logged.
+
 Each event shows the request line, headers and body, every matched rule with the matched data and the field that
 triggered it, and buttons to block or allow the IP or create an exclusion.
 

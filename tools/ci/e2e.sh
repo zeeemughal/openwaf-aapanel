@@ -264,6 +264,17 @@ check "body: attack after a 20 MB upload" 403 -H 'Expect:' -H 'Host: site-a.test
     -F "q=1' UNION SELECT password FROM users--" "http://127.0.0.1/"
 rm -rf "$T"
 
+# multipart: a file part with an empty file name and content is logged (4100133), never blocked; a form with an empty
+# file input next to a real upload (PHP's f[]) is not logged (checked in the collector step)
+MPB=XyZb18
+mp() { printf -- '--%s\r\nContent-Disposition: form-data; name="%s"%s\r\n\r\n%s\r\n' "$MPB" "$1" "$2" "$3"; }
+{ mp q '; filename=""' "x' UNION SELECT password FROM users--"; printf -- '--%s--\r\n' "$MPB"; } > /tmp/mp-empty
+{ mp 'f[]' '; filename="a.txt"' "hello"; mp 'f[]' '; filename=""' ""; printf -- '--%s--\r\n' "$MPB"; } > /tmp/mp-fform
+MPH=(-H 'Host: site-a.test' -H "Content-Type: multipart/form-data; boundary=$MPB")
+check "multipart: empty file name with data passes (logged only)" 404 "${MPH[@]}" --data-binary @/tmp/mp-empty "http://127.0.0.1/mp/empty"
+check "multipart: f[] form with an empty input passes"            404 "${MPH[@]}" --data-binary @/tmp/mp-fform "http://127.0.0.1/mp/fform"
+rm -f /tmp/mp-empty /tmp/mp-fform
+
 # static-file skip of rate rules: POST /wp-login.php/x.css (PATH_INFO runs wp-login.php) must count
 codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -X POST -d a=b -H 'Host: site-a.test' http://127.0.0.1/wp-login.php/x.css)"; done
 echo "POST /wp-login.php/x.css codes:$codes"
@@ -362,6 +373,13 @@ rows, hits = db.execute("SELECT COUNT(*), SUM(hits) FROM events WHERE category='
 if not (rows < hits):
     print("FAIL  direct-IP denials not summarised:", rows, hits); sys.exit(1)
 print("PASS  summarised direct-IP denials:", rows, "rows for", hits, "requests")
+# multipart signal: one "let through" Protocol violation for the empty file name with data, none for the f[] form
+rows = dict(db.execute("SELECT uri, GROUP_CONCAT(action || '/' || category || '/' || rule_ids) FROM events "
+                       "WHERE uri LIKE '/mp/%' GROUP BY uri").fetchall())
+if not ("4100133" in rows.get("/mp/empty", "") and "monitored/Protocol violation" in rows["/mp/empty"]) \
+        or "4100133" in rows.get("/mp/fform", ""):
+    print("FAIL  multipart signal:", rows); sys.exit(1)
+print("PASS  multipart signal logged for an empty file name with data only:", rows)
 PY
 echo "::endgroup::"
 sudo tail -5 /var/log/apache2/error.log || true

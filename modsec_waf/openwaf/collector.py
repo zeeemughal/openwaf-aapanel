@@ -57,6 +57,7 @@ CATEGORY_TAGS = [
     ("modsec_waf/access", "Access rule"),
     ("modsec_waf/ratelimit", "Rate limit"),
     ("modsec_waf/cc", "CC attack"),
+    ("modsec_waf/multipart", "Protocol violation"),
     ("attack-sqli", "SQL injection"),
     ("attack-xss", "XSS"),
     ("attack-rce", "Remote code execution"),

@@ -16,6 +16,13 @@ All notable changes to this project are documented here. The format follows
   mismatch has its own message) - in Settings for the country database (both sources) and, new, on the VPN &
   Datacenter page for each network list whose last download failed.
 
+### Added
+- **Multipart file parts with an empty file name that carry data are logged** (rule 4100133, *Protocol violation*,
+  logged only). ModSecurity treats such a part as a file, so the OWASP rules do not inspect its content, while some
+  non-PHP backends read it as a form field. Browsers never send content in such a part. Without Lua in aaPanel's
+  ModSecurity the check counts file parts with content against file parts with a file name; it never blocks, never
+  logs request text, and does not fire for a form with an empty file input next to a real upload.
+
 ## [1.7.0] - 2026-12-15
 
 ### Security
