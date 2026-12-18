@@ -222,6 +222,15 @@ Each server downloads the chosen database itself and checks for a new version da
 database in use and shows the error in Settings; there is no automatic fallback to the other database.
 Installs upgraded from v1.4 keep DB-IP until you switch.
 
+Downloads (country database and the VPN & Datacenter lists) always check the server's certificate. Some aaPanel
+installs run the panel on a Python whose own CA file is missing; the plugin then also loads the system's CA bundle
+(`/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, ...) and, only if there is none, the
+`certifi` bundle that comes with aaPanel's Python. A bundle file that is not owned by root or is writable by others is
+skipped. The list logs (Settings -> Logs) name the bundle in use; a failed download is shown in Settings (country
+database) and on the VPN & Datacenter page (each list), with what to do: for *no usable CA certificates* install the
+`ca-certificates` package, or - when a proxy or firewall inspects HTTPS - add its root certificate to the system CA
+bundle; a certificate for another host name points to a wrong DNS answer, a captive portal or a proxy.
+
 In a check against Apple's published iCloud Private Relay locations (41,845 IPv4 ranges, December 2026),
 user-country matched 100%, DB-IP Lite 45% (Pakistan 0%, UK 17%).
 

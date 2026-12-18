@@ -1284,6 +1284,9 @@
     function anonListsBar(d) {
         var got = d.lists.filter(function (l) { return l.entries; }), last = 0;
         got.forEach(function (l) { last = Math.max(last, l.updated || 0); });
+        var failed = d.lists.filter(function (l) { return l.error; }).map(function (l) {
+            return '<div class="mw-help mw-fail-text">Last update of ' + esc(l.title) + ' failed: ' + esc(l.error) + '</div>';
+        }).join('');
         if (d.updating) {
             return '<div id="mw-an-bar" class="mw-m-0-0-10"><span class="mw-badge mw-b-orange">downloading...</span> '
                 + 'Downloading the network lists - this page refreshes when they are ready.</div>';
@@ -1291,7 +1294,7 @@
         if (!got.length) {
             return '<div class="mw-alert warn" id="mw-an-bar">The network lists have not been downloaded yet (about 1.5 MB, takes a few '
                 + 'seconds). '
-                + '<span class="mw-btn sm pri" id="mw-an-upd">Download now</span></div>';
+                + '<span class="mw-btn sm pri" id="mw-an-upd">Download now</span>' + failed + '</div>';
         }
         var missing = d.lists.length - got.length;
         return '<div id="mw-an-bar" class="mw-m-0-0-10">Lists updated <b>' + (last ? new Date(last * 1000).toLocaleDateString() : '-')
@@ -1300,7 +1303,7 @@
             + ' &nbsp;<span class="mw-btn sm" id="mw-an-upd">Update now</span>'
             + tip('Updated automatically every day. VPN and datacenter detection is network-based and approximate: corporate VPNs and '
             + 'cloud desktops can be '
-                + 'caught, and residential proxies are not detected.') + '</div>';
+                + 'caught, and residential proxies are not detected.') + failed + '</div>';
     }
 
     function anonPage() {

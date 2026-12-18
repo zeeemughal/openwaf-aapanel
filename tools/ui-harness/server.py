@@ -21,6 +21,7 @@ PLUGIN = os.path.join(ROOT, "..", "..", "modsec_waf")
 PANEL = os.environ["PANEL"]
 with open(os.environ["SK_FILE"]) as _f:
     TOKEN = hashlib.md5(_f.read().strip().encode()).hexdigest()
+# DEV ONLY (never shipped: package.sh zips modsec_waf/ only): the test panel uses a self-signed certificate
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
 CTX.verify_mode = ssl.CERT_NONE

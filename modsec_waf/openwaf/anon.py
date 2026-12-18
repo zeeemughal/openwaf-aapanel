@@ -22,7 +22,17 @@ import os
 import time
 
 from . import paths
-from .util import LockTimeout, http_get, log, norm_ip, pop_log_arg, read_json, redirect_output, write_json_atomic
+from .util import (
+    LockTimeout,
+    http_get,
+    log,
+    norm_ip,
+    pop_log_arg,
+    read_json,
+    redirect_output,
+    tls_source,
+    write_json_atomic,
+)
 
 X4B = "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/{}/{}.txt"
 
@@ -149,6 +159,7 @@ def update_one(name: str) -> tuple:
 def update(names: list | None = None, changed: list | None = None) -> dict:
     """Download the lists; names of lists whose content changed are appended to `changed`."""
     ok = {}
+    failed = {}
     for name in names or SOURCES:
         try:
             ok[name], diff = update_one(name)
@@ -157,10 +168,13 @@ def update(names: list | None = None, changed: list | None = None) -> dict:
                 changed.append(name)
         except Exception as e:
             log(f"ERROR {name}: {e}")
+            failed[name] = str(e)[:400]
     st = status()
     now = int(time.time())
     for name, n in ok.items():
         st[name] = {"updated": now, "entries": n}
+    for name, why in failed.items():  # the list in use stays; the VPN & Datacenter page shows the last error
+        st[name] = dict(st.get(name) or {}, error=why, error_time=now)
     write_json_atomic(state_file(), st)
     return ok
 
@@ -186,6 +200,7 @@ def main(argv: list) -> int:
     if len(argv) > 1 and argv[1] == "update":
         from . import config, engine
 
+        log("HTTPS downloads use the CA certificates from " + tls_source())
         update()
         try:
             with config.lock():  # load + apply under the lock: never re-apply settings that the panel just replaced
