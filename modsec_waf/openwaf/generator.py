@@ -316,6 +316,18 @@ def rate_rules(cfg: dict, sites: dict) -> list:
     return out
 
 
+def body_monitor_rule() -> list:
+    """Monitor mode: a body found malformed while it was read (REQBODY_ERROR) goes on to the site with its body
+    uninspected - logged by its own rule, so the collector can tell it from a body the engine refused itself (500,
+    cut off) and an application error that follows it. No request text in the message."""
+    return [
+        f'SecRule REQBODY_ERROR "!@eq 0" "id:{rule_id("body_monitor", 140)},phase:2,t:none,pass,log,auditlog,'
+        "msg:'Request body could not be parsed - passed on uninspected (Monitor)',"
+        "tag:'modsec_waf',tag:'modsec_waf/body-parse',severity:4,chain\"",
+        '    SecRule TX:MODSEC_WAF_MONITOR "@eq 1" "t:none"',
+    ]
+
+
 MULTIPART_MSG = "Multipart: a file part with an empty file name carries data (logged only)"
 
 
@@ -329,8 +341,9 @@ def multipart_rules() -> list:
     content than parts with a name means at least one part with an empty file name carries data. Logged only (Monitor
     and Protection): a part with a name but no content can hide it, so it is a signal, not a guarantee. A form with an
     empty file input next to a real upload (e.g. PHP's f[]) is not logged. Only counts are logged, never request
-    text. "Has a file name" is ModSecurity's reading (the last non-empty `filename`, or `filename*` when present), so
-    `filename=""; filename="x"` and `filename=""; filename*=UTF-8''x` count as named (README)."""
+    text. "Has a file name" is ModSecurity's reading (an empty `filename` followed by a non-empty one is named - a
+    second one after a non-empty one is a parse error; `filename*` wins when present), so `filename=""; filename="x"`
+    and `filename=""; filename*=UTF-8''x` count as named (README)."""
     named, data = "tx.modsec_waf_mp_named", "tx.modsec_waf_mp_data"
     return [
         f'SecAction "id:{rule_id("multipart", 130)},phase:2,t:none,pass,nolog,setvar:{named}=0,setvar:{data}=0"',
@@ -368,7 +381,8 @@ def main_conf(cfg: dict, ctx: dict) -> str:
         '"id:200000,phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"',
         'SecRule REQUEST_HEADERS:Content-Type "^application/json" '
         '"id:200001,phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"',
-        # body parse errors are blocked only in protection mode
+        # body parse errors the engine does not refuse itself (found while the body is read): 400 in protection mode;
+        # in monitor mode the request goes on with its body uninspected (logged: body_monitor_rule in pre.conf)
         'SecRule REQBODY_ERROR "!@eq 0" "id:200002,phase:2,t:none,log,deny,status:400,'
         "msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2,chain\"",
         '    SecRule TX:MODSEC_WAF_MONITOR "!@eq 1" "t:none"',
@@ -644,6 +658,7 @@ def generate(cfg: dict, sites: dict, ctx: dict) -> dict:
     p += rate_rules(cfg, sites)
     p += mode_rules(cfg, sites)
     p += multipart_rules()
+    p += body_monitor_rule()
     p += excl_pre
 
     post = [HEADER, *excl_post]

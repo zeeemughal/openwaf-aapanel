@@ -158,10 +158,21 @@ normal form field (PHP discards it). The plugin logs a request whose file parts 
 file name - then at least one part with an empty file name carries data - as *Protocol violation* (rule 4100133,
 *Let through*). It is logged only, never blocked: aaPanel's ModSecurity has no Lua, and without it a rule cannot pair
 each part's file name with its size, so a part that has a file name but no content can hide the signal. A form with an
-empty file input next to a real upload is not logged. "Has a file name" is ModSecurity's reading: the last non-empty
-`filename`, or `filename*` when present - so `filename=""; filename="x"` and `filename=""; filename*=UTF-8''x` with
-data are not logged either, although a backend that reads the first `filename` or ignores `filename*` sees an empty
-name. PHP drops parts with an empty file name in all these cases.
+empty file input next to a real upload is not logged. "Has a file name" is ModSecurity's reading: an empty `filename`
+followed by a non-empty one counts as named (a second `filename` after a non-empty one is a parse error), and
+`filename*` wins when present - so `filename=""; filename="x"` and `filename=""; filename*=UTF-8''x` with data are not
+logged either, although a backend that reads the first `filename` or ignores `filename*` sees an empty name. PHP never
+reads such parts as form fields.
+
+**Body parse error:** ModSecurity treats a JSON, XML or multipart request body it cannot parse in two ways:
+- a body that is **cut off** (incomplete - it ends before the JSON, XML or multipart structure does) is refused by the
+  engine itself with HTTP 500 before any rule runs, **in Monitor mode too** - logged as *Blocked*;
+- a body found **malformed while it is read** (e.g. a syntax error in the middle of JSON, a broken multipart part
+  header) is refused with 400 by the plugin's parse-error rule in Protection mode (*Blocked*), and in **Monitor mode
+  passed on to the site with its body uninspected** - logged as *Let through* (rule 4100140).
+
+Both get the type *Body parse error*; when the OWASP rules also found an attack in the rest of the request (e.g. the
+query string), the event is that attack, with all its rule ids.
 
 Each event shows the request line, headers and body, every matched rule with the matched data and the field that
 triggered it, and buttons to block or allow the IP or create an exclusion.

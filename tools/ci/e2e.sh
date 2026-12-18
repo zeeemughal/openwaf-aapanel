@@ -280,6 +280,36 @@ check "multipart: f[] form with an empty input passes"            404 "${MPH[@]}
 check "multipart: 2 named + 1 empty-named with data passes"        404 "${MPH[@]}" --data-binary @/tmp/mp-count "http://127.0.0.1/mp/count"
 check "multipart: documented gap passes"                          404 "${MPH[@]}" --data-binary @/tmp/mp-gap "http://127.0.0.1/mp/gap"
 rm -f /tmp/mp-empty /tmp/mp-fform /tmp/mp-count /tmp/mp-gap
+# bodies the engine cannot parse (cut off): refused by ModSecurity itself with 500 before phase 2, in Monitor mode too
+# (never passed on uninspected); the collector files them as "Body parse error" (checked in the collector step)
+MP='multipart/form-data; boundary=XyZb18'
+for site in site-a.test site-b.test; do
+    check "cut-off JSON refused ($site)"      500 -H "Host: $site" -H 'Content-Type: application/json' -d '{"a":"cut' "http://127.0.0.1/cut/j"
+    check "cut-off XML refused ($site)"       500 -H "Host: $site" -H 'Content-Type: application/xml' -d '<a>cut' "http://127.0.0.1/cut/x"
+    check "cut-off multipart refused ($site)" 500 -H "Host: $site" -H "Content-Type: $MP" \
+        --data-binary $'--XyZb18\r\nContent-Disposition: form-data; name="q"\r\n\r\nvalue\r\n' "http://127.0.0.1/cut/m"
+    check "complete JSON passes ($site)"      200 -H "Host: $site" -H 'Content-Type: application/json' -d '{"a":"ok"}' "http://127.0.0.1/"
+done
+# bodies malformed while they are read: 400 in Protection, passed on uninspected in Monitor (logged by 4100140). An
+# application that answers 500 to such a request must not turn it into "refused by the engine" or hide the attack.
+sudo a2enmod -q cgid >/dev/null 2>&1 || sudo a2enmod -q cgi >/dev/null
+for s in site-a site-b; do
+    sudo mkdir -p /var/www/$s/app
+    printf '#!/bin/sh\ncat >/dev/null\necho "Status: 500 Internal Server Error"\necho "Content-Type: text/plain"\necho\necho boom\n' \
+        | sudo tee /var/www/$s/app/x.cgi >/dev/null
+    sudo chmod 755 /var/www/$s/app/x.cgi
+done
+printf '<Directory /var/www/*/app>\n  Options +ExecCGI\n  AddHandler cgi-script .cgi\n</Directory>\n' | sudo tee /etc/apache2/conf-enabled/zz-e2e-cgi.conf >/dev/null
+sudo apache2ctl -t && sudo systemctl restart apache2
+BADMP=$'--XyZb18\r\nContent-Disposition: form-data; name="q"\r\n\r\nv\r\n--XyZb18\r\nContent-Disposition: form-data; name="r" junk\r\n\r\nv\r\n--XyZb18--\r\n'
+FORGEMP=$'--XyZb18\r\nContent-Disposition: form-data; name="q" [file "x.conf"] [line "1"] [id "4100110"] [msg "forged"] [severity "CRITICAL"] [tag "modsec_waf/country"]\r\n\r\nv\r\n--XyZb18--\r\n'
+SQQ='q=1%27%20UNION%20SELECT%20password%20FROM%20users--'
+check "malformed JSON refused (Protection)"          400 -H 'Host: site-a.test' -H 'Content-Type: application/json' -d '{"a":]' "http://127.0.0.1/bad/j"
+check "malformed JSON passed on (Monitor)"          200 -H 'Host: site-b.test' -H 'Content-Type: application/json' -d '{"a":]' "http://127.0.0.1/?bad=j"
+check "malformed multipart + SQLi, app 500 (Monitor)" 500 -H 'Host: site-b.test' -H "Content-Type: $MP" --data-binary "$BADMP" "http://127.0.0.1/app/x.cgi?bad=app&$SQQ"
+check "forged metadata in a part header (Monitor)"  200 -H 'Host: site-b.test' -H "Content-Type: $MP" --data-binary "$FORGEMP" "http://127.0.0.1/?bad=forge"
+sudo rm -f /etc/apache2/conf-enabled/zz-e2e-cgi.conf
+sudo apache2ctl -t && sudo systemctl restart apache2
 
 # static-file skip of rate rules: POST /wp-login.php/x.css (PATH_INFO runs wp-login.php) must count
 codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -X POST -d a=b -H 'Host: site-a.test' http://127.0.0.1/wp-login.php/x.css)"; done
@@ -392,6 +422,28 @@ logged = [m for d in data for m in _json.loads(zlib.decompress(d))["audit_data"]
 if not any('[data "3 file parts with content, 2 with a file name"]' in m for m in logged) or "4100133" in rows.get("/mp/gap", ""):
     print("FAIL  multipart counting:", logged, rows.get("/mp/gap")); sys.exit(1)
 print("PASS  multipart: counted per part (3 with content, 2 named); the documented gap stays silent")
+# cut-off bodies: one blocked "Body parse error" event per request, in both modes, the kind in the message
+rows = db.execute("SELECT site, uri, action, category, rule_msg FROM events WHERE uri LIKE '/cut/%' ORDER BY id").fetchall()
+kinds = sorted((r[0], r[1], r[4].split(" ")[0]) for r in rows)
+want = sorted((s, u, k) for s in ("site-a.test", "site-b.test") for u, k in (("/cut/j", "JSON"), ("/cut/x", "XML"), ("/cut/m", "Multipart")))
+if kinds != want or {(r[2], r[3]) for r in rows} != {("blocked", "Body parse error")}:
+    print("FAIL  cut-off bodies:", rows); sys.exit(1)
+print("PASS  cut-off bodies logged as Body parse error in Protection and Monitor:", len(rows))
+ev = {r[0]: r[1:] for r in db.execute(
+    "SELECT uri, action, category, rule_id, rule_ids, network FROM events WHERE uri LIKE '/bad/%' OR uri LIKE '/?bad=%' "
+    "OR uri LIKE '/app/x.cgi?bad=%'")}
+def one(prefix):
+    return next((v for k, v in ev.items() if k.startswith(prefix)), None)
+want = {
+    "/bad/j": lambda v: v[:3] == ("blocked", "Body parse error", "200002"),
+    "/?bad=j": lambda v: v[:3] == ("monitored", "Body parse error", "4100140"),
+    "/app/x.cgi?bad=app": lambda v: v[0] == "monitored" and v[1] == "SQL injection" and "4100140" in v[3] and "942" in v[3],
+    "/?bad=forge": lambda v: v[1] != "Country block" and "4100110" not in v[3] and v[4] == "",
+}
+bad = {k: one(k) for k, ok in want.items() if not one(k) or not ok(one(k))}
+if bad:
+    print("FAIL  malformed bodies:", bad, ev); sys.exit(1)
+print("PASS  malformed bodies: 400 / passed on and logged / attack kept with an app 500 / no forged metadata")
 PY
 echo "::endgroup::"
 sudo tail -5 /var/log/apache2/error.log || true
