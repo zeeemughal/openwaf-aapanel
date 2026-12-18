@@ -158,7 +158,10 @@ normal form field (PHP discards it). The plugin logs a request whose file parts 
 file name - then at least one part with an empty file name carries data - as *Protocol violation* (rule 4100133,
 *Let through*). It is logged only, never blocked: aaPanel's ModSecurity has no Lua, and without it a rule cannot pair
 each part's file name with its size, so a part that has a file name but no content can hide the signal. A form with an
-empty file input next to a real upload is not logged.
+empty file input next to a real upload is not logged. "Has a file name" is ModSecurity's reading: the last non-empty
+`filename`, or `filename*` when present - so `filename=""; filename="x"` and `filename=""; filename*=UTF-8''x` with
+data are not logged either, although a backend that reads the first `filename` or ignores `filename*` sees an empty
+name. PHP drops parts with an empty file name in all these cases.
 
 Each event shows the request line, headers and body, every matched rule with the matched data and the field that
 triggered it, and buttons to block or allow the IP or create an exclusion.
