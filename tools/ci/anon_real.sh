@@ -11,7 +11,17 @@ before=$(rss)
 python3 - <<PY
 import sys
 sys.path.insert(0, "$ROOT/modsec_waf")
-from openwaf import anon
+import os, shutil
+from openwaf import anon, paths
+# e2e.sh left tiny fake lists (one entry each): real lists replacing them would be held - the real download here is a
+# first download, as on a new install
+for name in anon.SOURCES:
+    for p in (anon.path(name), anon.held_path(name)):
+        if os.path.exists(p):
+            os.remove(p)
+shutil.rmtree(anon.history_dir(), ignore_errors=True)
+if os.path.exists(anon.state_file()):
+    os.remove(anon.state_file())
 r = anon.update()
 assert len(r) == 5, "some lists failed to download: %s" % r
 print("downloaded", r)
