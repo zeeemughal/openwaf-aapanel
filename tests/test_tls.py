@@ -208,12 +208,10 @@ def make_pki(d) -> tuple:
     return ca, leaf, key
 
 
-@pytest.mark.skipif(OPENSSL is None, reason="needs the openssl command")
-@pytest.mark.parametrize("host,want", [("localhost", "OK hello"), ("127.0.0.1", "FAIL")])
-def test_handshake_in_the_reporter_setup(tmp_path, host, want):
-    """A real TLS handshake against a local server whose CA is only in the "system bundle", in the reporter's setup
-    (default CA file missing, default CA directory empty). Fails with OpenWAF 1.7.0 (CERTIFICATE_VERIFY_FAILED);
-    a certificate for another name is still refused."""
+def handshake(tmp_path, host: str, system: str, certifi: str) -> str:
+    """http_get against a local TLS server (CA made at test time) in the reporter's setup (default CA file missing,
+    default CA directory empty). `system` / `certifi` are code expressions for the system bundles and the certifi
+    bundle, with `ca` = the test CA file. Returns "OK <body> <bundle used>" or "FAIL ..."."""
     ca, leaf, key = make_pki(tmp_path)
     handler = type(
         "H",
@@ -233,17 +231,48 @@ def test_handshake_in_the_reporter_setup(tmp_path, host, want):
     env = {"SSL_CERT_FILE": str(tmp_path / "missing.pem"), "SSL_CERT_DIR": str(empty)}
     code = f"""
         from openwaf import util
-        util.SYSTEM_CA_BUNDLES = ({ca!r},)  # stands in for the system bundle
-        util._certifi_bundle = lambda: None
+        ca = {ca!r}
+        util.SYSTEM_CA_BUNDLES = {system}
+        util._certifi_bundle = lambda: {certifi}
         try:
-            print("OK", util.http_get("https://{host}:{srv.server_address[1]}/", timeout=20)[0].decode())
+            body = util.http_get("https://{host}:{srv.server_address[1]}/", timeout=20)[0].decode()
+            print("OK", body, util.tls_source())
         except Exception as e:
             print("FAIL", type(e).__name__, e)
     """
     try:
-        out = _run(code, env)
+        return _run(code, env)
     finally:
         srv.shutdown()
+
+
+@pytest.mark.skipif(OPENSSL is None, reason="needs the openssl command")
+@pytest.mark.parametrize("host,want", [("localhost", "OK hello"), ("127.0.0.1", "FAIL")])
+def test_handshake_in_the_reporter_setup(tmp_path, host, want):
+    """The test CA only in the "system bundle": fails with OpenWAF 1.7.0 (CERTIFICATE_VERIFY_FAILED); a certificate
+    for another name is still refused."""
+    out = handshake(tmp_path, host, "(ca,)", "None")
     assert out.startswith(want), out
     if want == "FAIL":
         assert "host name" in out  # its own hint, not "install ca-certificates"
+
+
+@pytest.mark.skipif(OPENSSL is None, reason="needs the openssl command")
+@pytest.mark.parametrize("bad", ["corrupt", pytest.param("world-writable", marks=pytest.mark.skipif(
+    os.geteuid() == 0, reason="root may write anything"))])  # fmt: skip
+def test_certifi_when_the_system_bundle_cannot_be_used(tmp_path, bad):
+    """A system bundle that exists but is rejected (permissions) or does not load (corrupt): certifi is still tried."""
+    sysb = tmp_path / "system.pem"
+    if bad == "corrupt":
+        sysb.write_text("-----BEGIN CERTIFICATE-----\nnot base64 at all\n-----END CERTIFICATE-----\n")
+    else:
+        sysb.write_text("")  # filled with the test CA below (the CA exists only inside handshake())
+    system = repr((str(sysb),))
+    if bad == "world-writable":
+        # the rejected bundle holds the CA as well: only the permission check may keep it out
+        system = (
+            f"(__import__('shutil').copyfile(ca, {str(sysb)!r}), __import__('os').chmod({str(sysb)!r}, 0o666), {str(sysb)!r})[2:]"
+        )
+    out = handshake(tmp_path, "localhost", system, "ca")
+    assert out.startswith("OK hello"), out
+    assert out.split()[-1] == str(tmp_path / "ca.pem")  # the certifi bundle, not the system one

@@ -380,14 +380,16 @@ def tls_context(bundles=None) -> tuple:
 
     Python's defaults are always loaded; the first usable system CA bundle (`bundles`, default SYSTEM_CA_BUNDLES as it
     is when called) is ADDED to them (a default CA path that exists but is empty, as on the aaPanel builds above, loads
-    nothing without an error). certifi's bundle is the last resort, used only when no system bundle exists."""
+    nothing without an error). certifi's bundle is the last resort, used only when no system bundle could be loaded
+    (none exists, or every one was skipped or failed to load)."""
     log_ = logging.getLogger(LOGGER_NAME)
     ctx = ssl.create_default_context()
     candidates = [p for p in (SYSTEM_CA_BUNDLES if bundles is None else bundles) if os.path.isfile(p)]
-    extra = _certifi_bundle() if not candidates else None
-    if extra and os.path.isfile(extra):
-        candidates = [extra]
-    for path in candidates:
+    for path in candidates + [None]:  # None: certifi, after every system bundle
+        if path is None:
+            path = _certifi_bundle()
+            if not path or not os.path.isfile(path) or path in candidates:
+                break
         why = _bundle_problem(path)
         if why:
             log_.warning("CA bundle %s skipped: %s", path, why)

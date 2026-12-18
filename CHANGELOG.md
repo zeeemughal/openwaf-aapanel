@@ -9,7 +9,8 @@ All notable changes to this project are documented here. The format follows
 - **Downloads failed with `CERTIFICATE_VERIFY_FAILED` on some aaPanel installs** (#4): the panel's Python can be linked
   to an OpenSSL whose default CA file does not exist, so the country database and every network list failed to
   download. Downloads now add the system CA bundle (Debian/Ubuntu, RHEL family, SUSE paths) to Python's defaults and
-  fall back to the `certifi` bundle only when the system has none; a bundle not owned by root or writable by others is
+  fall back to the `certifi` bundle only when no system bundle can be used (none exists, or each one is skipped or
+  does not load); a bundle not owned by root or writable by others is
   skipped. Certificate and host name checks stay on. Both list logs name the bundle in use, and a failed certificate
   check says what to do (install `ca-certificates`, or add an HTTPS-inspecting proxy's root certificate; a host name
   mismatch has its own message) - in Settings for the country database (both sources) and, new, on the VPN &
