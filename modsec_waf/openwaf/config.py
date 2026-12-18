@@ -135,6 +135,8 @@ DEFAULTS = {
     # store country / direct-IP / Tor / VPN / datacenter denials as one row per IP + rule + site per hour with a
     # counter (statistics still count every request); off = one row per request, as before 1.7
     "log_summarize": False,
+    # once a day (daily list job) ask GitHub whether a newer release exists - only a notice, nothing is installed
+    "update_check": True,
     "auto_rebuild": True,  # rebuild the module automatically after Apache is reinstalled/upgraded
     "block_direct_ip": True,  # reject requests to the server's IP address / without a Host header (scanners)
     # paths that skip the country, Tor / VPN / datacenter and direct-IP rules (see exempt.py)
