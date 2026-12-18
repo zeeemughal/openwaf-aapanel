@@ -16,6 +16,14 @@ limiting.
 
 ![Dashboard](docs/screenshots/overview.png)
 
+**Quick start:** download `modsec_waf-<version>.zip` from the [latest release](https://github.com/zeeemughal/openwaf-aapanel/releases/latest),
+import it in aaPanel under **App Store → Third-party apps → Import plugin**, open **OpenWAF** and switch it on. It starts in
+Monitor mode, so nothing is blocked until you decide. Details in [Install](#install).
+
+Questions, bugs or ideas: open an [issue](https://github.com/zeeemughal/openwaf-aapanel/issues). Security problems:
+see [SECURITY.md](SECURITY.md). Using Traefik or Dokploy instead of aaPanel? See the sister project
+[OpenWAF for Traefik](https://github.com/zeeemughal/openwaf-traefik).
+
 ## Contents
 
 [Features](#features) · [Requirements](#requirements) · [Install](#install) · [Sites, modes and paranoia](#sites-modes-and-paranoia) ·
