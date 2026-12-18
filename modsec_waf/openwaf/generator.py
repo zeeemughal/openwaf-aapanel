@@ -359,8 +359,9 @@ def rate_rules(cfg: dict, sites: dict, removed: list | tuple = ()) -> list:
     # expiry is in the past, and ModSecurity would write it back over the current window's (an expiry that a request
     # did not change is stored as it was) - the counter would vanish at the next request. Just before the record is
     # stored (the logging phase runs first), such an expiry is set to a full window from NOW (expirevar would count
-    # from the request's start, i.e. the old window). Set by setvar, so ModSecurity merges it as a change: the stored
-    # expiry moves by (now - old expiry + window), a few seconds to a window - never a whole epoch (no overflow).
+    # from the request's start, i.e. the old window). Set by setvar, so ModSecurity merges it as a change of
+    # (now - old expiry + window): each such request extends the current window by one window plus the time since the
+    # old window ended, and several such requests add up - never a whole epoch (no overflow).
     for n, r, key, coll in used:
         base = rule_id("rate", n * 10 + 5) - 5
         exp = f"{coll}.__expire_{key}"
