@@ -316,6 +316,31 @@ def rate_rules(cfg: dict, sites: dict) -> list:
     return out
 
 
+MULTIPART_MSG = "Multipart: a file part with an empty file name carries data (logged only)"
+
+
+def multipart_rules() -> list:
+    """ModSecurity treats every multipart part with a `filename` parameter as a file: its content is not a field and the
+    OWASP rules do not inspect it. Some backends (not PHP) read a part with an EMPTY file name as an ordinary form field,
+    and browsers send such a part only for a file input left empty - without content.
+
+    Without Lua (aaPanel's ModSecurity build has none) a rule cannot pair each part's file name with its size, so this
+    counts: file parts with a non-empty file name (FILES) and file parts with content (FILES_SIZES > 0). More parts with
+    content than parts with a name means at least one part with an empty file name carries data. Logged only (Monitor
+    and Protection): a part with a name but no content can hide it, so it is a signal, not a guarantee. A form with an
+    empty file input next to a real upload (e.g. PHP's f[]) is not logged. Only counts are logged, never request
+    text."""
+    named, data = "tx.modsec_waf_mp_named", "tx.modsec_waf_mp_data"
+    return [
+        f'SecAction "id:{rule_id("multipart", 130)},phase:2,t:none,pass,nolog,setvar:{named}=0,setvar:{data}=0"',
+        f'SecRule FILES "@rx ." "id:{rule_id("multipart", 131)},phase:2,t:none,pass,nolog,setvar:{named}=+1"',
+        f'SecRule FILES_SIZES "@gt 0" "id:{rule_id("multipart", 132)},phase:2,t:none,pass,nolog,setvar:{data}=+1"',
+        f'SecRule TX:MODSEC_WAF_MP_DATA "@gt %{{{named}}}" "id:{rule_id("multipart", 133)},phase:2,t:none,pass,log,'
+        f"auditlog,msg:'{MULTIPART_MSG}',logdata:'%{{{data}}} file parts with content, %{{{named}}} with a file name',"
+        "tag:'modsec_waf',tag:'modsec_waf/multipart',severity:4\"",
+    ]
+
+
 def body_limits(cfg: dict) -> tuple:
     """(total, without files) request body limits in bytes. The no-files limit can never exceed the total limit."""
     total = max(1, int(cfg.get("body_limit_mb") or 1)) * 1024 * 1024
@@ -585,7 +610,8 @@ def generate(cfg: dict, sites: dict, ctx: dict) -> dict:
       7. country rules                             8. anonymous networks (Tor / VPN / datacenter)
     The exempt paths (network_exempt_paths) skip only 3, 7 and 8, each inside its own block.
       9. rate limiting                             10. protection mode / paranoia, global then per site
-      11. site / URL scoped exclusions
+      11. multipart: file part with an empty file name and content (phase 2, logged only)
+      12. site / URL scoped exclusions
     """
     conf_dir = ctx["conf_dir"]
     deny = int(cfg.get("deny_status", 403))
@@ -616,6 +642,7 @@ def generate(cfg: dict, sites: dict, ctx: dict) -> dict:
     p += anon_rules(cfg, sites, ctx)
     p += rate_rules(cfg, sites)
     p += mode_rules(cfg, sites)
+    p += multipart_rules()
     p += excl_pre
 
     post = [HEADER, *excl_post]

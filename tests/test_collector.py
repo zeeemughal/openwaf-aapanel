@@ -162,3 +162,16 @@ def test_iter_lines_is_linear_and_keeps_partial_tail():
     f = io.BytesIO(b"abc\ndef")
     f.seek(4)
     assert list(collector.iter_lines(f)) == []  # resumes mid-file, partial line not returned
+
+
+def test_multipart_signal_is_a_protocol_violation_let_through():
+    msg = (
+        'Warning. Operator GT matched 0 at TX:modsec_waf_mp_data. [file "/www/server/modsec_waf/conf/pre.conf"] '
+        '[line "90"] [id "4100133"] [msg "Multipart: a file part with an empty file name carries data (logged only)"] '
+        '[data "1 file parts with content, 0 with a file name"] [severity "WARNING"] [tag "modsec_waf"] '
+        '[tag "modsec_waf/multipart"]'
+    )
+    entry = {"audit_data": {"messages": [msg], "action": {}}, "request": {"headers": {"Host": "a.org"}},
+             "response": {"status": 200}}  # fmt: skip
+    c = collector.classify(entry, MODES)
+    assert (c.action, c.category, c.rule_id) == ("monitored", "Protocol violation", "4100133")
