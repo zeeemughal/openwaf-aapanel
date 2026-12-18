@@ -23,6 +23,14 @@ All notable changes to this project are documented here. The format follows
   ModSecurity the check counts file parts with content against file parts with a file name; it never blocks, never
   logs request text, and does not fire for a form with an empty file input next to a real upload.
 
+### Security
+- **Every entry of a downloaded list is checked before it is used.** The daily update applied any download above a
+  minimum size, including entries such as `0.0.0.0/0`. Entries in special-purpose address space (loopback, private,
+  carrier-grade NAT, link-local, multicast, reserved) and ranges wider than /8 (IPv4) or /16 (IPv6) are now dropped and
+  logged - in the Tor, VPN and datacenter block lists and in the crawler and iCloud Private Relay exemption lists - and
+  a list whose entries merge into such a range is refused (the list in use stays). Country database rows in special
+  address space or wider than /6 (IPv4) or /12 (IPv6) are dropped as well (the lookup does not report them either).
+
 ## [1.7.0] - 2026-12-15
 
 ### Security

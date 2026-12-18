@@ -21,7 +21,7 @@ import json
 import os
 import time
 
-from . import paths
+from . import listcheck, paths
 from .util import (
     LockTimeout,
     http_get,
@@ -137,9 +137,17 @@ def update_one(name: str) -> tuple:
     entries = []
     for url in src["urls"]:
         entries += parse(str(src["parser"]), _fetch(url))
+    entries, rejected = listcheck.sane(entries)
+    if rejected:
+        log(listcheck.describe(name, rejected))
     if len(entries) < MIN_ENTRIES.get(name, 1):
         raise RuntimeError(f"{name}: only {len(entries)} entries - keeping the previous list")
     entries = merge(entries)
+    _, too_wide = listcheck.sane(entries)
+    if too_wide:  # adjacent entries merged into a range wider than MIN_PREFIX: refuse the whole update
+        raise RuntimeError(
+            "{}: entries merge into too wide ranges ({}) - keeping the previous list".format(name, ", ".join(too_wide[:5]))
+        )
     text = "".join(e + "\n" for e in entries)
     try:
         with open(path(name)) as f:

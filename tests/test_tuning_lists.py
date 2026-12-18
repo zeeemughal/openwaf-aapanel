@@ -186,7 +186,7 @@ def test_cron_runs_one_job():
 def test_anon_update_reports_changes(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "ANON_DIR", str(tmp_path))
     monkeypatch.setattr(paths, "STATE_DIR", str(tmp_path))
-    body = "\n".join(f"10.{2 * i}.0.0/16" for i in range(100))
+    body = "\n".join(f"20.{2 * i}.0.0/16" for i in range(100))
     monkeypatch.setattr(anon, "_fetch", lambda url: body)
     changed: list = []
     assert anon.update(["tor"], changed=changed) == {"tor": 100} and changed == ["tor"]
