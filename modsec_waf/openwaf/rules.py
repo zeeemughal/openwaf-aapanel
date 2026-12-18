@@ -13,9 +13,12 @@ MAX_RATE_RULES = 50  # stored (enabled or not)
 # 1008 bytes (key + packed variables); a record that does not fit is silently NOT stored - the client is never counted.
 # Each enabled rule keeps one counter (+ its __expire_ variable) in the record of its collection, so the rules are spread
 # over three collections, at most RATE_RULES_PER_COLLECTION each (worst case measured and checked by
-# tests/test_rate_records.py: full-length IPv6 key, 10-digit values). `ip` is not used: records of OpenWAF <= 1.7 live
-# there and expire by themselves.
-RATE_COLLECTIONS = ("resource", "session", "user")
+# tests/test_rate_records.py: full-length IPv6 key, 10-digit values). Only collections whose parallel updates
+# ModSecurity merges (it records the original values under the collection's own name): global, session, user - NOT
+# resource (initcol:resource is recorded as "resource" but its setvar originals as "<webappid>_resource", so the last
+# writer wins and parallel requests are counted once). tools/ci/e2e.sh checks the merge per collection. `ip` is left
+# to the OWASP CRS default collections and to records of OpenWAF <= 1.7.
+RATE_COLLECTIONS = ("global", "session", "user")
 RATE_RULES_PER_COLLECTION = 10
 MAX_ENABLED_RATE_RULES = RATE_RULES_PER_COLLECTION * len(RATE_COLLECTIONS)
 MAX_ACCESS_RULES = 199
@@ -23,8 +26,12 @@ RULE_ID_RE = re.compile(r"^[A-Za-z0-9]{1,16}$")
 
 
 def rate_key(rule: dict) -> str:
-    """The rule's counter variable: derived from its id (stable across edits and across changes of other rules)."""
-    return "rl" + hashlib.sha256(str(rule["id"]).encode()).hexdigest()[:6]
+    """The rule's counter variable: derived from its id and what a counter means for it (action, limit, window, ban).
+    Unchanged by edits of its name / scope and by changes of other rules; an edit of those four starts new counters
+    (the old ones are deleted like a removed rule's), so a ban or sentinel of the old settings never carries over."""
+    penalty = int(rule.get("penalty") or 0) if rule.get("action") == "block" else 0
+    basis = "{}|{}|{}|{}|{}".format(rule["id"], rule.get("action"), rule.get("limit"), rule.get("window"), penalty)
+    return "rl" + hashlib.sha256(basis.encode()).hexdigest()[:6]
 
 
 def _collection_load(rules: list) -> dict:

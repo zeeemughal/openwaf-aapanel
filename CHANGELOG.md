@@ -29,8 +29,9 @@ All notable changes to this project are documented here. The format follows
   and each rule added up to three counters to it. With many rules matching the same traffic - or after rules were
   replaced, because the counters of removed rules stayed until they expired - the record grew beyond ModSecurity's
   size limit and was no longer saved, so the client was not limited at all (only Apache's error log said so).
-  Now each enabled rule keeps a single counter, the rules are spread over three counter stores (at most 10 rules
-  each; the worst case is covered by a test), and the counters of deleted or disabled rules are removed from clients'
+  Now each enabled rule keeps a single counter, the rules are spread over three counter stores (ModSecurity's
+  `global`, `session` and `user` collections, which merge parallel updates; at most 10 rules each; the worst case is
+  covered by a test), and the counters of deleted or disabled rules are removed from clients'
   records until they would have expired. Bans longer than an hour keep the client's record alive for the whole ban.
   A record that still cannot be saved is reported on the Rate limiting page (the watchdog reads Apache's error logs).
 
@@ -38,6 +39,9 @@ All notable changes to this project are documented here. The format follows
 - At most **30 rate rules can be enabled** at the same time (50 can still be stored). On upgrade, rules beyond 30
   are disabled - never deleted - and listed on the Rate limiting page.
 - Upgrading resets all rate-limit counters and lifts current bans once (the counters moved to new records).
+- Changing a rate rule's action, limit, window or ban starts its counters afresh (an old ban never carries over).
+- Custom rules that use `initcol:global`, `setsid` or `setuid` get a warning when saved: the rate limits use these
+  collections.
 
 ### Added
 - **Multipart file parts with an empty file name that carry data are logged** (rule 4100133, *Protocol violation*,

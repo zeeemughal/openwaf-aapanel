@@ -150,7 +150,8 @@ def _run(now=None):
 # ---------------------------------------------------------------- rate-limit records that could not be stored
 
 RATE_STORE_FILE = "rate_store_errors.json"
-SCAN_MAX_BYTES = 4 * 1024 * 1024  # new error-log bytes read per file and run (the rest is skipped)
+SCAN_CHUNK = 4 * 1024 * 1024  # error-log bytes read at a time
+SCAN_MAX_BYTES = 1024 * 1024 * 1024  # new bytes scanned per file and run; anything beyond is skipped AND reported
 
 
 def _store_error_re() -> re.Pattern:
@@ -158,7 +159,9 @@ def _store_error_re() -> re.Pattern:
     The hostname / uri fields that follow carry client text and are never looked at."""
     data = re.escape(paths.DATA_DIR.rstrip("/") + "/data/")
     return re.compile(
-        rb"^(?:\[[^\]\n]*\] )+ModSecurity: collection_store: Failed to write to DBM file \"" + data.encode() + rb'[\w.\-]+": '
+        rb"^(?:\[[^\]\n]*\] )+ModSecurity: collection_(?:store|retrieve(?:_ex)?): Failed to (?:write to|access) DBM file \""
+        + data.encode()
+        + rb'[\w.\-]+": '
     )
 
 
@@ -179,7 +182,7 @@ def scan_rate_store_errors(now: int | None = None, files: list | None = None) ->
     st = read_json(path)
     offsets = st.get("offsets") if isinstance(st.get("offsets"), dict) else {}
     rx = _store_error_re()
-    new = 0
+    new = skipped = 0
     seen = {}
     for f in files if files is not None else _error_logs():
         try:
@@ -193,36 +196,53 @@ def scan_rate_store_errors(now: int | None = None, files: list | None = None) ->
                 seen[f] = [info.st_ino, info.st_size]  # first time: start at the end
                 continue
             start = prev[1] if prev[0] == info.st_ino and prev[1] <= info.st_size else 0
-            if info.st_size - start > SCAN_MAX_BYTES:
+            if info.st_size - start > SCAN_MAX_BYTES:  # far more than any minute of real logging: say so
+                skipped += info.st_size - SCAN_MAX_BYTES - start
                 start = info.st_size - SCAN_MAX_BYTES
             fh.seek(start)
-            data = fh.read(info.st_size - start)
-            end = data.rfind(b"\n") + 1  # a partly written last line is read next time
-            for line in data[:end].split(b"\n"):
-                if rx.match(line):
-                    new += 1
-            seen[f] = [info.st_ino, start + end]
+            pos, tail = start, b""
+            while pos < info.st_size:
+                chunk = fh.read(min(SCAN_CHUNK, info.st_size - pos))
+                if not chunk:
+                    break
+                pos += len(chunk)
+                data = tail + chunk
+                cut = data.rfind(b"\n") + 1  # a line split between chunks is completed by the next one
+                for line in data[:cut].split(b"\n"):
+                    if rx.match(line):
+                        new += 1
+                tail = data[cut:]
+            seen[f] = [info.st_ino, pos - len(tail)]  # a partly written last line is read next time
     st["offsets"] = seen
     if new:
         st["count"] = int(st.get("count") or 0) + new
         st["first"] = st.get("first") or now
+        st["last"] = now
+    if skipped:
+        st["skipped_bytes"] = int(st.get("skipped_bytes") or 0) + skipped
         st["last"] = now
     write_json_atomic(path, st)
     return new
 
 
 def rate_store_errors() -> dict | None:
-    """{"count", "first", "last"} of rate-limit records that could not be stored since the last reset, or None."""
+    """{"count", "first", "last", "skipped_bytes"}: rate-limit records that could not be stored (or read) since the last
+    reset, and error-log bytes that were too many to scan (their errors are unknown); None when there is nothing."""
     st = read_json(os.path.join(paths.STATE_DIR, RATE_STORE_FILE))
-    if not st.get("count"):
+    if not st.get("count") and not st.get("skipped_bytes"):
         return None
-    return {"count": int(st["count"]), "first": st.get("first"), "last": st.get("last")}
+    return {
+        "count": int(st.get("count") or 0),
+        "first": st.get("first"),
+        "last": st.get("last"),
+        "skipped_bytes": int(st.get("skipped_bytes") or 0),
+    }
 
 
 def clear_rate_store_errors() -> None:
     path = os.path.join(paths.STATE_DIR, RATE_STORE_FILE)
     st = read_json(path)
-    for k in ("count", "first", "last"):
+    for k in ("count", "first", "last", "skipped_bytes"):
         st.pop(k, None)
     write_json_atomic(path, st)
 

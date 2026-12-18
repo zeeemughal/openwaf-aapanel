@@ -172,7 +172,8 @@ def test_exclusions(sites, ctx):
 def test_rate_rules(sites, ctx):
     pre = generator.generate(full_cfg(), sites, ctx)["pre.conf"]
     assert pre.count("Rate limit exceeded [") == 3  # disabled rule not generated
-    login, api = rules.rate_key({"id": "login1"}), rules.rate_key({"id": "api2"})
+    by_id = {r["id"]: r for r in full_cfg()["rate_rules"]}
+    login, api = rules.rate_key(by_id["login1"]), rules.rate_key(by_id["api2"])
     assert re.search(rf"expirevar:\w+\.{login}=900,setenv:MODSEC_WAF_RETRY=900", pre)  # the ban
     assert "@within POST" in pre
     assert "ctl:auditEngine=Off" in pre  # repeat hits are not audit-logged
@@ -297,7 +298,8 @@ def test_rate_static_skip_only_for_get_head_without_path_info(sites, ctx):
     assert '"@rx ^(?:GET|HEAD)$"' in lines[k]
     assert generator.STATIC_RX in lines[k + 1] and generator.SCRIPT_SEGMENT_RX in lines[k + 2]
     assert "setvar:tx.modsec_waf_static=1" in lines[k + 2]  # side effect on the last link
-    login = [ln for ln in lines if f"setvar:tx.{rules.rate_key({'id': 'login1'})}=1" in ln][0]
+    key = rules.rate_key(next(r for r in full_cfg()["rate_rules"] if r["id"] == "login1"))
+    login = [ln for ln in lines if f"setvar:tx.{key}=1" in ln][0]
     assert 'TX:MODSEC_WAF_STATIC "!@eq 1"' in login
     script = re.compile(generator.SCRIPT_SEGMENT_RX)
     static = re.compile(generator.STATIC_RX)

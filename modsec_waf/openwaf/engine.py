@@ -210,7 +210,7 @@ def _apply(cfg, sites):
     try:
         ctx = context()
         rate_live = ratestate.live_keys(cfg)
-        rate_removed = ratestate.update(ratestate.load(), rate_live, time.time())
+        rate_removed, rate_dropped = ratestate.update(ratestate.load(), rate_live, time.time())
         ctx["removed_rate_keys"] = ratestate.pairs(rate_removed)
         _write_files(new_dir, generator.generate(cfg, sites, ctx))
         if ctx["unicode_map"]:
@@ -237,7 +237,7 @@ def _apply(cfg, sites):
         swap.rollback()
         return err("Apache configuration test failed, changes were rolled back:\n" + out[-1500:])
     try:  # the counters these rules use, and the removed ones they delete (for the next apply)
-        ratestate.save(rate_live, rate_removed)
+        ratestate.save(rate_live, rate_removed, rate_dropped)
     except OSError as e:
         LOG.warning("rate limits: state not saved: %s", e)
     reloaded = False
@@ -257,8 +257,9 @@ def clear_rate_counters() -> int:
     d = paths.DATA_DIR + "/data"
     n = 0
     for fn in os.listdir(d) if os.path.isdir(d) else []:
-        # <apache user>-<collection>: ip (OpenWAF <= 1.7); resource, <webappid>_SESSION, <webappid>_USER (since 1.8)
-        if re.match(r"^[\w\-]+-(?:ip|resource|[\w\-]+_session|[\w\-]+_user)\.(dir|pag)$", fn, re.I):
+        # <apache user>-<collection>: ip (OpenWAF <= 1.7); global, <webappid>_SESSION, <webappid>_USER (since 1.8);
+        # resource (1.8 development builds)
+        if re.match(r"^[\w\-]+-(?:ip|global|resource|[\w\-]+_session|[\w\-]+_user)\.(dir|pag)$", fn, re.I):
             os.remove(os.path.join(d, fn))
             n += 1
     return n

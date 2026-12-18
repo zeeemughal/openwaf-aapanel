@@ -40,7 +40,7 @@ def record_size(key: str, variables: dict) -> int:
 def worst_records(pre_conf: str) -> dict:
     """{collection: worst-case record size} for the variables the generated rules can store per client."""
     names: dict = {}
-    for coll, var in re.findall(r"(?:setvar|expirevar):(ip|resource|session|user)\.(\w+)=", pre_conf):
+    for coll, var in re.findall(r"(?:setvar|expirevar):(ip|global|resource|session|user)\.(\w+)=", pre_conf):
         names.setdefault(coll, set()).add(var.lower())
         if f"expirevar:{coll}.{var}=" in pre_conf:
             names[coll].add("__expire_" + var.lower())
@@ -82,7 +82,7 @@ def test_model_matches_the_engine_limit():
             v[f"__expire_rl{i:06x}"] = digits
         return record_size(IPV6_KEY, v)
 
-    measured = {"digits": "1797613338", "counter": str(generator.RATE_SENTINEL), "webappid": "default"}
+    measured = {"digits": "1797613338", "counter": str(10 + generator.RATE_SENTINEL_GAP), "webappid": "default"}
     assert size(12, **measured) <= PAIRMAX < size(13, **measured)
     assert size(rules.RATE_RULES_PER_COLLECTION) <= PAIRMAX - 100  # the limit used, worst case, with headroom
 
@@ -94,7 +94,8 @@ def test_rules_spread_over_collections(sites, ctx):
     per = {c: sum(1 for r in cfg["rate_rules"] if r["collection"] == c) for c in rules.RATE_COLLECTIONS}
     assert max(per.values()) <= rules.RATE_RULES_PER_COLLECTION and sum(per.values()) == 25
     pre = generator.generate(cfg, sites, ctx)["pre.conf"]
-    assert pre.count("initcol:resource=rl:%{REMOTE_ADDR}") == 1
+    assert pre.count("initcol:global=rl:%{REMOTE_ADDR}") == 1
+    assert "resource" not in pre  # no parallel-update merge in that collection
     assert "setsid:rl:%{REMOTE_ADDR}" in pre and "setuid:rl:%{REMOTE_ADDR}" in pre
 
 
@@ -115,7 +116,7 @@ def test_existing_collections_are_kept():
     rs = [block_rule(i, collection="user") for i in range(3)] + [block_rule(i) for i in range(3, 6)]
     assert rules.normalize_rate_rules(rs) == []
     assert [r["collection"] for r in rs[:3]] == ["user"] * 3
-    assert {r["collection"] for r in rs[3:]} <= {"resource", "session"}
+    assert {r["collection"] for r in rs[3:]} <= {"global", "session"}
 
 
 def test_enabling_beyond_the_cap_is_refused():
@@ -138,26 +139,26 @@ def test_junk_never_breaks_load(tmp_path):
 
 def test_removed_counters_are_deleted_when_the_collection_opens(sites, ctx):
     cfg = config.defaults()
-    cfg["rate_rules"] = [block_rule(1, collection="resource"), block_rule(2, collection="user")]
-    gone = [("resource", "rlabcdef"), ("user", "rl123456"), ("session", "rlffffff"), ("user", "rl12345\n")]
-    gone.append(("resource", rules.rate_key(cfg["rate_rules"][0])))  # live again: never deleted
+    cfg["rate_rules"] = [block_rule(1, collection="global"), block_rule(2, collection="user")]
+    gone = [("global", "rlabcdef"), ("user", "rl123456"), ("session", "rlffffff"), ("user", "rl12345\n")]
+    gone.append(("global", rules.rate_key(cfg["rate_rules"][0])))  # live again: never deleted
     pre = generator.rate_rules(cfg, sites, gone)
     init = {ln.split("id:")[1][:7]: ln for ln in pre if "initcol:" in ln or "setuid:" in ln or "setsid:" in ln}
-    assert "setvar:!resource.rlabcdef,setvar:!resource.__expire_rlabcdef" in init["4104004"]
+    assert "setvar:!global.rlabcdef,setvar:!global.__expire_rlabcdef" in init["4104004"]
     assert "setvar:!user.rl123456,setvar:!user.__expire_rl123456" in init["4104006"]
     assert "rlffffff" not in "\n".join(pre)  # no session rule: the collection is not opened at all
     assert "rl12345\n" not in "\n".join(pre)
-    assert "!resource." + rules.rate_key(cfg["rate_rules"][0]) not in init["4104004"]
+    assert "!global." + rules.rate_key(cfg["rate_rules"][0]) not in init["4104004"]
 
 
 def test_long_ban_keeps_the_record():
     cfg = config.defaults()
-    cfg["rate_rules"] = [block_rule(1, collection="resource"), block_rule(2, collection="user", penalty=600)]
+    cfg["rate_rules"] = [block_rule(1, collection="global"), block_rule(2, collection="user", penalty=600)]
     pre = "\n".join(generator.rate_rules(cfg, {}))
-    assert 'SecRule RESOURCE:TIMEOUT "@lt 2592000" "t:none,setvar:resource.TIMEOUT=2592000"' in pre
+    assert 'SecRule GLOBAL:TIMEOUT "@lt 2592000" "t:none,setvar:global.TIMEOUT=2592000"' in pre
     assert "USER:TIMEOUT" not in pre  # a ban within the default record lifetime needs nothing
     lines = pre.splitlines()
-    timeout = next(i for i, ln in enumerate(lines) if "RESOURCE:TIMEOUT" in ln)
+    timeout = next(i for i, ln in enumerate(lines) if "GLOBAL:TIMEOUT" in ln)
     first = next(i for i, ln in enumerate(lines) if "Rate limit exceeded [Rule 1]" in ln)
     assert timeout < first  # before the deny, which ends the phase
 
@@ -165,28 +166,34 @@ def test_long_ban_keeps_the_record():
 def test_ratestate_lifetimes_and_bounds(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "STATE_DIR", str(tmp_path))
     now = 1_800_000_000
-    a = block_rule(1, collection="resource")  # 30-day ban
+    a = block_rule(1, collection="global")  # 30-day ban
     b = block_rule(2, collection="user", penalty=0, window=600)
     live = ratestate.live_keys({"rate_rules": [a, b]})
     ratestate.save(live, [])
-    removed = ratestate.update(ratestate.load(), {}, now)  # both removed
+    removed, dropped = ratestate.update(ratestate.load(), {}, now)  # both removed
+    assert dropped == 0
     until = {e["key"]: e["until"] for e in removed}
     assert until[rules.rate_key(a)] == now + 86400 * 30 + ratestate.MARGIN
     assert until[rules.rate_key(b)] == now + 600 + ratestate.MARGIN
     # later: the short one has expired, the ban not; a rule enabled again is never deleted
-    later = ratestate.update({"live": {}, "removed": removed}, {}, now + 1000)
+    later, _ = ratestate.update({"live": {}, "removed": removed}, {}, now + 1000)
     assert [e["key"] for e in later] == [rules.rate_key(a)]
-    assert ratestate.update({"live": {}, "removed": removed}, live, now + 1000) == []
+    assert ratestate.update({"live": {}, "removed": removed}, live, now + 1000) == ([], 0)
     # bounded
-    many = {f"resource:rl{i:06x}": 3600 for i in range(ratestate.MAX_ENTRIES + 50)}
-    assert len(ratestate.update({"live": many, "removed": []}, {}, now)) == ratestate.MAX_ENTRIES
+    many = {f"global:rl{i:06x}": 3600 for i in range(ratestate.MAX_ENTRIES + 50)}
+    kept, dropped = ratestate.update({"live": many, "removed": []}, {}, now)
+    assert len(kept) == ratestate.MAX_ENTRIES and dropped == 50
+    ratestate.save({}, kept, dropped)
+    assert ratestate.dropped()["count"] == 50  # shown on the Rate limiting page
+    ratestate.save({}, kept)
+    assert ratestate.dropped() is None
 
 
 def test_ratestate_load_is_total(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "STATE_DIR", str(tmp_path))
     f = tmp_path / "rate_removed.json"
     f.write_text(
-        '{"live": {"resource:rlabcdef": NaN, "user:rl123456": 60, "user:rl12345\\n": 60, "ip:rlabcdef": 60},'
+        '{"live": {"global:rlabcdef": NaN, "user:rl123456": 60, "user:rl12345\\n": 60, "ip:rlabcdef": 60},'
         ' "removed": [{"collection": "user", "key": "rlabcdef", "until": Infinity},'
         ' {"collection": "session", "key": "rl000001", "until": 5}, "x", {"collection": "user"}]}'
     )
@@ -200,16 +207,16 @@ def test_counter_files_are_cleared(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "DATA_DIR", str(tmp_path))
     d = tmp_path / "data"
     d.mkdir()
-    names = ["www-ip.pag", "www-resource.dir", "www-default_SESSION.pag", "www-default_USER.dir", "www-global.pag"]
-    for n in names:
+    names = ["www-ip.pag", "www-global.dir", "www-default_SESSION.pag", "www-default_USER.dir", "www-resource.pag"]
+    for n in names + ["www-other.pag"]:
         (d / n).write_text("")
-    assert engine.clear_rate_counters() == 4
-    assert sorted(os.listdir(d)) == ["www-global.pag"]
+    assert engine.clear_rate_counters() == 5
+    assert sorted(os.listdir(d)) == ["www-other.pag"]
 
 
 LINE = (
     "[Fri Dec 18 16:35:55.477709 2026] [security2:error] [pid 1:tid 2] [client 203.0.113.9:4369] ModSecurity: "
-    'collection_store: Failed to write to DBM file "{}/data/www-resource": Invalid argument [hostname "a.example"] '
+    'collection_store: Failed to write to DBM file "{}/data/www-global": Invalid argument [hostname "a.example"] '
     '[uri "/x"] [unique_id "y"]\n'
 )
 
@@ -233,7 +240,7 @@ def test_store_errors_are_counted_from_the_error_logs(monkeypatch, tmp_path):
     with open(log, "a") as f:
         f.write(line[40:])
     assert watchdog.scan_rate_store_errors(300, [str(log)]) == 1
-    assert watchdog.rate_store_errors() == {"count": 3, "first": 200, "last": 300}
+    assert watchdog.rate_store_errors() == {"count": 3, "first": 200, "last": 300, "skipped_bytes": 0}
     log.write_text(line)  # rotated / truncated: read from the start
     assert watchdog.scan_rate_store_errors(400, [str(log)]) == 1
     watchdog.clear_rate_store_errors()
@@ -250,3 +257,76 @@ def test_store_errors_are_counted_from_the_error_logs(monkeypatch, tmp_path):
 )
 def test_repeat_hits_are_labelled(msg, hit):
     assert bool(re.search(collector.RATE_REPEAT_RE, msg, re.I)) == hit
+
+
+def test_store_scan_reads_everything_in_chunks_and_reports_what_it_skips(monkeypatch, tmp_path):
+    monkeypatch.setattr(paths, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(paths, "DATA_DIR", "/www/server/modsec_waf")
+    os.makedirs(paths.STATE_DIR)
+    log = tmp_path / "site-error_log"
+    log.write_text("")
+    watchdog.scan_rate_store_errors(100, [str(log)])
+    line = LINE.format("/www/server/modsec_waf")
+    access = line.replace("Failed to write to DBM file", "Failed to access DBM file")
+    filler = "[Fri Dec 18 16:35:55 2026] [security2:error] [pid 1] ModSecurity: Warning. " + "x" * 300 + "\n"
+    log.write_text(line + filler * 40 + access + filler * 40 + line)
+    monkeypatch.setattr(watchdog, "SCAN_CHUNK", 1000)  # lines cross chunk boundaries
+    assert watchdog.scan_rate_store_errors(200, [str(log)]) == 3  # the flood before an error no longer hides it
+    with open(log, "a") as f:
+        f.write(filler * 100 + line)
+    monkeypatch.setattr(watchdog, "SCAN_MAX_BYTES", 5000)
+    assert watchdog.scan_rate_store_errors(300, [str(log)]) == 1
+    assert watchdog.rate_store_errors()["skipped_bytes"] > 0  # reported, not silently dropped
+
+
+def test_ban_never_ends_before_the_window():
+    cfg = config.defaults()
+    cfg["rate_rules"] = [block_rule(1, collection="global", window=600, penalty=60)]
+    pre = "\n".join(generator.rate_rules(cfg, {}))
+    key = rules.rate_key(cfg["rate_rules"][0])
+    assert f"expirevar:global.{key}=600,setenv:MODSEC_WAF_RETRY=600" in pre
+    cfg["rate_rules"] = [block_rule(1, collection="global", window=60, penalty=900)]
+    key = rules.rate_key(cfg["rate_rules"][0])
+    assert f"expirevar:global.{key}=900,setenv:MODSEC_WAF_RETRY=900" in "\n".join(generator.rate_rules(cfg, {}))
+    assert ratestate.lifetime(block_rule(1, window=600, penalty=60)) == 600 + ratestate.MARGIN
+
+
+def test_sentinel_is_per_rule_and_close_to_the_limit():
+    cfg = config.defaults()
+    cfg["rate_rules"] = [block_rule(1, collection="global", limit=20), block_rule(2, collection="user", limit=500)]
+    pre = "\n".join(generator.rate_rules(cfg, {}))
+    assert f"@ge {20 + generator.RATE_SENTINEL_GAP}" in pre and f"@ge {500 + generator.RATE_SENTINEL_GAP}" in pre
+    assert (2**31 - 1) // generator.RATE_SENTINEL_GAP > 2000  # overlapping first hits needed to overflow a C int
+
+
+@pytest.mark.parametrize("field,value", [("action", "count"), ("limit", 11), ("window", 300), ("penalty", 60)])
+def test_editing_what_a_counter_means_starts_new_counters(field, value):
+    r = block_rule(1)
+    assert rules.rate_key(dict(r, **{field: value})) != rules.rate_key(r)
+    assert rules.rate_key(dict(r, name="renamed", path="/other/")) == rules.rate_key(r)  # scope / name: kept
+
+
+def test_live_keys_follow_the_generator_placement():
+    cfg = {"rate_rules": [block_rule(i) for i in range(3)]}  # no collection stored (a config from elsewhere)
+    live = ratestate.live_keys(cfg)
+    pre = "\n".join(generator.rate_rules(cfg, {}))
+    assert len(live) == 3 and all(f"setvar:!{k.replace(':', '.')}" not in pre for k in live)
+    for k in live:
+        coll, key = k.split(":")
+        assert f"setvar:tx.{key}=1,setvar:tx.modsec_waf_rl_{coll}=1" in pre
+
+
+@pytest.mark.parametrize(
+    "body,warn",
+    [
+        ('SecAction "id:10,phase:1,pass,nolog,setsid:%{REQUEST_COOKIES.PHPSESSID}"', True),
+        ('SecAction "id:10,phase:1,pass,nolog,initcol:global=x"', True),
+        ('SecAction "id:10,phase:1,pass,nolog,setuid:%{ARGS.u}"', True),
+        ('SecAction "id:10,phase:1,pass,nolog,initcol:ip=%{REMOTE_ADDR}"', False),
+    ],
+)
+def test_custom_rules_using_the_rate_collections_get_a_warning(body, warn):
+    from openwaf import validate
+
+    assert validate.check_custom_rules(body) is None
+    assert bool(validate.custom_rules_warning(body)) == warn

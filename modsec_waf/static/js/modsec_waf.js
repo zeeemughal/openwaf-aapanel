@@ -1514,10 +1514,19 @@
                     + ' <span class="mw-btn sm" id="mw-rl-notice-ok">Dismiss</span></div>';
             }
             if (d.store_errors) {
-                h += '<div class="mw-alert warn mw-lh17"><b>Rate-limit counters could not be saved ' + num(d.store_errors.count)
-                    + ' times</b> (last ' + esc(new Date(d.store_errors.last * 1000).toLocaleString()) + '): the clients concerned were '
-                    + 'not counted. This can follow many rule changes in a short time. Click <b>Reset all counters</b> to start '
-                    + 'every client from zero and clear this warning.</div>';
+                h += '<div class="mw-alert warn mw-lh17">'
+                    + (d.store_errors.count ? '<b>Rate-limit counters could not be saved or read ' + num(d.store_errors.count)
+                        + ' times</b> (last ' + esc(new Date(d.store_errors.last * 1000).toLocaleString()) + '): the clients concerned '
+                        + 'were not counted. This can follow many rule changes in a short time. ' : '')
+                    + (d.store_errors.skipped_bytes ? '<b>' + num(Math.round(d.store_errors.skipped_bytes / 1048576)) + ' MB of '
+                        + 'Apache error log arrived too fast to be checked</b> for such errors. ' : '')
+                    + 'Click <b>Reset all counters</b> to start every client from zero and clear this warning.</div>';
+            }
+            if (d.removed_dropped) {
+                h += '<div class="mw-alert warn mw-lh17"><b>Many rate rules were changed or removed recently</b> ('
+                    + esc(new Date(d.removed_dropped.time * 1000).toLocaleString()) + '): the old counters of '
+                    + num(d.removed_dropped.count) + ' of them are no longer removed from clients\' records and expire by '
+                    + 'themselves. If rate limits stop working for some clients, click <b>Reset all counters</b>.</div>';
             }
             h += '<div class="mw-bar"><span class="mw-btn pri" id="mw-rl-add">Add rule</span><span class="mw-btn" id="mw-rl-login">Add '
                 + 'login protection</span>'
@@ -1725,7 +1734,8 @@
                 + 'bot\',tag:\'modsec_waf/custom\'"\n';
             var h = '<div class="mw-title">Custom rules</div>'
                 + '<div class="mw-help">Your own ModSecurity rules, loaded after the Core Rule Set. Use rule ids 1-99999 or '
-                + '1000000-3999999. '
+                + '1000000-3999999. Do not use <code>initcol:global</code>, <code>setsid</code> or <code>setuid</code>: the '
+                + 'rate limits keep their per-client counters there (a collection is opened once per request). '
                 + 'The configuration is tested with <code>httpd -t</code> before it is applied; if the test fails nothing changes.</div>'
                 + '<textarea class="mw-text" id="mw-cust" rows="24" spellcheck="false">' + esc(cfg.custom_rules || sample) + '</textarea>'
                 + '<div class="mw-bar mw-mt10"><span class="mw-btn pri" id="mw-cust-save">Test &amp; save</span>'

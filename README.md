@@ -337,7 +337,10 @@ a fixed maximum size (about 1 KB); a record that grows beyond it is silently not
 counted at all. So each enabled rule keeps one counter, the rules are spread over three counter stores (at most 10
 each, checked against the worst case: a full IPv6 address and the largest values), and the counters of a deleted or
 disabled rule are removed from a client's record until they would have expired. Should a record still fail to save,
-the Rate limiting page says so (from Apache's error logs); *Reset all counters* clears it.
+the Rate limiting page says so (from Apache's error logs); *Reset all counters* clears it. The stores are ModSecurity's
+`global`, `session` and `user` collections (keyed `rl:<client IP>`), whose parallel updates ModSecurity merges -
+custom rules should not use `initcol:global`, `setsid` or `setuid` (the panel warns). A ban lasts at least as long as
+the window. Changing a rule's action, limit, window or ban starts its counters afresh.
 
 ## How it works
 

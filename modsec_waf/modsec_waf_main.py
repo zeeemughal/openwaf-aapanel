@@ -28,7 +28,7 @@ sys.path.insert(0, _HERE)
 # names are known to readers and linters; None until the first _bind().
 VERSION = CATEGORIES = None
 anon = collector = config = countries = engine = exempt = geo = panel = paths = preview = rules = stats = tuning = None
-watchdog = V = util = None
+watchdog = ratestate = V = util = None
 arg = err = norm_ip = ok = to_bool = to_int = None
 
 
@@ -52,7 +52,7 @@ def _bind():
             del sys.modules[name]
     import openwaf
     from openwaf import anon, collector, config, countries, engine, exempt, geo, panel, paths, preview, rules, stats
-    from openwaf import tuning, watchdog
+    from openwaf import ratestate, tuning, watchdog
     from openwaf import validate
     from openwaf import util
 
@@ -68,6 +68,7 @@ def _bind():
         rules=rules,
         stats=stats,
         watchdog=watchdog,
+        ratestate=ratestate,
         countries=countries,
         anon=anon,
         preview=preview,
@@ -580,6 +581,7 @@ class modsec_waf_main:
             "rules": cfg["rate_rules"],
             "notice": cfg.get("rate_notice") or [],
             "store_errors": watchdog.rate_store_errors(),
+            "removed_dropped": ratestate.dropped(),
             "max_enabled": rules.MAX_ENABLED_RATE_RULES,
             "recent": recent,
             "sites": sorted(self._sites()),
@@ -946,7 +948,8 @@ class modsec_waf_main:
                 f.write(old)
             engine.apply(config.load())
             return r
-        return ok("Custom rules saved and Apache reloaded")
+        warning = V.custom_rules_warning(body)
+        return ok("Custom rules saved and Apache reloaded" + (". " + warning if warning else ""))
 
     # ------------------------------------------------------------------ logs
     def get_overview(self, args):

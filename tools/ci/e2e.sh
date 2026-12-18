@@ -455,5 +455,43 @@ if bad:
 print("PASS  malformed bodies: 400 / passed on and logged / attack kept with an app 500 / no forged metadata")
 PY
 echo "::endgroup::"
+
+echo "::group::rate limits under parallel requests (every counter store merges parallel updates)"
+# One block rule per counter store (limit 30): 30 requests counted in parallel must count 30 - the 31st is limited.
+# A collection that does not merge (resource) counts them once. Then a slow request that started before a ban must not
+# reset it, and a ban shorter than the window must not end the block before the window.
+sudo OPENWAF_NO_PANEL=1 python3 - <<PY
+import sys
+sys.path.insert(0, "$ROOT/modsec_waf"); sys.path.insert(0, "$ROOT/tools/ci")
+import render
+from openwaf import config
+def rule(rid, path, coll, limit, window, penalty):
+    return dict(config.DEFAULT_RATE_RULE, id=rid, name="Par " + rid, enabled=True, path=path, match="prefix",
+                count_static=True, limit=limit, window=window, action="block", penalty=penalty, collection=coll)
+cfg = render.scenario()
+cfg["rate_rules"] = [rule("pg", "/rlp/global/", "global", 30, 600, 0), rule("ps", "/rlp/session/", "session", 30, 600, 0),
+                     rule("pu", "/rlp/user/", "user", 30, 600, 0), rule("sl", "/rlp/slow/", "global", 10, 20, 300),
+                     rule("bn", "/rlp/ban/", "user", 10, 60, 5)]
+render.write(cfg)
+PY
+sudo apache2ctl -t && sudo systemctl restart apache2
+RP="python3 $ROOT/tools/ci/rate_parallel.py"
+for coll in global session user; do
+    $RP parallel 127.0.0.41 "/rlp/$coll/" 30 >/dev/null
+    check "rate limit: 30 parallel requests count 30 ($coll)" 429 --interface 127.0.0.41 -H 'Host: site-a.test' "http://127.0.0.1/rlp/$coll/"
+done
+$RP slow 127.0.0.42 /rlp/slow/ 6 >/dev/null & slowpid=$!
+sleep 1
+codes=""; for _ in $(seq 1 10); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' --interface 127.0.0.42 -H 'Host: site-a.test' http://127.0.0.1/rlp/slow/)"; done
+wait $slowpid
+# the 10 GETs are stored at 10; the slow request (counted in phase 1, stored when it ends) adds its 1 on top - a
+# collection without merging would store its stale snapshot (1) instead, and the next request would pass
+case "$codes" in *429*) echo "FAIL  rate limit: limited before the slow request was stored:$codes"; fail=1;; *) echo "PASS  rate limit: 10 requests next to a slow one";; esac
+check "rate limit: a slow request does not reset the counter" 429 --interface 127.0.0.42 -H 'Host: site-a.test' "http://127.0.0.1/rlp/slow/"
+for _ in $(seq 1 11); do curl -s -o /dev/null --interface 127.0.0.43 -H 'Host: site-a.test' http://127.0.0.1/rlp/ban/; done
+sleep 8
+check "rate limit: a 5 s ban lasts the 60 s window" 429 --interface 127.0.0.43 -H 'Host: site-a.test' "http://127.0.0.1/rlp/ban/"
+if sudo grep -q 'collection_store: Failed' /var/log/apache2/error.log; then echo "FAIL  rate-limit record not stored"; fail=1; fi
+echo "::endgroup::"
 sudo tail -5 /var/log/apache2/error.log || true
 exit $fail
