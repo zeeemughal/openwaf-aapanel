@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Downloads find CA certificates although the Python's default CA paths are missing or empty (GitHub issue #4)."""
 
+from __future__ import annotations
+
 import functools
 import http.server
 import os
@@ -205,14 +207,15 @@ def make_pki(d) -> tuple:
                 "authorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n")  # fmt: skip
     run([OPENSSL, "x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-CAcreateserial", "-out", leaf,
          "-days", "2", "-extfile", ext])  # fmt: skip
+    os.chmod(ca, 0o644)  # used as a CA bundle: never group/world-writable, whatever the umask
     return ca, leaf, key
 
 
-def handshake(tmp_path, host: str, system: str, certifi: str) -> str:
+def handshake(tmp_path, host: str, system: str, certifi: str, pki: tuple | None = None) -> str:
     """http_get against a local TLS server (CA made at test time) in the reporter's setup (default CA file missing,
     default CA directory empty). `system` / `certifi` are code expressions for the system bundles and the certifi
     bundle, with `ca` = the test CA file. Returns "OK <body> <bundle used>" or "FAIL ..."."""
-    ca, leaf, key = make_pki(tmp_path)
+    ca, leaf, key = pki or make_pki(tmp_path)
     handler = type(
         "H",
         (http.server.BaseHTTPRequestHandler,),
@@ -263,16 +266,13 @@ def test_handshake_in_the_reporter_setup(tmp_path, host, want):
 def test_certifi_when_the_system_bundle_cannot_be_used(tmp_path, bad):
     """A system bundle that exists but is rejected (permissions) or does not load (corrupt): certifi is still tried."""
     sysb = tmp_path / "system.pem"
+    pki = make_pki(tmp_path)
     if bad == "corrupt":
         sysb.write_text("-----BEGIN CERTIFICATE-----\nnot base64 at all\n-----END CERTIFICATE-----\n")
-    else:
-        sysb.write_text("")  # filled with the test CA below (the CA exists only inside handshake())
+    else:  # the rejected bundle holds the test CA as well: only the permission check may keep it out
+        shutil.copyfile(pki[0], sysb)
+        sysb.chmod(0o666)
     system = repr((str(sysb),))
-    if bad == "world-writable":
-        # the rejected bundle holds the CA as well: only the permission check may keep it out
-        system = (
-            f"(__import__('shutil').copyfile(ca, {str(sysb)!r}), __import__('os').chmod({str(sysb)!r}, 0o666), {str(sysb)!r})[2:]"
-        )
-    out = handshake(tmp_path, "localhost", system, "ca")
+    out = handshake(tmp_path, "localhost", system, "ca", pki)
     assert out.startswith("OK hello"), out
     assert out.split()[-1] == str(tmp_path / "ca.pem")  # the certifi bundle, not the system one

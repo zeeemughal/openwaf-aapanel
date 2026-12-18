@@ -270,10 +270,16 @@ MPB=XyZb18
 mp() { printf -- '--%s\r\nContent-Disposition: form-data; name="%s"%s\r\n\r\n%s\r\n' "$MPB" "$1" "$2" "$3"; }
 { mp q '; filename=""' "x' UNION SELECT password FROM users--"; printf -- '--%s--\r\n' "$MPB"; } > /tmp/mp-empty
 { mp 'f[]' '; filename="a.txt"' "hello"; mp 'f[]' '; filename=""' ""; printf -- '--%s--\r\n' "$MPB"; } > /tmp/mp-fform
+# counting per part: 2 named + 1 empty-named, all with data -> logged "3 ... with content, 2 with a file name"
+{ mp a '; filename="a.txt"' "1"; mp b '; filename="b.txt"' "2"; mp c '; filename=""' "3"; printf -- '--%s--\r\n' "$MPB"; } > /tmp/mp-count
+# the documented gap: a named part without content next to an empty-named part with data -> not logged
+{ mp a '; filename="a.txt"' ""; mp c '; filename=""' "data"; printf -- '--%s--\r\n' "$MPB"; } > /tmp/mp-gap
 MPH=(-H 'Host: site-a.test' -H "Content-Type: multipart/form-data; boundary=$MPB")
 check "multipart: empty file name with data passes (logged only)" 404 "${MPH[@]}" --data-binary @/tmp/mp-empty "http://127.0.0.1/mp/empty"
 check "multipart: f[] form with an empty input passes"            404 "${MPH[@]}" --data-binary @/tmp/mp-fform "http://127.0.0.1/mp/fform"
-rm -f /tmp/mp-empty /tmp/mp-fform
+check "multipart: 2 named + 1 empty-named with data passes"        404 "${MPH[@]}" --data-binary @/tmp/mp-count "http://127.0.0.1/mp/count"
+check "multipart: documented gap passes"                          404 "${MPH[@]}" --data-binary @/tmp/mp-gap "http://127.0.0.1/mp/gap"
+rm -f /tmp/mp-empty /tmp/mp-fform /tmp/mp-count /tmp/mp-gap
 
 # static-file skip of rate rules: POST /wp-login.php/x.css (PATH_INFO runs wp-login.php) must count
 codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -X POST -d a=b -H 'Host: site-a.test' http://127.0.0.1/wp-login.php/x.css)"; done
@@ -380,6 +386,12 @@ if not ("4100133" in rows.get("/mp/empty", "") and "monitored/Protocol violation
         or "4100133" in rows.get("/mp/fform", ""):
     print("FAIL  multipart signal:", rows); sys.exit(1)
 print("PASS  multipart signal logged for an empty file name with data only:", rows)
+data = [r[0] for r in db.execute("SELECT detail FROM events WHERE uri='/mp/count' AND rule_ids LIKE '%4100133%'")]
+import zlib, json as _json
+logged = [m for d in data for m in _json.loads(zlib.decompress(d))["audit_data"]["messages"] if "4100133" in m]
+if not any('[data "3 file parts with content, 2 with a file name"]' in m for m in logged) or "4100133" in rows.get("/mp/gap", ""):
+    print("FAIL  multipart counting:", logged, rows.get("/mp/gap")); sys.exit(1)
+print("PASS  multipart: counted per part (3 with content, 2 named); the documented gap stays silent")
 PY
 echo "::endgroup::"
 sudo tail -5 /var/log/apache2/error.log || true
