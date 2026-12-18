@@ -165,6 +165,7 @@ class modsec_waf_main:
             "geo_sources": geo.SOURCES,
             "geo_error": geo.last_error(),
             "geo_held": geo.held(),  # a held update (reason, sha256) - the admin may accept it
+            "geo_baseline": geo.baseline(),  # the last source switch: a new baseline (not compared with anything)
             "geo_running": panel.script_running("geo.py") or panel.script_running("lists.py"),
             "building": engine.build_running(),
             "build": build,

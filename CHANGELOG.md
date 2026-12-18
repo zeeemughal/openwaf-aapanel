@@ -66,8 +66,11 @@ All notable changes to this project are documented here. The format follows
   (less than half a day's allowance of the held space - a held change does not come back in large parts). Only network
   failures widen the allowance; a download the source got wrong does not. Monitor-mode Tor / VPN / datacenter rules may
   use a held list (in its own file), Block rules never. Country database: ranges, IPv4 addresses changing country, and
-  per country in use (allow-only: loses, block: gains more than 10% and at least 65,536 IPv4 addresses). One list update
-  runs at a time.
+  per country in use (allow-only: loses, block: gains more than 10% and at least 65,536 IPv4 addresses), per update and
+  over 30 days (20% per country, 15% of all IPv4, against a stored copy from 30 days ago); a blocked country gains at
+  most a /8 per update and two /8s per 30 days. A held database and its record move as one unit, and accept rechecks
+  the digest of the build itself. Held network lists are stored per content and checked before Monitor rules use
+  them; unused ones are deleted. A damaged list state (not an object) counts as empty. One list update runs at a time.
 - **Every entry of a downloaded list is checked before it is used.** The daily update applied any download above a
   minimum size, including entries such as `0.0.0.0/0`. Now:
   - only plain IP / CIDR text is accepted (hex digits, `.`, `:`, `/`): an IPv6 scope id such as `%zone`, a line break

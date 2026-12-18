@@ -16,12 +16,12 @@ from openwaf import anon, paths
 # e2e.sh left tiny fake lists (one entry each): real lists replacing them would be held - the real download here is a
 # first download, as on a new install
 for name in anon.SOURCES:
-    for p in (anon.path(name), anon.held_path(name)):
-        if os.path.exists(p):
-            os.remove(p)
+    if os.path.exists(anon.path(name)):
+        os.remove(anon.path(name))
 shutil.rmtree(anon.history_dir(), ignore_errors=True)
 if os.path.exists(anon.state_file()):
     os.remove(anon.state_file())
+anon.cleanup_held([])  # no state: every held file goes
 r = anon.update()
 assert len(r) == 5, "some lists failed to download: %s" % r
 print("downloaded", r)

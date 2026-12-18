@@ -237,6 +237,10 @@ def _apply(cfg, sites):
     if not ok_:
         swap.rollback()
         return err("Apache configuration test failed, changes were rolled back:\n" + out[-1500:])
+    try:  # held list files the new rules and the state no longer use
+        anon.cleanup_held((ctx.get("anon_held") or {}).values())
+    except OSError as e:
+        LOG.warning("held lists not cleaned up: %s", e)
     try:  # the counters these rules use, and the removed ones they delete (for the next apply)
         ratestate.save(rate_live, rate_removed, rate_dropped)
     except OSError as e:

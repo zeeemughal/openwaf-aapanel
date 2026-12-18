@@ -14,6 +14,7 @@ Sources (downloaded by each server, never bundled):
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import hashlib
 import http.client
@@ -21,6 +22,7 @@ import io
 import ipaddress
 import json
 import os
+import re
 import time
 import urllib.error
 
@@ -141,9 +143,33 @@ class SourceError(RuntimeError):
     """The download arrived but the source got it wrong (too few entries, too wide ranges): does not age the list."""
 
 
-def held_path(name: str) -> str:
-    """A held (refused) update, kept for review; never referenced by a block rule (its own file name)."""
-    return f"{paths.ANON_DIR}/{name}.held.txt"
+def held_path(name: str, digest: str = "") -> str:
+    """A held (refused) update, kept for review: its own file per content (`<name>.held-<sha256 prefix>.txt`), so a
+    Block rule never references it and a file a generated rule refers to never changes. Without `digest`: the one the
+    state records now ("" when none)."""
+    if not digest:
+        digest = str(((status().get(name) or {}).get("refused") or {}).get("sha256") or "")
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            return ""
+    return f"{paths.ANON_DIR}/{name}.held-{digest[:16]}.txt"
+
+
+def cleanup_held(keep) -> int:
+    """Delete held files neither the given rules (`keep`: paths) nor the state still use. Returns the count."""
+    keep = set(keep)
+    st = status()
+    for name in SOURCES:
+        p = held_path(name) if isinstance(st.get(name), dict) else ""
+        if p:
+            keep.add(p)
+    n = 0
+    for fn in os.listdir(paths.ANON_DIR) if os.path.isdir(paths.ANON_DIR) else []:
+        p = os.path.join(paths.ANON_DIR, fn)
+        if re.fullmatch(r"[a-z]+\.held(-[0-9a-f]{16})?\.txt", fn) and p not in keep:
+            with contextlib.suppress(OSError):
+                os.remove(p)
+                n += 1
+    return n
 
 
 def history_dir() -> str:
@@ -237,7 +263,7 @@ def update_one(name: str, item: dict | None = None, now: float | None = None) ->
     )
     if problem:
         digest = hashlib.sha256(text.encode()).hexdigest()
-        _write(held_path(name), text)
+        _write(held_path(name, digest), text)  # temp file + rename: never a half-written held list
         guard.add_held_space(old, entries)
         change = listguard.Change(old, entries)
         monitor = name in listguard.MONITOR_HELD and change.added_entries <= max(
@@ -334,15 +360,16 @@ def held_available(st: dict | None = None) -> dict:
     out = {}
     for name in listguard.MONITOR_HELD:
         refused = _item(st, name).get("refused") or {}
-        if not refused.get("sha256") or refused.get("monitor") is not True:
+        digest = str(refused.get("sha256") or "")
+        if not re.fullmatch(r"[0-9a-f]{64}", digest) or refused.get("monitor") is not True:
             continue
         try:
-            with open(held_path(name), "rb") as f:
+            with open(held_path(name, digest), "rb") as f:
                 data = f.read()
         except OSError:
             continue
-        if data and hashlib.sha256(data).hexdigest() == refused["sha256"]:
-            out[name] = held_path(name)
+        if data and hashlib.sha256(data).hexdigest() == digest:
+            out[name] = held_path(name, digest)
     return out
 
 
@@ -360,8 +387,10 @@ def accept(name: str, sha256: str, beyond_hard_cap: bool = False) -> str:
             raise RuntimeError(f"{name}: nothing is held (a later download may have been applied by itself)")
         if not sha256 or sha256.strip().lower() != held.lower():
             raise RuntimeError(f"{name}: the held list changed since you looked at it - review it again")
+        if not re.fullmatch(r"[0-9a-f]{64}", held):
+            raise RuntimeError(f"{name}: the held list's record is damaged - not applied")
         try:
-            with open(held_path(name), "rb") as f:
+            with open(held_path(name, held), "rb") as f:
                 data = f.read()
         except OSError as e:
             raise RuntimeError(f"{name}: the held list is gone ({e})") from e
@@ -397,7 +426,9 @@ def state_file() -> str:
 
 
 def status() -> dict:
-    return read_json(state_file())
+    """The lists' state: {} when missing, damaged or not an object; entries that are not objects are dropped."""
+    st = read_json(state_file(), {})
+    return {k: v for k, v in st.items() if isinstance(v, dict)} if isinstance(st, dict) else {}
 
 
 def in_use(cfg: dict) -> bool:

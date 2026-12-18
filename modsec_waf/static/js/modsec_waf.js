@@ -1273,6 +1273,10 @@
             + (pending && !d.geo_running ? '<div class="mw-help mw-pending-text">The selected database is not built yet - the one in '
             + 'use stays until the download succeeds.</div>' : '')
             + (d.geo_error && !(d.geo_held && d.geo_held.sha256) ? '<div class="mw-help mw-fail-text">Last update failed: ' + esc(d.geo_error) + '</div>' : '')
+            + (d.geo_baseline && d.geo_baseline.time && (Date.now() / 1000 - d.geo_baseline.time) < 30 * 86400
+                ? '<div class="mw-help">New baseline since ' + esc(new Date(d.geo_baseline.time * 1000).toLocaleDateString())
+                + ': the database source was switched, so the first database of the new source was not compared with the old one '
+                + '(only checked entry by entry). Later updates are compared with it.</div>' : '')
             + (d.geo_held && d.geo_held.sha256 ? heldBox('geo', 'Country database ' + ((S[d.geo_held.source] || {}).name || '') + ' '
                 + (d.geo_held.version || ''), d.geo_held) : '')
             + tip('<b>user-country</b> is rebuilt daily from internet routing data and the locations networks publish themselves '

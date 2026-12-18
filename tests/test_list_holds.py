@@ -238,3 +238,89 @@ def test_held_state_is_shown_with_reason_and_sha(geoenv):
     with open(geo.held_file()) as f:
         h = json.load(f)
     assert {"problem", "sha256", "version", "source", "since"} <= set(h)
+
+
+# ---------------------------------------------------------------- review of #13
+
+
+def test_a_slow_shift_of_an_allowed_country_is_held_by_the_30_day_budget(geoenv):
+    rows = 2000
+    geo.build("2026-12-01", gb_csv(rows), "user", watch=({"GB"}, set()))
+    held = None
+    for day in range(2, 12):
+        rows = int(rows * 0.91)  # just under 10% a day: never held by the per-update rule
+        try:
+            geo.build(f"2026-12-{day:02d}", gb_csv(rows), "user", watch=({"GB"}, set()))
+        except geo.Held as e:
+            held = (day, str(e))
+            break
+    assert held and "compared with 30 days ago" in held[1] and held[0] <= 5
+
+
+def test_a_large_blocked_country_cannot_gain_a_slash8_in_one_update(geoenv):
+    big = "36.0.0.0,39.255.255.255,CN\n40.0.0.0,43.255.255.255,CN\n44.0.0.0,47.255.255.255,CN\n"  # 12 /8s: 10% > a /8
+    geo.build("2026-12-01", fake_csv() + big, "user", watch=(set(), {"CN"}))
+    with pytest.raises(geo.Held, match="CN .*gains"):
+        geo.build("2026-12-02", fake_csv() + big + "50.0.0.0,50.255.255.255,CN\n", "user", watch=(set(), {"CN"}))
+
+
+def test_a_failed_hold_never_lets_accept_install_another_build(geoenv):
+    geo.build("2026-12-01", gb_csv(2000), "user", watch=({"GB"}, set()))
+    with pytest.raises(geo.Held):
+        geo.build("2026-12-02", gb_csv(1500), "user", watch=({"GB"}, set()))  # A: reviewed
+    reviewed = geo.held()["sha256"]
+
+    def fail(*a, **k):
+        raise OSError("disk full")
+
+    real = geo.json.dump
+    geo.json.dump = fail
+    try:
+        with pytest.raises(OSError):
+            geo.build("2026-12-03", gb_csv(200), "user", watch=({"GB"}, set()))  # B: its record cannot be written
+    finally:
+        geo.json.dump = real
+    assert geo.held()["version"] == "2026-12-02"  # the held build is still A, with A's record
+    geo.accept(reviewed)
+    assert geo.installed()[1] == "2026-12-02"
+
+
+def test_a_held_build_changed_on_disk_is_not_accepted(geoenv):
+    geo.build("2026-12-01", gb_csv(2000), "user", watch=({"GB"}, set()))
+    with pytest.raises(geo.Held):
+        geo.build("2026-12-02", gb_csv(1500), "user", watch=({"GB"}, set()))
+    with open(geo.held_dir() + "/cc/GB.txt", "a") as f:
+        f.write("1.0.0.0/8\n")
+    with pytest.raises(RuntimeError, match="does not match"):
+        geo.accept(geo.held()["sha256"])
+    assert geo.installed()[1] == "2026-12-01"
+
+
+def test_a_source_switch_starts_a_new_baseline(geoenv):
+    geo.build("2026-12-01", gb_csv(2000), "user", watch=({"GB"}, set()))
+    assert geo.baseline() == {}
+    geo.build("2026-12", gb_csv(100), "dbip", watch=({"GB"}, set()))  # not compared with the other source
+    assert geo.baseline()["source"] == "dbip"
+
+
+@pytest.mark.parametrize("content", ["[]", '"x"', '{"datacenter": []}', "[[[["])
+def test_a_damaged_list_state_never_breaks_updates(env, content):
+    with open(anon.state_file(), "w") as f:
+        f.write(content)
+    assert anon.status() == {} or all(isinstance(v, dict) for v in anon.status().values())
+    assert run()[0] == ["datacenter"] and anon.held_available() == {}
+
+
+def test_held_files_are_per_content_and_cleaned_up(env):
+    run()
+    env["body"] = "\n".join(BASE + ["1.0.0.0/8", "11.0.0.0/8"])
+    run()
+    first = anon.held_path("datacenter")
+    env["body"] = "\n".join(BASE + ["1.0.0.0/8", "13.0.0.0/8"])
+    run()
+    second = anon.held_path("datacenter")
+    assert first != second and os.path.exists(first) and os.path.exists(second)  # a file rules refer to never changes
+    assert anon.cleanup_held([]) == 1 and not os.path.exists(first) and os.path.exists(second)  # the state keeps it
+    env["body"] = "\n".join(BASE)
+    run()  # back to the list in use: the hold ends
+    assert anon.cleanup_held([]) == 1 and not os.path.exists(second)
