@@ -45,6 +45,10 @@ SEVERITY_NUM = {
     "7": "DEBUG",
 }
 BODY_LIMIT_MSG = "larger than the configured limit"
+# ModSecurity's own message when a JSON / XML / multipart body cannot be parsed (msc_reqbody.c). It starts the message
+# (client data can only follow it); such a request is refused with 500 before any phase-2 rule runs - also in Monitor.
+BODY_PARSE_RE = re.compile(r"(JSON|XML|Multipart) pars(?:er|ing) error\b")
+BODY_PARSE_CATEGORY = "Body parse error"
 SUMMARY_IDS = {"949110", "959100", "980170", "980099", "949111", "959101", "200002"}
 
 CATEGORY_TAGS = [
@@ -300,11 +304,9 @@ def split_message(m: str) -> tuple:
     the text part ('Pattern match "..." at ARGS:<name>.'), so the text can contain anything that looks like metadata
     ('[id "4100123"] [tag "modsec_waf/direct-ip"]'). Its own metadata starts at the LAST ' [file "' and is escaped
     there (a quote in [data "..."] is written as \\x22 or \\"), so the metadata is read only from that point on.
-    Messages without a [file] (engine messages such as body limits) carry no client text: their metadata starts at
-    the first ' ['."""
+    Messages without a [file] are the engine's own (body limits, body parse errors) and have no metadata; some of
+    them quote request data (e.g. a malformed multipart part header), so nothing in them is read as metadata."""
     i = m.rfind(' [file "')
-    if i < 0:
-        i = m.find(" [")
     if i <= 0:
         return m, ""
     return m[:i], m[i:]
@@ -389,7 +391,11 @@ def classify(entry: dict, cfg: dict) -> Classification:
     status = int((entry.get("response") or {}).get("status") or 0)
     # request body over SecRequestBodyLimit / SecRequestBodyNoFilesLimit: rejected by the engine itself (413), no rule id
     too_large = status == 413 and any(BODY_LIMIT_MSG in m["msg"] for m in msgs)
-    intercepted = bool(action.get("intercepted")) or too_large
+    # a body the engine could not parse (cut off / malformed JSON, XML, multipart): refused by the engine itself (500)
+    # before the rules of phase 2 run - no rule id. Only the engine's own message (no [file]) counts, and only its start.
+    parse_error = next((m for m in msgs if not m["file"] and BODY_PARSE_RE.match(m["match"])), None)
+    body_refused = status == 500 and parse_error is not None and not action.get("intercepted")
+    intercepted = bool(action.get("intercepted")) or too_large or body_refused
     real = [m for m in msgs if m["id"] and m["id"] not in SUMMARY_IDS]
     plugin_hit = any(m["id"].startswith("41") for m in real)
     in_score = 0
@@ -445,6 +451,14 @@ def classify(entry: dict, cfg: dict) -> Classification:
     if too_large:
         top = next(m for m in msgs if BODY_LIMIT_MSG in m["msg"])
         return Classification(act, "Request body too large", "", top["msg"], "", 0)
+    if body_refused and parse_error:
+        kind = BODY_PARSE_RE.match(parse_error["match"]).group(1)  # type: ignore[union-attr]
+        return Classification(
+            act, BODY_PARSE_CATEGORY, "", f"{kind} request body could not be parsed (cut off or malformed)", "", 0
+        )
+    if intercepted and any(m["id"] == "200002" and m["match"].startswith("Access denied") for m in msgs):
+        # the parse-error rule (protection mode, errors the engine does not refuse itself): 400
+        return Classification(act, BODY_PARSE_CATEGORY, "200002", "Request body could not be parsed", "200002", 0)
     cat = categorize([top] if top.get("tags") else []) if top.get("tags") else ""
     if not cat or cat == "Other":
         cat = categorize(pool or msgs)
@@ -752,7 +766,7 @@ def backfill(cfg: dict, after: int, limit: int, path: str | None = None, with_ac
                 c.rule_id,
                 c.rule_msg[:300],
             ]
-            if c.category == "Request body too large":
+            if c.category in ("Request body too large", BODY_PARSE_CATEGORY):
                 new[1], new[5], new[6] = old[1], old[5], old[6]  # nothing to re-derive
             if new != list(old):
                 db.execute(

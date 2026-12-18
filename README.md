@@ -163,6 +163,12 @@ empty file input next to a real upload is not logged. "Has a file name" is ModSe
 data are not logged either, although a backend that reads the first `filename` or ignores `filename*` sees an empty
 name. PHP drops parts with an empty file name in all these cases.
 
+**Body parse error:** a JSON, XML or multipart request body that ModSecurity cannot parse - cut off, or malformed - is
+refused by the engine itself with HTTP 500 before any rule can inspect it, **in Monitor mode too** (such a body is
+never passed on uninspected). These requests are logged as *Blocked* with the type *Body parse error*. In Protection
+mode, smaller body errors the engine does not refuse itself get 400 from the plugin's parse-error rule (also logged
+as *Body parse error*).
+
 Each event shows the request line, headers and body, every matched rule with the matched data and the field that
 triggered it, and buttons to block or allow the IP or create an exclusion.
 

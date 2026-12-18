@@ -335,8 +335,10 @@
                     + '<span class="mw-btn pri sm" id="mw-turn-on">Turn on</span></div>';
             } else if (st.mode === 'detect') {
                 h += '<div class="mw-alert info"><b>Monitor mode:</b> attacks are logged as <i>Let through</i> but not stopped. '
-                    + 'Check the logs for false positives, then switch to Protection mode. <span class="mw-btn sm pri" '
-                    + 'id="mw-to-block">Switch to Protection</span></div>';
+                    + 'Check the logs for false positives, then switch to Protection mode. '
+                    + tip('Exception: a JSON, XML or multipart request body that cannot be parsed (cut off or malformed) is always '
+                        + 'refused by ModSecurity itself (HTTP 500), in Monitor mode too - it is logged as <i>Body parse error</i>.')
+                    + ' <span class="mw-btn sm pri" id="mw-to-block">Switch to Protection</span></div>';
             }
             h += '<div class="mw-bar">'
                 + '<span>WAF ' + sw(st.enabled, 'mw-sw-enabled') + '</span>'

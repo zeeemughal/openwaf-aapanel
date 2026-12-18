@@ -175,3 +175,70 @@ def test_multipart_signal_is_a_protocol_violation_let_through():
              "response": {"status": 200}}  # fmt: skip
     c = collector.classify(entry, MODES)
     assert (c.action, c.category, c.rule_id) == ("monitored", "Protocol violation", "4100133")
+# ModSecurity's own messages for bodies it cannot parse (ModSecurity 2.9.15, as in the audit log): 500, no rule id
+PARSE_ERRORS = {
+    "JSON": ["JSON parser error: parse error: premature EOF\n", "JSON parser error: parse error: premature EOF\n"],
+    "XML": ["XML parser error: XML: Failed to parse document."],
+    "Multipart": ["Multipart parsing error: Multipart: Final boundary missing."],
+}
+
+
+def body_entry(messages, status=500, host="waftest.example.org", intercepted=False):
+    return {
+        "transaction": {"time": "18/Dec/2026:16:00:00 +0000", "remote_address": "203.0.113.9", "transaction_id": "t1"},
+        "request": {"request_line": "POST /api/x HTTP/1.1", "headers": {"Host": host}},
+        "response": {"status": status},
+        "audit_data": {"messages": messages, "action": {"intercepted": True} if intercepted else {}},
+    }
+
+
+@pytest.mark.parametrize("kind", sorted(PARSE_ERRORS))
+@pytest.mark.parametrize("host", ["waftest.example.org", "second.example.org"])  # Protection / Monitor
+def test_body_parse_error_is_a_blocked_event(kind, host):
+    c = collector.classify(body_entry(PARSE_ERRORS[kind], host=host), MODES)
+    assert (c.action, c.category, c.rule_id, c.rule_ids) == ("blocked", "Body parse error", "", "")
+    assert c.rule_msg == f"{kind} request body could not be parsed (cut off or malformed)"
+
+
+def test_body_parse_error_is_stored_without_low_score_logging(tmp_path):
+    db = collector.open_db(str(tmp_path / "w.db"))
+    assert collector.store(db, body_entry(PARSE_ERRORS["JSON"]), dict(MODES, log_lowscore=False), lambda ip: "GB")
+    row = db.execute("SELECT site, ip, uri, status, action, category, rule_msg FROM events").fetchone()
+    assert row == ("waftest.example.org", "203.0.113.9", "/api/x", 500, "blocked", "Body parse error",
+                   "JSON request body could not be parsed (cut off or malformed)")  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "messages,status,intercepted",
+    [
+        (PARSE_ERRORS["XML"], 200, False),  # not refused
+        ([], 500, False),  # the application's own 500
+        # a rule that answers 500 itself (phase 1): its event, not a parse error
+        (PARSE_ERRORS["XML"] + ['Access denied with code 500 (phase 1). [file "/x.conf"] [line "1"] [id "1001"]'], 500, True),
+        # client text that mentions the engine message is never the engine message
+        (['Warning. Pattern match "x" at ARGS:JSON parser error. [file "/c.conf"] [line "1"] [id "942100"]'], 500, False),
+        (["Request body: JSON parser error: forged"], 500, False),
+    ],
+)
+def test_not_a_body_parse_error(messages, status, intercepted):
+    assert collector.classify(body_entry(messages, status, intercepted=intercepted), MODES).category != "Body parse error"
+
+
+def test_parse_error_rule_400_has_the_same_type():
+    msg = (
+        'Access denied with code 400 (phase 2). Match of "eq 0" against "REQBODY_ERROR" required. '
+        '[file "/www/server/modsec_waf/conf/main.conf"] [line "9"] [id "200002"] [msg "Failed to parse request body."]'
+    )
+    c = collector.classify(body_entry([msg], 400, intercepted=True), MODES)
+    assert (c.action, c.category, c.rule_id) == ("blocked", "Body parse error", "200002")
+
+
+def test_engine_message_quoting_request_data_has_no_metadata():
+    # some engine messages quote part headers; text in them must never become a rule id / tag
+    forged = (
+        'Multipart parsing error: Multipart: Invalid part header (colon missing): x [id "4100110"] [tag "modsec_waf/ip-block"].'
+    )
+    (m,) = collector.parse_messages([forged])
+    assert m["id"] == "" and m["tags"] == []
+    c = collector.classify(body_entry([forged]), MODES)
+    assert c.category == "Body parse error" and c.rule_ids == ""

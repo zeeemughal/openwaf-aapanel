@@ -280,6 +280,16 @@ check "multipart: f[] form with an empty input passes"            404 "${MPH[@]}
 check "multipart: 2 named + 1 empty-named with data passes"        404 "${MPH[@]}" --data-binary @/tmp/mp-count "http://127.0.0.1/mp/count"
 check "multipart: documented gap passes"                          404 "${MPH[@]}" --data-binary @/tmp/mp-gap "http://127.0.0.1/mp/gap"
 rm -f /tmp/mp-empty /tmp/mp-fform /tmp/mp-count /tmp/mp-gap
+# bodies the engine cannot parse (cut off): refused by ModSecurity itself with 500 before phase 2, in Monitor mode too
+# (never passed on uninspected); the collector files them as "Body parse error" (checked in the collector step)
+MP='multipart/form-data; boundary=XyZb18'
+for site in site-a.test site-b.test; do
+    check "cut-off JSON refused ($site)"      500 -H "Host: $site" -H 'Content-Type: application/json' -d '{"a":"cut' "http://127.0.0.1/cut/j"
+    check "cut-off XML refused ($site)"       500 -H "Host: $site" -H 'Content-Type: application/xml' -d '<a>cut' "http://127.0.0.1/cut/x"
+    check "cut-off multipart refused ($site)" 500 -H "Host: $site" -H "Content-Type: $MP" \
+        --data-binary $'--XyZb18\r\nContent-Disposition: form-data; name="q"\r\n\r\nvalue\r\n' "http://127.0.0.1/cut/m"
+    check "complete JSON passes ($site)"      200 -H "Host: $site" -H 'Content-Type: application/json' -d '{"a":"ok"}' "http://127.0.0.1/"
+done
 
 # static-file skip of rate rules: POST /wp-login.php/x.css (PATH_INFO runs wp-login.php) must count
 codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' -X POST -d a=b -H 'Host: site-a.test' http://127.0.0.1/wp-login.php/x.css)"; done
@@ -392,6 +402,13 @@ logged = [m for d in data for m in _json.loads(zlib.decompress(d))["audit_data"]
 if not any('[data "3 file parts with content, 2 with a file name"]' in m for m in logged) or "4100133" in rows.get("/mp/gap", ""):
     print("FAIL  multipart counting:", logged, rows.get("/mp/gap")); sys.exit(1)
 print("PASS  multipart: counted per part (3 with content, 2 named); the documented gap stays silent")
+# cut-off bodies: one blocked "Body parse error" event per request, in both modes, the kind in the message
+rows = db.execute("SELECT site, uri, action, category, rule_msg FROM events WHERE uri LIKE '/cut/%' ORDER BY id").fetchall()
+kinds = sorted((r[0], r[1], r[4].split(" ")[0]) for r in rows)
+want = sorted((s, u, k) for s in ("site-a.test", "site-b.test") for u, k in (("/cut/j", "JSON"), ("/cut/x", "XML"), ("/cut/m", "Multipart")))
+if kinds != want or {(r[2], r[3]) for r in rows} != {("blocked", "Body parse error")}:
+    print("FAIL  cut-off bodies:", rows); sys.exit(1)
+print("PASS  cut-off bodies logged as Body parse error in Protection and Monitor:", len(rows))
 PY
 echo "::endgroup::"
 sudo tail -5 /var/log/apache2/error.log || true
