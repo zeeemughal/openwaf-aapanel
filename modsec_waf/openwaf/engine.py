@@ -108,6 +108,7 @@ def context() -> dict:
         "custom_rules": custom_rules,
         "geo_nets": geo_nets,
         "anon_files": anon.available(),
+        "anon_held": anon.held_available(),
     }
 
 

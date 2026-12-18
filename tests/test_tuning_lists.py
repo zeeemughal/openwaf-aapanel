@@ -144,7 +144,7 @@ def lists_env(tmp_path, monkeypatch, sites):
     monkeypatch.setattr(geo, "update", lambda source, force=False: state["geo"])
     monkeypatch.setattr(geo, "write_error", lambda m: None)
 
-    def fake_anon_update(names=None, changed=None):
+    def fake_anon_update(names=None, changed=None, held_changed=None):
         changed.extend(state["anon"])
         return {}
 

@@ -1272,7 +1272,9 @@
             + ' &nbsp;<span class="mw-btn sm" id="mw-geo-upd">' + (d.geo_ready && !pending ? 'Update now' : 'Download') + '</span>'
             + (pending && !d.geo_running ? '<div class="mw-help mw-pending-text">The selected database is not built yet - the one in '
             + 'use stays until the download succeeds.</div>' : '')
-            + (d.geo_error ? '<div class="mw-help mw-fail-text">Last update failed: ' + esc(d.geo_error) + '</div>' : '')
+            + (d.geo_error && !(d.geo_held && d.geo_held.sha256) ? '<div class="mw-help mw-fail-text">Last update failed: ' + esc(d.geo_error) + '</div>' : '')
+            + (d.geo_held && d.geo_held.sha256 ? heldBox('geo', 'Country database ' + ((S[d.geo_held.source] || {}).name || '') + ' '
+                + (d.geo_held.version || ''), d.geo_held) : '')
             + tip('<b>user-country</b> is rebuilt daily from internet routing data and the locations networks publish themselves '
                 + '(e.g. Apple iCloud Private Relay), so it is usually more accurate for mobile, relay and cloud networks. <b>DB-IP '
                 + 'Lite</b> is updated monthly. '
@@ -1283,13 +1285,37 @@
     /* ====================================================================================================
      * VPN & Datacenter (anonymous networks)
      * ==================================================================================================== */
+    /* a list update held for review (reason, what it changes) with the Accept button, bound to the SHA-256 shown */
+    function heldBox(key, title, h) {
+        return '<div class="mw-alert warn mw-lh17"><b>' + esc(title) + ': update held</b> since '
+            + esc(new Date((h.since || h.time) * 1000).toLocaleDateString()) + ' - ' + esc(h.problem || '') + '.'
+            + (h.summary ? '<br>It changes: ' + esc(h.summary) : '')
+            + '<br>The list in use is kept and the next download is checked again; a normal one applies by itself.'
+            + (h.monitor ? ' Monitor mode already uses the held list (Block never does).' : '')
+            + (h.beyond_hard_cap ? ' <b>It adds more than the hard limit.</b>' : '')
+            + '<div class="mw-help mw-m0">SHA-256 ' + esc(h.sha256) + '</div>'
+            + ' <span class="mw-btn sm" data-accept="' + esc(key) + '" data-sha="' + esc(h.sha256) + '" data-beyond="'
+            + (h.beyond_hard_cap ? 1 : 0) + '" data-title="' + esc(title) + '">Accept this update</span></div>';
+    }
+    function bindAccept($root, after) {
+        $root.find('[data-accept]').on('click', function () {
+            var b = $(this);
+            confirmBox('Apply the held update of <b>' + esc(b.data('title')) + '</b> (SHA-256 ' + esc(b.data('sha')) + ')?'
+                + (+b.data('beyond') ? '<br><b>It adds more address space than the hard limit.</b>' : '')
+                + '<br>Only accept it if the change is expected (e.g. the source reorganised its list).', function () {
+                api('accept_list', { list_name: b.data('accept'), sha256: b.data('sha'), beyond_hard_cap: b.data('beyond') },
+                    function (r) { done(r, after); });
+            });
+        });
+    }
+
     /* list status + download button, shown at the top of the VPN & Datacenter page */
     function anonListsBar(d) {
         var got = d.lists.filter(function (l) { return l.entries; }), last = 0;
         got.forEach(function (l) { last = Math.max(last, l.updated || 0); });
-        var failed = d.lists.filter(function (l) { return l.error; }).map(function (l) {
+        var failed = d.lists.filter(function (l) { return l.error && !l.held; }).map(function (l) {
             return '<div class="mw-help mw-fail-text">Last update of ' + esc(l.title) + ' failed: ' + esc(l.error) + '</div>';
-        }).join('');
+        }).join('') + d.lists.filter(function (l) { return l.held; }).map(function (l) { return heldBox(l.key, l.title, l.held); }).join('');
         if (d.updating) {
             return '<div id="mw-an-bar" class="mw-m-0-0-10"><span class="mw-badge mw-b-orange">downloading...</span> '
                 + 'Downloading the network lists - this page refreshes when they are ready.</div>';
@@ -1368,6 +1394,7 @@
                 + 'target="_blank" rel="noopener">Apple iCloud Private Relay</a></div>');
             bindExemptLink();
             $body.find('#mw-an-upd').on('click', function () { api('update_anon', {}, function (r) { done(r, anonPage); }); });
+            bindAccept($body, anonPage);
             /* refresh until the download is done */
             if (d.updating) setTimeout(function () { if ($body.find('#mw-an-bar').length) anonPage(); }, POLL_MS * 2);
             $('#mw-an-save').on('click', function () {
@@ -1949,6 +1976,7 @@
                     });
                 }
                 $('#mw-geo-upd').on('click', function () { api('update_geo', {}, function (r) { done(r, settings); }); });
+                bindAccept($body, settings);
                 $('#mw-geo-src').on('change', function () {
                     var v = $(this).val();
                     confirmBox('Switch the country database to <b>' + esc(st.geo_sources[v].name)
