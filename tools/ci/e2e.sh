@@ -248,6 +248,15 @@ if [ "$(tr ' ' '\n' <<<"$codes" | grep -c 200)" = "10" ]; then echo "PASS  rate 
 check "rate limit blocks (429)"        429 -H 'Host: site-a.test' "http://127.0.0.1/rl/"
 headers=$(curl -s -D - -o /dev/null -H 'Host: site-a.test' http://127.0.0.1/rl/)
 if grep -qi '^Retry-After: 60' <<<"$headers"; then echo "PASS  Retry-After header"; else echo "FAIL  Retry-After header"; fail=1; fi
+# 30 enabled rate rules on one path (25 count + 1 block with a 30-day ban + the others): limited after 10, and no client
+# record too large to be stored
+codes=""; for _ in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' --interface 127.0.0.21 -H 'Host: site-a.test' http://127.0.0.1/rlmany/)"; done
+case "$codes" in *" 404 429 429") echo "PASS  30 rate rules: limited after 10";; *) echo "FAIL  30 rate rules:$codes"; fail=1;; esac
+headers=$(curl -s -D - -o /dev/null --interface 127.0.0.21 -H 'Host: site-a.test' http://127.0.0.1/rlmany/)
+if grep -qi '^Retry-After: 2592000' <<<"$headers"; then echo "PASS  30 rate rules: ban"; else echo "FAIL  30 rate rules: ban"; fail=1; fi
+if sudo grep -q 'collection_store: Failed' /var/log/apache2/error.log; then
+    echo "FAIL  rate-limit record not stored: $(sudo grep -c 'collection_store: Failed' /var/log/apache2/error.log)"; fail=1
+else echo "PASS  every rate-limit record stored"; fi
 
 # request body limits (Reject, never ProcessPartial): an attack after >1 MB of urlencoded padding must not slip through
 T=$(mktemp -d)

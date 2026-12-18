@@ -150,6 +150,44 @@ def test_rate_rule_cap(main):
     assert main.save_rate_rule(rate())["msg"] == "Maximum 50 rate rules"
 
 
+def test_enabled_rate_rules_are_capped_and_keep_their_counter_store(main, monkeypatch):
+    from openwaf import stats
+
+    monkeypatch.setattr(stats, "recently_limited", lambda rules: [])
+    c = saved()
+    c["rate_rules"] = [dict(config.DEFAULT_RATE_RULE, id=f"r{i}", name=f"R{i}", enabled=i < 30) for i in range(40)]
+    config.save(c)
+    on = [r for r in saved()["rate_rules"] if r["enabled"]]
+    assert len(on) == 30 and all(r["collection"] for r in on)
+    msg = main.save_rate_rule(rate())["msg"]
+    assert msg.startswith("At most 30 rate rules can be enabled")
+    assert main.toggle_rate_rule({"rule_id": "r35", "enabled": "1"})["msg"].startswith("At most 30")
+    assert main.save_rate_rule(rate(enabled="0"))["status"]  # a disabled rule can still be added
+    before = {r["id"]: r.get("collection") for r in saved()["rate_rules"]}
+    assert main.save_rate_rule(rate(rule_id="r3", rule_name="R3", limit="99"))["status"]  # edit
+    after = {r["id"]: r.get("collection") for r in saved()["rate_rules"]}
+    assert after["r3"] == before["r3"]
+    assert main.toggle_rate_rule({"rule_id": "r3", "enabled": "0"})["status"]
+    assert main.toggle_rate_rule({"rule_id": "r35", "enabled": "1"})["status"]
+    assert [r for r in saved()["rate_rules"] if r["id"] == "r35"][0]["collection"] == before["r3"]
+    d = main.get_rate_rules({})
+    assert d["max_enabled"] == 30 and d["notice"] == [] and d["store_errors"] is None
+
+
+def test_rate_notice_after_upgrade_is_shown_until_dismissed(main, monkeypatch):
+    from openwaf import stats
+
+    monkeypatch.setattr(stats, "recently_limited", lambda rules: [])
+    with open(paths.CONFIG_FILE, "w") as f:  # a 1.7 config with more enabled rules than fit
+        import json
+
+        json.dump({"rate_rules": [dict(config.DEFAULT_RATE_RULE, id=f"r{i}", name=f"R{i}", enabled=True) for i in range(32)]}, f)
+    d = main.get_rate_rules({})
+    assert len(d["notice"]) == 2 and "R30" in d["notice"][0]
+    assert sum(r["enabled"] for r in d["rules"]) == 30 and len(d["rules"]) == 32
+    assert main.clear_rate_notice({})["status"] and main.get_rate_rules({})["notice"] == []
+
+
 def access(**kw):
     return dict(
         {

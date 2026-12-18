@@ -332,6 +332,13 @@ clients get `429` with a `Retry-After` header; one log event per client and epis
 Counting is approximate: under heavy parallel load a few percent over the limit can get through (ModSecurity 2's
 shared counters). Visitors behind one shared IP (offices, mobile carriers) count as one client.
 
+Up to 50 rules can be stored and **30 enabled at the same time**. ModSecurity keeps a client's counters in records of
+a fixed maximum size (about 1 KB); a record that grows beyond it is silently not saved, and the client is then not
+counted at all. So each enabled rule keeps one counter, the rules are spread over three counter stores (at most 10
+each, checked against the worst case: a full IPv6 address and the largest values), and the counters of a deleted or
+disabled rule are removed from a client's record until they would have expired. Should a record still fail to save,
+the Rate limiting page says so (from Apache's error logs); *Reset all counters* clears it.
+
 ## How it works
 
 ```

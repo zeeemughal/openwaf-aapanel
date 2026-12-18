@@ -181,6 +181,25 @@ def scenario():
                     "penalty": 0,
                     "status": 429,
                 },
+            ]
+            # the most rules that can be enabled, all matching one path: every client record must still be stored
+            + [
+                {
+                    "id": f"many{i}",
+                    "name": f"CI many {i}",
+                    "enabled": True,
+                    "site": "",
+                    "path": "/rlmany/",
+                    "match": "prefix",
+                    "methods": [],
+                    "count_static": True,
+                    "limit": 10,
+                    "window": 600,
+                    "action": "count" if i < 25 else "block",
+                    "penalty": 0 if i < 25 else 86400 * 30,
+                    "status": 429,
+                }
+                for i in range(26)
             ],
         }
     )

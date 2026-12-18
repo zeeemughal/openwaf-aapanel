@@ -1506,8 +1506,20 @@
                 + 'Use <b>Count</b> to try a rule safely: it logs clients that would be limited without blocking them. '
                 + '<br><span class="mw-help mw-m0">Counting is approximate (fixed windows; a few % over the limit can pass under heavy '
                 + 'parallel load). '
-                + 'Visitors behind one shared IP (office, mobile carrier, CDN) count as one client.</span></div>'
-                + '<div class="mw-bar"><span class="mw-btn pri" id="mw-rl-add">Add rule</span><span class="mw-btn" id="mw-rl-login">Add '
+                + 'Visitors behind one shared IP (office, mobile carrier, CDN) count as one client. At most ' + esc(d.max_enabled)
+                + ' rules can be enabled at the same time.</span></div>';
+            if ((d.notice || []).length) {
+                h += '<div class="mw-alert warn mw-lh17"><b>Some rate rules were disabled by the upgrade</b> (each client\'s counters '
+                    + 'must fit in a fixed-size record):<br>' + d.notice.map(esc).join('<br>')
+                    + ' <span class="mw-btn sm" id="mw-rl-notice-ok">Dismiss</span></div>';
+            }
+            if (d.store_errors) {
+                h += '<div class="mw-alert warn mw-lh17"><b>Rate-limit counters could not be saved ' + num(d.store_errors.count)
+                    + ' times</b> (last ' + esc(new Date(d.store_errors.last * 1000).toLocaleString()) + '): the clients concerned were '
+                    + 'not counted. This can follow many rule changes in a short time. Click <b>Reset all counters</b> to start '
+                    + 'every client from zero and clear this warning.</div>';
+            }
+            h += '<div class="mw-bar"><span class="mw-btn pri" id="mw-rl-add">Add rule</span><span class="mw-btn" id="mw-rl-login">Add '
                 + 'login protection</span>'
                 + '<span class="mw-btn" id="mw-rl-api">Add API limit</span><span class="mw-grow"></span>'
                 + '<span class="mw-btn" id="mw-rl-reset">Reset all counters</span><span class="mw-btn" id="mw-rl-logs">View rate-limit '
@@ -1554,6 +1566,7 @@
                     function () { api('del_rate_rule', { rule_id: r.id }, function (x) { done(x, ccPage); }); });
             });
             $('#mw-rl-add').on('click', function () { rateForm(null, d); });
+            $('#mw-rl-notice-ok').on('click', function () { api('clear_rate_notice', {}, function (r) { done(r, ccPage); }); });
             $('#mw-rl-login').on('click', function () {
                 rateForm({ name: 'Login brute force', enabled: true, site: '',
                     path: '^/(?:wp-login\\.php|xmlrpc\\.php|.*log-?in.*|.*sign-?in.*)', match: 'regex',

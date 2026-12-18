@@ -143,6 +143,9 @@ var RATE = {
         { id: 'api2', name: 'API', enabled: true, site: '', path: '^/api/', match: 'regex', methods: [], count_static: true, limit: 300,
             window: 60, action: 'count', penalty: 0, status: 429 }
     ],
+    notice: ["Rate rule 'Old rule <b>' was disabled: At most 30 rate rules can be enabled at the same time"],
+    store_errors: { count: 12, first: 1797600000, last: 1797600300 },
+    max_enabled: 30,
     recent: [
         { ip: '203.0.113.7', country: 'GB', rule: 'Login', first: NOW - 600, last: NOW - 60, episodes: 2, action: 'blocked',
             until: NOW + 840, active: true },

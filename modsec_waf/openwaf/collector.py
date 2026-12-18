@@ -54,6 +54,8 @@ BODY_MONITOR_ID = "4100140"  # generator.main_conf: a body parse error in Monito
 ENGINE_BODY_MSG_RE = re.compile(r"(?:(?:JSON|XML|Multipart) pars(?:er|ing) error|Request body)")
 # "Rule 0x55d0c3a8 [id "942100"][file "/x.conf"][line "66"] - Execution error - PCRE limits exceeded (-8): ..."
 PCRE_LIMIT_RE = re.compile(r'Rule [0-9a-fA-Fx]+ \[id "([0-9]{1,10})"\]\[file "([^"\\]*)"\]')
+# a repeat hit of a rate rule names its counter: IP:rl<id>_c / _ban (up to 1.7), RESOURCE|SESSION|USER:rl<6 hex> (1.8)
+RATE_REPEAT_RE = r"\b(?:IP:rl[a-z0-9]+_(?:c|ban)|(?:RESOURCE|SESSION|USER):rl[0-9a-f]{6})\b"
 SUMMARY_IDS = {"949110", "959100", "980170", "980099", "949111", "959101", "200002"}
 
 CATEGORY_TAGS = [
@@ -483,7 +485,7 @@ def classify(entry: dict, cfg: dict) -> Classification:
     cat = categorize([top] if top.get("tags") else []) if top.get("tags") else ""
     if not cat or cat == "Other":
         cat = categorize(pool or msgs)
-    if cat == "Other" and re.search(r"\bIP:rl[a-z0-9]+_(?:c|ban)\b", (action.get("message") or ""), re.I):
+    if cat == "Other" and re.search(RATE_REPEAT_RE, (action.get("message") or ""), re.I):
         cat = "Rate limit"  # repeat hit of a rate rule (no rule message by design)
     ids = []
     for m in real:

@@ -25,6 +25,19 @@ All notable changes to this project are documented here. The format follows
   check says what to do (install `ca-certificates`, or add an HTTPS-inspecting proxy's root certificate; a host name
   mismatch has its own message) - in Settings for the country database (both sources) and, new, on the VPN &
   Datacenter page for each network list whose last download failed.
+- **Rate limits could silently stop counting a client.** All rate rules shared one ModSecurity record per client IP,
+  and each rule added up to three counters to it. With many rules matching the same traffic - or after rules were
+  replaced, because the counters of removed rules stayed until they expired - the record grew beyond ModSecurity's
+  size limit and was no longer saved, so the client was not limited at all (only Apache's error log said so).
+  Now each enabled rule keeps a single counter, the rules are spread over three counter stores (at most 10 rules
+  each; the worst case is covered by a test), and the counters of deleted or disabled rules are removed from clients'
+  records until they would have expired. Bans longer than an hour keep the client's record alive for the whole ban.
+  A record that still cannot be saved is reported on the Rate limiting page (the watchdog reads Apache's error logs).
+
+### Changed
+- At most **30 rate rules can be enabled** at the same time (50 can still be stored). On upgrade, rules beyond 30
+  are disabled - never deleted - and listed on the Rate limiting page.
+- Upgrading resets all rate-limit counters and lifts current bans once (the counters moved to new records).
 
 ### Added
 - **Multipart file parts with an empty file name that carry data are logged** (rule 4100133, *Protocol violation*,

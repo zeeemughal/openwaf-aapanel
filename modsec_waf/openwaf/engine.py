@@ -9,7 +9,7 @@ import re
 import shutil
 import time
 
-from . import anon, config, generator, panel, paths
+from . import anon, config, generator, panel, paths, ratestate
 from .util import LockTimeout, err, secure_root_dir, write_json_atomic, write_text_atomic
 
 LOG = logging.getLogger("openwaf.engine")
@@ -209,6 +209,9 @@ def _apply(cfg, sites):
     shutil.rmtree(new_dir, ignore_errors=True)
     try:
         ctx = context()
+        rate_live = ratestate.live_keys(cfg)
+        rate_removed = ratestate.update(ratestate.load(), rate_live, time.time())
+        ctx["removed_rate_keys"] = ratestate.pairs(rate_removed)
         _write_files(new_dir, generator.generate(cfg, sites, ctx))
         if ctx["unicode_map"]:
             shutil.copy(paths.CONF_DIR + "/unicode.mapping", new_dir + "/unicode.mapping")
@@ -233,6 +236,10 @@ def _apply(cfg, sites):
     if not ok_:
         swap.rollback()
         return err("Apache configuration test failed, changes were rolled back:\n" + out[-1500:])
+    try:  # the counters these rules use, and the removed ones they delete (for the next apply)
+        ratestate.save(rate_live, rate_removed)
+    except OSError as e:
+        LOG.warning("rate limits: state not saved: %s", e)
     reloaded = False
     if want_include or swap.include_before != include:
         panel.reload_apache()
@@ -246,11 +253,12 @@ def _apply(cfg, sites):
 
 
 def clear_rate_counters() -> int:
-    """Delete ModSecurity's persistent IP collections (rate-limit counters and bans). Returns files removed."""
+    """Delete ModSecurity's persistent collections of the rate limits (counters and bans). Returns files removed."""
     d = paths.DATA_DIR + "/data"
     n = 0
     for fn in os.listdir(d) if os.path.isdir(d) else []:
-        if re.match(r"^[\w\-]+-ip\.(dir|pag)$", fn):
+        # <apache user>-<collection>: ip (OpenWAF <= 1.7); resource, <webappid>_SESSION, <webappid>_USER (since 1.8)
+        if re.match(r"^[\w\-]+-(?:ip|resource|[\w\-]+_session|[\w\-]+_user)\.(dir|pag)$", fn, re.I):
             os.remove(os.path.join(d, fn))
             n += 1
     return n
