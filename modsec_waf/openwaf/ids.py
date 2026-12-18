@@ -21,6 +21,7 @@ RANGES = {
     "ip_allow": IdRange(4100000, 4100100, 4100100, "IP allow list"),
     "ip_block": IdRange(4100000, 4100110, 4100110, "IP block list"),
     "direct_ip": IdRange(4100000, 4100120, 4100123, "direct IP access"),
+    "body_monitor": IdRange(4100000, 4100140, 4100140, "body parse error in Monitor mode (logged, passed on)"),
     "multipart": IdRange(4100000, 4100130, 4100133, "multipart: file part with an empty file name and content (logged)"),
     "sites_off": IdRange(4101000, 4101001, 4101499, "sites switched off"),
     "site_mode": IdRange(4101500, 4101501, 4101999, "per-site mode / paranoia / threshold"),

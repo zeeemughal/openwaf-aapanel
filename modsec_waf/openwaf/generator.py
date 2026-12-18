@@ -316,6 +316,18 @@ def rate_rules(cfg: dict, sites: dict) -> list:
     return out
 
 
+def body_monitor_rule() -> list:
+    """Monitor mode: a body found malformed while it was read (REQBODY_ERROR) goes on to the site with its body
+    uninspected - logged by its own rule, so the collector can tell it from a body the engine refused itself (500,
+    cut off) and an application error that follows it. No request text in the message."""
+    return [
+        f'SecRule REQBODY_ERROR "!@eq 0" "id:{rule_id("body_monitor", 140)},phase:2,t:none,pass,log,auditlog,'
+        "msg:'Request body could not be parsed - passed on uninspected (Monitor)',"
+        "tag:'modsec_waf',tag:'modsec_waf/body-parse',severity:4,chain\"",
+        '    SecRule TX:MODSEC_WAF_MONITOR "@eq 1" "t:none"',
+    ]
+
+
 MULTIPART_MSG = "Multipart: a file part with an empty file name carries data (logged only)"
 
 
@@ -368,7 +380,8 @@ def main_conf(cfg: dict, ctx: dict) -> str:
         '"id:200000,phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=XML"',
         'SecRule REQUEST_HEADERS:Content-Type "^application/json" '
         '"id:200001,phase:1,t:none,t:lowercase,pass,nolog,ctl:requestBodyProcessor=JSON"',
-        # body parse errors are blocked only in protection mode
+        # body parse errors the engine does not refuse itself (found while the body is read): 400 in protection mode;
+        # in monitor mode the request goes on with its body uninspected (logged: body_monitor_rule in pre.conf)
         'SecRule REQBODY_ERROR "!@eq 0" "id:200002,phase:2,t:none,log,deny,status:400,'
         "msg:'Failed to parse request body.',logdata:'%{reqbody_error_msg}',severity:2,chain\"",
         '    SecRule TX:MODSEC_WAF_MONITOR "!@eq 1" "t:none"',
@@ -644,6 +657,7 @@ def generate(cfg: dict, sites: dict, ctx: dict) -> dict:
     p += rate_rules(cfg, sites)
     p += mode_rules(cfg, sites)
     p += multipart_rules()
+    p += body_monitor_rule()
     p += excl_pre
 
     post = [HEADER, *excl_post]

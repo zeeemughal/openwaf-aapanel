@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- **Requests with a JSON, XML or multipart body ModSecurity cannot parse were invisible in the plugin.** A cut-off
+  (incomplete) body is refused by the engine itself with HTTP 500 before any rule runs - in Monitor mode too - so it
+  had no rule id and was not stored; it is now logged as *Blocked* with the new type **Body parse error**. A body found
+  malformed while it is read gets 400 from the parse-error rule in Protection mode (same type); in Monitor mode it is
+  passed on to the site with its body uninspected, and a new log-only rule (4100140) now records that (*Let through*,
+  *Body parse error*). When the OWASP rules also matched, the event keeps the attack and all rule ids. The README and
+  the Monitor-mode tooltip describe both cases.
+- Engine messages about the request body (body parse errors, body limits) quote request data without escaping it; no
+  part of them is read as rule metadata any more (a client could fake a rule id or tag in a multipart part header).
+  ModSecurity's PCRE-limit messages keep their rule id.
 - **Downloads failed with `CERTIFICATE_VERIFY_FAILED` on some aaPanel installs** (#4): the panel's Python can be linked
   to an OpenSSL whose default CA file does not exist, so the country database and every network list failed to
   download. Downloads now add the system CA bundle (Debian/Ubuntu, RHEL family, SUSE paths) to Python's defaults and
@@ -22,13 +32,6 @@ All notable changes to this project are documented here. The format follows
   non-PHP backends read it as a form field. Browsers never send content in such a part. Without Lua in aaPanel's
   ModSecurity the check counts file parts with content against file parts with a file name; it never blocks, never
   logs request text, and does not fire for a form with an empty file input next to a real upload.
-- **Requests with a cut-off or malformed JSON, XML or multipart body were invisible in the plugin.** ModSecurity
-  refuses them itself with HTTP 500 before any rule runs - in Monitor mode too - so they had no rule id and were not
-  stored. They are now logged as *Blocked* with the new type **Body parse error** (site, path, client IP and the kind of
-  body). Requests the parse-error rule answers with 400 (Protection mode) get the same type. The README and the
-  Monitor-mode tooltip explain that such bodies are refused in Monitor mode too.
-- Audit-log messages without a `[file ...]` part (the engine's own messages, some of which quote request data) are no
-  longer searched for rule metadata.
 
 ### Security
 - **Every entry of a downloaded list is checked before it is used.** The daily update applied any download above a

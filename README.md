@@ -163,11 +163,15 @@ empty file input next to a real upload is not logged. "Has a file name" is ModSe
 data are not logged either, although a backend that reads the first `filename` or ignores `filename*` sees an empty
 name. PHP drops parts with an empty file name in all these cases.
 
-**Body parse error:** a JSON, XML or multipart request body that ModSecurity cannot parse - cut off, or malformed - is
-refused by the engine itself with HTTP 500 before any rule can inspect it, **in Monitor mode too** (such a body is
-never passed on uninspected). These requests are logged as *Blocked* with the type *Body parse error*. In Protection
-mode, smaller body errors the engine does not refuse itself get 400 from the plugin's parse-error rule (also logged
-as *Body parse error*).
+**Body parse error:** ModSecurity treats a JSON, XML or multipart request body it cannot parse in two ways:
+- a body that is **cut off** (incomplete - it ends before the JSON, XML or multipart structure does) is refused by the
+  engine itself with HTTP 500 before any rule runs, **in Monitor mode too** - logged as *Blocked*;
+- a body found **malformed while it is read** (e.g. a syntax error in the middle of JSON, a broken multipart part
+  header) is refused with 400 by the plugin's parse-error rule in Protection mode (*Blocked*), and in **Monitor mode
+  passed on to the site with its body uninspected** - logged as *Let through* (rule 4100140).
+
+Both get the type *Body parse error*; when the OWASP rules also found an attack in the rest of the request (e.g. the
+query string), the event is that attack, with all its rule ids.
 
 Each event shows the request line, headers and body, every matched rule with the matched data and the field that
 triggered it, and buttons to block or allow the IP or create an exclusion.

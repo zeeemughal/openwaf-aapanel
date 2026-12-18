@@ -350,7 +350,7 @@ def test_too_many_rules_is_an_error_not_silent_truncation(sites, ctx):
 
 def test_multipart_empty_file_name_is_logged_only(sites, ctx):
     pre = generator.generate(config.defaults(), sites, ctx)["pre.conf"]
-    rules = [ln for ln in pre.splitlines() if "id:41001" in ln and "phase:2" in ln]
+    rules = [ln for ln in pre.splitlines() if "id:410013" in ln and "phase:2" in ln]
     assert [re.search(r"id:(\d+)", r).group(1) for r in rules] == ["4100130", "4100131", "4100132", "4100133"]
     assert not any("deny" in r or "block" in r or "drop" in r for r in rules)  # detection only
     last = rules[-1]
