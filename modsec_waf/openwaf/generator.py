@@ -341,8 +341,9 @@ def multipart_rules() -> list:
     content than parts with a name means at least one part with an empty file name carries data. Logged only (Monitor
     and Protection): a part with a name but no content can hide it, so it is a signal, not a guarantee. A form with an
     empty file input next to a real upload (e.g. PHP's f[]) is not logged. Only counts are logged, never request
-    text. "Has a file name" is ModSecurity's reading (the last non-empty `filename`, or `filename*` when present), so
-    `filename=""; filename="x"` and `filename=""; filename*=UTF-8''x` count as named (README)."""
+    text. "Has a file name" is ModSecurity's reading (an empty `filename` followed by a non-empty one is named - a
+    second one after a non-empty one is a parse error; `filename*` wins when present), so `filename=""; filename="x"`
+    and `filename=""; filename*=UTF-8''x` count as named (README)."""
     named, data = "tx.modsec_waf_mp_named", "tx.modsec_waf_mp_data"
     return [
         f'SecAction "id:{rule_id("multipart", 130)},phase:2,t:none,pass,nolog,setvar:{named}=0,setvar:{data}=0"',
