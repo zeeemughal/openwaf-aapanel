@@ -1503,6 +1503,9 @@
                 + 'By default a client that goes over the limit is blocked <b>only until the window ends</b>, then it is allowed again '
                 + 'automatically '
                 + '(the same behaviour as AWS WAF rate-based rules). Add a <b>ban</b> only for brute-force targets such as login pages. '
+                + tip('A ban lasts at least until the window ends and is extended while the client keeps sending (each blocked request '
+                    + 'starts it again). A request that was already in progress when the ban started can shorten the ban of a client '
+                    + 'that then stays silent, down to the end of the window (a ModSecurity 2 limitation).') + ' '
                 + 'Use <b>Count</b> to try a rule safely: it logs clients that would be limited without blocking them. '
                 + '<br><span class="mw-help mw-m0">Counting is approximate (fixed windows; a few % over the limit can pass under heavy '
                 + 'parallel load). '
@@ -1734,7 +1737,7 @@
                 + 'bot\',tag:\'modsec_waf/custom\'"\n';
             var h = '<div class="mw-title">Custom rules</div>'
                 + '<div class="mw-help">Your own ModSecurity rules, loaded after the Core Rule Set. Use rule ids 1-99999 or '
-                + '1000000-3999999. Do not use <code>initcol:global</code>, <code>setsid</code> or <code>setuid</code>: the '
+                + '1000000-3999999. Do not use <code>setrsc</code> / <code>initcol:resource</code>, <code>setsid</code> or <code>setuid</code>: the '
                 + 'rate limits keep their per-client counters there (a collection is opened once per request). '
                 + 'The configuration is tested with <code>httpd -t</code> before it is applied; if the test fails nothing changes.</div>'
                 + '<textarea class="mw-text" id="mw-cust" rows="24" spellcheck="false">' + esc(cfg.custom_rules || sample) + '</textarea>'

@@ -223,7 +223,7 @@ def check_custom_rules(body: str) -> str | None:
     return None
 
 
-RATE_COLLECTION_USE_RE = re.compile(r"\b(?:initcol\s*:\s*global\b|setsid\s*:|setuid\s*:)", re.I)
+RATE_COLLECTION_USE_RE = re.compile(r"\b(?:initcol\s*:\s*resource\b|setrsc\s*:|setsid\s*:|setuid\s*:)", re.I)
 
 
 def custom_rules_warning(body: str) -> str | None:
@@ -232,8 +232,8 @@ def custom_rules_warning(body: str) -> str | None:
     and the custom variables land in the plugin's per-client record (generator.RATE_INIT)."""
     if RATE_COLLECTION_USE_RE.search(body or ""):
         return (
-            "Warning: initcol:global, setsid and setuid are used by the rate limits (per-client counters); on requests "
-            "a rate rule applies to, yours are ignored. Use another collection (e.g. ip) for your own variables."
+            "Warning: setrsc / initcol:resource, setsid and setuid are used by the rate limits (per-client counters); on "
+            "requests a rate rule applies to, yours are ignored. Use another collection (e.g. ip) for your own variables."
         )
     return None
 

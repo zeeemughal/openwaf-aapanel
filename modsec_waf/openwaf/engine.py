@@ -257,9 +257,9 @@ def clear_rate_counters() -> int:
     d = paths.DATA_DIR + "/data"
     n = 0
     for fn in os.listdir(d) if os.path.isdir(d) else []:
-        # <apache user>-<collection>: ip (OpenWAF <= 1.7); global, <webappid>_SESSION, <webappid>_USER (since 1.8);
-        # resource (1.8 development builds)
-        if re.match(r"^[\w\-]+-(?:ip|global|resource|[\w\-]+_session|[\w\-]+_user)\.(dir|pag)$", fn, re.I):
+        # <apache user>-<collection>: ip (OpenWAF <= 1.7); <webappid>_RESOURCE / _SESSION / _USER (since 1.8);
+        # resource, global (1.8 development builds)
+        if re.match(r"^[\w\-]+-(?:ip|global|resource|[\w\-]+_(?:resource|session|user))\.(dir|pag)$", fn, re.I):
             os.remove(os.path.join(d, fn))
             n += 1
     return n

@@ -30,7 +30,7 @@ All notable changes to this project are documented here. The format follows
   replaced, because the counters of removed rules stayed until they expired - the record grew beyond ModSecurity's
   size limit and was no longer saved, so the client was not limited at all (only Apache's error log said so).
   Now each enabled rule keeps a single counter, the rules are spread over three counter stores (ModSecurity's
-  `global`, `session` and `user` collections, which merge parallel updates; at most 10 rules each; the worst case is
+  `resource` (via `setrsc`), `session` and `user` collections, which merge parallel updates; at most 10 rules each; the worst case is
   covered by a test), and the counters of deleted or disabled rules are removed from clients'
   records until they would have expired. Bans longer than an hour keep the client's record alive for the whole ban.
   A record that still cannot be saved is reported on the Rate limiting page (the watchdog reads Apache's error logs).
@@ -40,7 +40,11 @@ All notable changes to this project are documented here. The format follows
   are disabled - never deleted - and listed on the Rate limiting page.
 - Upgrading resets all rate-limit counters and lifts current bans once (the counters moved to new records).
 - Changing a rate rule's action, limit, window or ban starts its counters afresh (an old ban never carries over).
-- Custom rules that use `initcol:global`, `setsid` or `setuid` get a warning when saved: the rate limits use these
+- A rate-limit ban lasts at least until the window ends and is extended while the client keeps sending (each blocked
+  request starts it again). A request that was already in progress when the ban started can shorten the ban of a
+  client that then stays silent, down to the end of the window (ModSecurity writes back that request's copy of the
+  expiry).
+- Custom rules that use `setrsc` / `initcol:resource`, `setsid` or `setuid` get a warning when saved: the rate limits use these
   collections.
 
 ### Added

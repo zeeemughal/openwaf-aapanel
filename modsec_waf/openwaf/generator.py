@@ -254,12 +254,11 @@ def anon_rules(cfg: dict, sites: dict, ctx: dict) -> list:
 # over 2000 overlapping first hits to overflow a C int (the counter would restart from 0).
 RATE_SENTINEL_GAP = 1000000
 RATE_KEY_RE = re.compile(r"rl[0-9a-f]{6}\Z")
-# How each collection is opened for the client IP (key "rl:<ip>": its own record). A collection can be initialised only
-# once per request (the first init wins): on a request a rate rule of that collection applies to, custom rules'
-# initcol:global / setsid / setuid are ignored (README, custom rules); the OWASP CRS default collections (initcol:global
-# / ip in 901320) are off in the generated crs-setup.conf.
+# How each collection is opened for the client IP (key "rl:<ip>": its own record, named "<webappid>_RESOURCE" etc.).
+# A collection can be initialised only once per request (the first init wins): on a request a rate rule of that
+# collection applies to, custom rules' setrsc / setsid / setuid are ignored (README, custom rules warning).
 RATE_INIT = {
-    "global": "initcol:global=rl:%{REMOTE_ADDR}",
+    "resource": "setrsc:rl:%{REMOTE_ADDR}",
     "session": "setsid:rl:%{REMOTE_ADDR}",
     "user": "setuid:rl:%{REMOTE_ADDR}",
 }
@@ -272,11 +271,12 @@ def rate_rules(cfg: dict, sites: dict, removed: list | tuple = ()) -> list:
     One variable per rule and client: the counter, created with the window as its expiry. It counts up to limit + 1;
     the first request that finds it over the limit is answered and logged and sets it to the sentinel (limit +
     RATE_SENTINEL_GAP; with a penalty its expiry moves to max(penalty, window) seconds from now - the ban never ends
-    before the window would have); requests that find the sentinel are repeats: same answer,
-    nolog, audit log off (429 is a "relevant" status). Rules are spread over three IP-keyed collections (rule
-    "collection", rules.RATE_RULES_PER_COLLECTION each) so a client's record always fits; a collection is opened only
-    when one of its rules applies. `removed`: (collection, key) of counters of rules removed or disabled recently -
-    deleted from a client's record when its collection is opened (they would otherwise stay until they expire).
+    before the window would have); requests that find the sentinel are repeats: same answer, nolog, audit log off (429
+    is a "relevant" status), and with a penalty they re-arm the ban (sliding: it lasts while the client keeps sending).
+    Rules are spread over three IP-keyed collections (rule "collection", rules.RATE_RULES_PER_COLLECTION each) so a
+    client's record always fits; a collection is opened only when one of its rules applies. `removed`: (collection,
+    key) of counters of rules removed or disabled recently - deleted from a client's record when its collection is
+    opened (they would otherwise stay until they expire).
     """
     rules = [r for r in cfg.get("rate_rules", []) if r.get("enabled")]
     if not rules:
@@ -340,6 +340,28 @@ def rate_rules(cfg: dict, sites: dict, removed: list | tuple = ()) -> list:
             f'SecRule TX:MODSEC_WAF_RL_{coll.upper()} "@eq 1" "id:{rule_id("rate", 4 + i)},phase:1,t:none,pass,nolog,'
             f'{RATE_INIT[coll]}{deletes}"'
         )
+    # 2b. keep every counter of an opened store that this request does not count: a request stores its whole copy of
+    # the record when it ends, and ModSecurity merges only the values the request changed - a counter it merely loaded
+    # would be written back as it was (undoing other requests' counts and sentinels). +0 makes it a change of 0.
+    # Counters only: never an __expire_ variable (a delta on an expiry can overflow).
+    for n, _r, key, coll in used:
+        base = rule_id("rate", n * 10 + 5) - 5
+        out.append(
+            f'SecRule &{coll.upper()}:{key.upper()} "@eq 1" "id:{base + 6},phase:1,t:none,pass,nolog,setvar:{coll}.{key}=+0"'
+        )
+    # 2c. a request that loaded a counter in an earlier window and ends after that window: its copy of the counter's
+    # expiry is in the past, and ModSecurity would write it back over the current window's (an expiry that a request
+    # did not change is stored as it was) - the counter would vanish at the next request. Just before the record is
+    # stored (the logging phase runs first), such an expiry is set to a full window from NOW (expirevar would count
+    # from the request's start, i.e. the old window). Set by setvar, so ModSecurity merges it as a change: the stored
+    # expiry moves by (now - old expiry + window), a few seconds to a window - never a whole epoch (no overflow).
+    for n, r, key, coll in used:
+        base = rule_id("rate", n * 10 + 5) - 5
+        exp = f"{coll}.__expire_{key}"
+        out.append(
+            f'SecRule {coll.upper()}:__expire_{key} "@lt %{{TIME_EPOCH}}" "id:{base + 7},phase:5,t:none,pass,nolog,'
+            f'setvar:{exp}=%{{TIME_EPOCH}},setvar:{exp}=+{int(r["window"])}"'
+        )
     # 3. count, answer, log once
     for n, r, key, coll in used:
         base = rule_id("rate", n * 10 + 5) - 5
@@ -374,8 +396,13 @@ def rate_rules(cfg: dict, sites: dict, removed: list | tuple = ()) -> list:
         out.append(f'    SecRule {VAR} "@gt {limit}" "t:none,chain"')
         out.append(f'    SecRule {VAR} "@lt {sentinel}" "t:none,setvar:{var}={sentinel}{ban}{retry}"')
         if block:  # repeats in the same episode: same answer, no log event (count rules: nothing to do)
+            # With a ban, each repeat re-arms it (a sliding ban): a request that was already in progress when the ban
+            # started stores its stale copy of the counter's expiry when it ends (ModSecurity merges only the values
+            # a request changed, expiries are written back as they were) and would cut the ban to the window's end.
+            # expirevar SETS the expiry - never a delta, so parallel repeats cannot add up to an overflow.
+            rearm = f",expirevar:{var}={hold}" if hold else ""
             out.append(f'SecRule {flag} "@eq 1" "id:{base + 4},phase:1,t:none,{act},nolog,noauditlog,chain"')
-            out.append(f'    SecRule {VAR} "@ge {sentinel}" "t:none,ctl:auditEngine=Off{retry}"')
+            out.append(f'    SecRule {VAR} "@ge {sentinel}" "t:none,ctl:auditEngine=Off{retry}{rearm}"')
     out.append("SecMarker MODSEC_WAF_RATE_END")
     return out
 

@@ -15,11 +15,13 @@ from openwaf import collector, config, engine, generator, paths, ratestate, rule
 PAIRMAX = 1008
 IPV6_KEY = "rl:" + "2001:0db8:1234:5678:9abc:def0:1234:5678"  # the longest REMOTE_ADDR (39 characters)
 DIGITS = "4294967295"  # every number at its widest (10 digits)
-WEBAPPID = "x" * 16  # __name of setsid / setuid records is "<SecWebAppId>_SESSION" / "_USER"
+WEBAPPID = "x" * 16  # __name of setrsc / setsid / setuid records: "<SecWebAppId>_RESOURCE" / "_SESSION" / "_USER"
 
 
 def builtins(collection: str, key: str) -> dict:
-    name = {"session": WEBAPPID + "_SESSION", "user": WEBAPPID + "_USER"}.get(collection, collection)
+    name = {"resource": WEBAPPID + "_RESOURCE", "session": WEBAPPID + "_SESSION", "user": WEBAPPID + "_USER"}.get(
+        collection, collection
+    )
     return {
         "__expire_KEY": DIGITS,
         "KEY": key,
@@ -94,8 +96,8 @@ def test_rules_spread_over_collections(sites, ctx):
     per = {c: sum(1 for r in cfg["rate_rules"] if r["collection"] == c) for c in rules.RATE_COLLECTIONS}
     assert max(per.values()) <= rules.RATE_RULES_PER_COLLECTION and sum(per.values()) == 25
     pre = generator.generate(cfg, sites, ctx)["pre.conf"]
-    assert pre.count("initcol:global=rl:%{REMOTE_ADDR}") == 1
-    assert "resource" not in pre  # no parallel-update merge in that collection
+    assert pre.count("setrsc:rl:%{REMOTE_ADDR}") == 1
+    assert "initcol:resource" not in pre and "initcol:global" not in pre  # no merge / the CRS default collections
     assert "setsid:rl:%{REMOTE_ADDR}" in pre and "setuid:rl:%{REMOTE_ADDR}" in pre
 
 
@@ -116,7 +118,7 @@ def test_existing_collections_are_kept():
     rs = [block_rule(i, collection="user") for i in range(3)] + [block_rule(i) for i in range(3, 6)]
     assert rules.normalize_rate_rules(rs) == []
     assert [r["collection"] for r in rs[:3]] == ["user"] * 3
-    assert {r["collection"] for r in rs[3:]} <= {"global", "session"}
+    assert {r["collection"] for r in rs[3:]} <= {"resource", "session"}
 
 
 def test_enabling_beyond_the_cap_is_refused():
@@ -139,26 +141,26 @@ def test_junk_never_breaks_load(tmp_path):
 
 def test_removed_counters_are_deleted_when_the_collection_opens(sites, ctx):
     cfg = config.defaults()
-    cfg["rate_rules"] = [block_rule(1, collection="global"), block_rule(2, collection="user")]
-    gone = [("global", "rlabcdef"), ("user", "rl123456"), ("session", "rlffffff"), ("user", "rl12345\n")]
-    gone.append(("global", rules.rate_key(cfg["rate_rules"][0])))  # live again: never deleted
+    cfg["rate_rules"] = [block_rule(1, collection="resource"), block_rule(2, collection="user")]
+    gone = [("resource", "rlabcdef"), ("user", "rl123456"), ("session", "rlffffff"), ("user", "rl12345\n")]
+    gone.append(("resource", rules.rate_key(cfg["rate_rules"][0])))  # live again: never deleted
     pre = generator.rate_rules(cfg, sites, gone)
-    init = {ln.split("id:")[1][:7]: ln for ln in pre if "initcol:" in ln or "setuid:" in ln or "setsid:" in ln}
-    assert "setvar:!global.rlabcdef,setvar:!global.__expire_rlabcdef" in init["4104004"]
+    init = {ln.split("id:")[1][:7]: ln for ln in pre if "setrsc:" in ln or "setuid:" in ln or "setsid:" in ln}
+    assert "setvar:!resource.rlabcdef,setvar:!resource.__expire_rlabcdef" in init["4104004"]
     assert "setvar:!user.rl123456,setvar:!user.__expire_rl123456" in init["4104006"]
     assert "rlffffff" not in "\n".join(pre)  # no session rule: the collection is not opened at all
     assert "rl12345\n" not in "\n".join(pre)
-    assert "!global." + rules.rate_key(cfg["rate_rules"][0]) not in init["4104004"]
+    assert "!resource." + rules.rate_key(cfg["rate_rules"][0]) not in init["4104004"]
 
 
 def test_long_ban_keeps_the_record():
     cfg = config.defaults()
-    cfg["rate_rules"] = [block_rule(1, collection="global"), block_rule(2, collection="user", penalty=600)]
+    cfg["rate_rules"] = [block_rule(1, collection="resource"), block_rule(2, collection="user", penalty=600)]
     pre = "\n".join(generator.rate_rules(cfg, {}))
-    assert 'SecRule GLOBAL:TIMEOUT "@lt 2592000" "t:none,setvar:global.TIMEOUT=2592000"' in pre
+    assert 'SecRule RESOURCE:TIMEOUT "@lt 2592000" "t:none,setvar:resource.TIMEOUT=2592000"' in pre
     assert "USER:TIMEOUT" not in pre  # a ban within the default record lifetime needs nothing
     lines = pre.splitlines()
-    timeout = next(i for i, ln in enumerate(lines) if "GLOBAL:TIMEOUT" in ln)
+    timeout = next(i for i, ln in enumerate(lines) if "RESOURCE:TIMEOUT" in ln)
     first = next(i for i, ln in enumerate(lines) if "Rate limit exceeded [Rule 1]" in ln)
     assert timeout < first  # before the deny, which ends the phase
 
@@ -166,7 +168,7 @@ def test_long_ban_keeps_the_record():
 def test_ratestate_lifetimes_and_bounds(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "STATE_DIR", str(tmp_path))
     now = 1_800_000_000
-    a = block_rule(1, collection="global")  # 30-day ban
+    a = block_rule(1, collection="resource")  # 30-day ban
     b = block_rule(2, collection="user", penalty=0, window=600)
     live = ratestate.live_keys({"rate_rules": [a, b]})
     ratestate.save(live, [])
@@ -180,7 +182,7 @@ def test_ratestate_lifetimes_and_bounds(monkeypatch, tmp_path):
     assert [e["key"] for e in later] == [rules.rate_key(a)]
     assert ratestate.update({"live": {}, "removed": removed}, live, now + 1000) == ([], 0)
     # bounded
-    many = {f"global:rl{i:06x}": 3600 for i in range(ratestate.MAX_ENTRIES + 50)}
+    many = {f"resource:rl{i:06x}": 3600 for i in range(ratestate.MAX_ENTRIES + 50)}
     kept, dropped = ratestate.update({"live": many, "removed": []}, {}, now)
     assert len(kept) == ratestate.MAX_ENTRIES and dropped == 50
     ratestate.save({}, kept, dropped)
@@ -193,7 +195,7 @@ def test_ratestate_load_is_total(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "STATE_DIR", str(tmp_path))
     f = tmp_path / "rate_removed.json"
     f.write_text(
-        '{"live": {"global:rlabcdef": NaN, "user:rl123456": 60, "user:rl12345\\n": 60, "ip:rlabcdef": 60},'
+        '{"live": {"resource:rlabcdef": NaN, "user:rl123456": 60, "user:rl12345\\n": 60, "ip:rlabcdef": 60},'
         ' "removed": [{"collection": "user", "key": "rlabcdef", "until": Infinity},'
         ' {"collection": "session", "key": "rl000001", "until": 5}, "x", {"collection": "user"}]}'
     )
@@ -207,7 +209,7 @@ def test_counter_files_are_cleared(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "DATA_DIR", str(tmp_path))
     d = tmp_path / "data"
     d.mkdir()
-    names = ["www-ip.pag", "www-global.dir", "www-default_SESSION.pag", "www-default_USER.dir", "www-resource.pag"]
+    names = ["www-ip.pag", "www-default_RESOURCE.dir", "www-default_SESSION.pag", "www-default_USER.dir", "www-resource.pag"]
     for n in names + ["www-other.pag"]:
         (d / n).write_text("")
     assert engine.clear_rate_counters() == 5
@@ -216,7 +218,7 @@ def test_counter_files_are_cleared(monkeypatch, tmp_path):
 
 LINE = (
     "[Fri Dec 18 16:35:55.477709 2026] [security2:error] [pid 1:tid 2] [client 203.0.113.9:4369] ModSecurity: "
-    'collection_store: Failed to write to DBM file "{}/data/www-global": Invalid argument [hostname "a.example"] '
+    'collection_store: Failed to write to DBM file "{}/data/www-default_RESOURCE": Invalid argument [hostname "a.example"] '
     '[uri "/x"] [unique_id "y"]\n'
 )
 
@@ -281,19 +283,19 @@ def test_store_scan_reads_everything_in_chunks_and_reports_what_it_skips(monkeyp
 
 def test_ban_never_ends_before_the_window():
     cfg = config.defaults()
-    cfg["rate_rules"] = [block_rule(1, collection="global", window=600, penalty=60)]
+    cfg["rate_rules"] = [block_rule(1, collection="resource", window=600, penalty=60)]
     pre = "\n".join(generator.rate_rules(cfg, {}))
     key = rules.rate_key(cfg["rate_rules"][0])
-    assert f"expirevar:global.{key}=600,setenv:MODSEC_WAF_RETRY=600" in pre
-    cfg["rate_rules"] = [block_rule(1, collection="global", window=60, penalty=900)]
+    assert f"expirevar:resource.{key}=600,setenv:MODSEC_WAF_RETRY=600" in pre
+    cfg["rate_rules"] = [block_rule(1, collection="resource", window=60, penalty=900)]
     key = rules.rate_key(cfg["rate_rules"][0])
-    assert f"expirevar:global.{key}=900,setenv:MODSEC_WAF_RETRY=900" in "\n".join(generator.rate_rules(cfg, {}))
+    assert f"expirevar:resource.{key}=900,setenv:MODSEC_WAF_RETRY=900" in "\n".join(generator.rate_rules(cfg, {}))
     assert ratestate.lifetime(block_rule(1, window=600, penalty=60)) == 600 + ratestate.MARGIN
 
 
 def test_sentinel_is_per_rule_and_close_to_the_limit():
     cfg = config.defaults()
-    cfg["rate_rules"] = [block_rule(1, collection="global", limit=20), block_rule(2, collection="user", limit=500)]
+    cfg["rate_rules"] = [block_rule(1, collection="resource", limit=20), block_rule(2, collection="user", limit=500)]
     pre = "\n".join(generator.rate_rules(cfg, {}))
     assert f"@ge {20 + generator.RATE_SENTINEL_GAP}" in pre and f"@ge {500 + generator.RATE_SENTINEL_GAP}" in pre
     assert (2**31 - 1) // generator.RATE_SENTINEL_GAP > 2000  # overlapping first hits needed to overflow a C int
@@ -320,7 +322,8 @@ def test_live_keys_follow_the_generator_placement():
     "body,warn",
     [
         ('SecAction "id:10,phase:1,pass,nolog,setsid:%{REQUEST_COOKIES.PHPSESSID}"', True),
-        ('SecAction "id:10,phase:1,pass,nolog,initcol:global=x"', True),
+        ('SecAction "id:10,phase:1,pass,nolog,setrsc:x"', True),
+        ('SecAction "id:10,phase:1,pass,nolog,initcol:resource=x"', True),
         ('SecAction "id:10,phase:1,pass,nolog,setuid:%{ARGS.u}"', True),
         ('SecAction "id:10,phase:1,pass,nolog,initcol:ip=%{REMOTE_ADDR}"', False),
     ],
@@ -330,3 +333,42 @@ def test_custom_rules_using_the_rate_collections_get_a_warning(body, warn):
 
     assert validate.check_custom_rules(body) is None
     assert bool(validate.custom_rules_warning(body)) == warn
+
+
+def test_ban_is_re_armed_by_repeats_never_added_to():
+    cfg = config.defaults()
+    cfg["rate_rules"] = [
+        block_rule(1, collection="resource", window=60, penalty=900),
+        block_rule(2, collection="user", penalty=0),
+    ]
+    pre = generator.rate_rules(cfg, {})
+    k1, k2 = rules.rate_key(cfg["rate_rules"][0]), rules.rate_key(cfg["rate_rules"][1])
+    repeat1 = next(ln for ln in pre if f"RESOURCE:{k1.upper()}" in ln and "@ge" in ln)
+    assert repeat1.endswith(f'expirevar:resource.{k1}=900"')  # sliding ban, set (not a delta)
+    repeat2 = next(ln for ln in pre if f"USER:{k2.upper()}" in ln and "@ge" in ln)
+    assert "expirevar" not in repeat2  # no ban: blocked until the window ends, never extended
+    # expiries: no setvar on an __expire_ variable except the deletes of removed counters and the stale-expiry reset
+    # (phase 5: a delta of at most a window plus the request's duration)
+    assert not [ln for ln in pre if re.search(r"setvar:(?!!)\w+\.__expire_", ln) and "phase:5" not in ln]
+
+
+def test_every_existing_counter_is_touched_so_it_merges():
+    # a request stores its whole copy of a record; counters it only loaded would be written back as they were
+    cfg = config.defaults()
+    cfg["rate_rules"] = [block_rule(i, collection=c) for i, c in enumerate(["resource", "resource", "session", "user"])]
+    pre = generator.rate_rules(cfg, {})
+    for r in cfg["rate_rules"]:
+        c, k = r["collection"], rules.rate_key(r)
+        assert any(
+            ln.startswith(f'SecRule &{c.upper()}:{k.upper()} "@eq 1"') and ln.endswith(f'setvar:{c}.{k}=+0"') for ln in pre
+        )
+
+
+def test_a_stale_expiry_is_reset_before_the_record_is_stored():
+    cfg = config.defaults()
+    cfg["rate_rules"] = [block_rule(1, collection="user", window=300, penalty=0)]
+    pre = generator.rate_rules(cfg, {})
+    k = rules.rate_key(cfg["rate_rules"][0])
+    line = next(ln for ln in pre if "phase:5" in ln)
+    assert line.startswith(f'SecRule USER:__expire_{k} "@lt %{{TIME_EPOCH}}"')
+    assert line.endswith(f'setvar:user.__expire_{k}=%{{TIME_EPOCH}},setvar:user.__expire_{k}=+300"')

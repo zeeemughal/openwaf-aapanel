@@ -338,9 +338,14 @@ counted at all. So each enabled rule keeps one counter, the rules are spread ove
 each, checked against the worst case: a full IPv6 address and the largest values), and the counters of a deleted or
 disabled rule are removed from a client's record until they would have expired. Should a record still fail to save,
 the Rate limiting page says so (from Apache's error logs); *Reset all counters* clears it. The stores are ModSecurity's
-`global`, `session` and `user` collections (keyed `rl:<client IP>`), whose parallel updates ModSecurity merges -
-custom rules should not use `initcol:global`, `setsid` or `setuid` (the panel warns). A ban lasts at least as long as
-the window. Changing a rule's action, limit, window or ban starts its counters afresh.
+`resource` (via `setrsc`), `session` and `user` collections (keyed `rl:<client IP>`), whose parallel updates ModSecurity merges -
+custom rules should not use `setrsc` / `initcol:resource`, `setsid` or `setuid` (the panel warns). A ban lasts at least as long as
+the window, and is extended while the client keeps sending (each blocked request starts it again). One limitation of
+ModSecurity 2: a request that was already in progress when the ban started writes back its own copy of the ban's
+expiry when it ends, so a client that then stays silent can be released at the end of the window instead of the end
+of the ban. Counting itself holds under parallel and slow requests: requests counted at the same time all count, and
+a request still in progress (even from an earlier window, or for another rule) never undoes a count or ends a block
+before its window ends. Changing a rule's action, limit, window or ban starts its counters afresh.
 
 ## How it works
 

@@ -14,11 +14,12 @@ MAX_RATE_RULES = 50  # stored (enabled or not)
 # Each enabled rule keeps one counter (+ its __expire_ variable) in the record of its collection, so the rules are spread
 # over three collections, at most RATE_RULES_PER_COLLECTION each (worst case measured and checked by
 # tests/test_rate_records.py: full-length IPv6 key, 10-digit values). Only collections whose parallel updates
-# ModSecurity merges (it records the original values under the collection's own name): global, session, user - NOT
-# resource (initcol:resource is recorded as "resource" but its setvar originals as "<webappid>_resource", so the last
-# writer wins and parallel requests are counted once). tools/ci/e2e.sh checks the merge per collection. `ip` is left
-# to the OWASP CRS default collections and to records of OpenWAF <= 1.7.
-RATE_COLLECTIONS = ("global", "session", "user")
+# ModSecurity merges - it records a variable's original value under the collection's name and merges only when the
+# names match: setrsc (default_RESOURCE), setsid (default_SESSION), setuid (default_USER); NOT initcol:resource
+# (named "resource", originals recorded as "<webappid>_resource": the last writer wins). tools/ci/e2e.sh checks the
+# merge per collection. `ip` / `global` also merge but are the OWASP CRS default collections (901320, plugins): their
+# variables would land in the plugin's per-client records.
+RATE_COLLECTIONS = ("resource", "session", "user")
 RATE_RULES_PER_COLLECTION = 10
 MAX_ENABLED_RATE_RULES = RATE_RULES_PER_COLLECTION * len(RATE_COLLECTIONS)
 MAX_ACCESS_RULES = 199
