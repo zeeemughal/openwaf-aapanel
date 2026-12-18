@@ -28,7 +28,7 @@ sys.path.insert(0, _HERE)
 # names are known to readers and linters; None until the first _bind().
 VERSION = CATEGORIES = None
 anon = collector = config = countries = engine = exempt = geo = panel = paths = preview = rules = stats = tuning = None
-watchdog = V = util = None
+watchdog = ratestate = V = util = None
 arg = err = norm_ip = ok = to_bool = to_int = None
 
 
@@ -52,7 +52,7 @@ def _bind():
             del sys.modules[name]
     import openwaf
     from openwaf import anon, collector, config, countries, engine, exempt, geo, panel, paths, preview, rules, stats
-    from openwaf import tuning, watchdog
+    from openwaf import ratestate, tuning, watchdog
     from openwaf import validate
     from openwaf import util
 
@@ -68,6 +68,7 @@ def _bind():
         rules=rules,
         stats=stats,
         watchdog=watchdog,
+        ratestate=ratestate,
         countries=countries,
         anon=anon,
         preview=preview,
@@ -578,6 +579,10 @@ class modsec_waf_main:
             recent = []
         return {
             "rules": cfg["rate_rules"],
+            "notice": cfg.get("rate_notice") or [],
+            "store_errors": watchdog.rate_store_errors(),
+            "removed_dropped": ratestate.dropped(),
+            "max_enabled": rules.MAX_ENABLED_RATE_RULES,
             "recent": recent,
             "sites": sorted(self._sites()),
             "windows": list(V.RATE_WINDOWS),
@@ -623,7 +628,16 @@ class modsec_waf_main:
             "penalty": 0 if action == "count" else to_int(arg(args, "penalty", 0), 0, 0, 86400 * 30),
             "status": to_int(arg(args, "status", 429), 429, 400, 599),
         }
-        e = rules.upsert(cfg["rate_rules"], rule, rules.MAX_RATE_RULES, "rate rules")
+        for _ in range(20):  # a new rule: an id whose counter key no other rule has
+            if rid or not any(rules.rate_key(r) == rules.rate_key(rule) for r in cfg["rate_rules"]):
+                break
+            rule["id"] = panel.random_id()
+        old = next((r for r in cfg["rate_rules"] if r["id"] == rule["id"]), None)
+        if old and old.get("collection"):
+            rule["collection"] = old["collection"]  # keep its counters where they are
+        e = rules.place_rate_rule(cfg["rate_rules"] + ([] if old else [rule]), rule) or rules.upsert(
+            cfg["rate_rules"], rule, rules.MAX_RATE_RULES, "rate rules"
+        )
         if e:
             return err(e)
         return self._save_apply(cfg, f"Rate rule '{name}' saved")
@@ -640,12 +654,23 @@ class modsec_waf_main:
         r = rules.toggle_rule(cfg["rate_rules"], arg(args, "rule_id", ""), to_bool(arg(args, "enabled", "0")))
         if not r:
             return err("Rule not found")
+        e = rules.place_rate_rule(cfg["rate_rules"], r)
+        if e:
+            return err(e)
         return self._save_apply(cfg, "Rate rule '{}' {}".format(r["name"], "enabled" if r["enabled"] else "disabled"))
 
     def clear_cc_bans(self, args):
         engine.clear_rate_counters()
+        watchdog.clear_rate_store_errors()
         panel.write_log("Rate limit counters reset")
         return ok("All rate-limit counters and bans reset")
+
+    @_locked
+    def clear_rate_notice(self, args):
+        cfg = config.load()
+        cfg["rate_notice"] = []
+        config.save(cfg)
+        return ok("Dismissed")
 
     # ------------------------------------------------------------------ access rules (IP rules per site / path)
     def get_access_rules(self, args):
@@ -923,7 +948,8 @@ class modsec_waf_main:
                 f.write(old)
             engine.apply(config.load())
             return r
-        return ok("Custom rules saved and Apache reloaded")
+        warning = V.custom_rules_warning(body)
+        return ok("Custom rules saved and Apache reloaded" + (". " + warning if warning else ""))
 
     # ------------------------------------------------------------------ logs
     def get_overview(self, args):

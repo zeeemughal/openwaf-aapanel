@@ -248,6 +248,15 @@ if [ "$(tr ' ' '\n' <<<"$codes" | grep -c 200)" = "10" ]; then echo "PASS  rate 
 check "rate limit blocks (429)"        429 -H 'Host: site-a.test' "http://127.0.0.1/rl/"
 headers=$(curl -s -D - -o /dev/null -H 'Host: site-a.test' http://127.0.0.1/rl/)
 if grep -qi '^Retry-After: 60' <<<"$headers"; then echo "PASS  Retry-After header"; else echo "FAIL  Retry-After header"; fail=1; fi
+# 30 enabled rate rules on one path (25 count + 1 block with a 30-day ban + the others): limited after 10, and no client
+# record too large to be stored
+codes=""; for _ in $(seq 1 12); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' --interface 127.0.0.21 -H 'Host: site-a.test' http://127.0.0.1/rlmany/)"; done
+case "$codes" in *" 404 429 429") echo "PASS  30 rate rules: limited after 10";; *) echo "FAIL  30 rate rules:$codes"; fail=1;; esac
+headers=$(curl -s -D - -o /dev/null --interface 127.0.0.21 -H 'Host: site-a.test' http://127.0.0.1/rlmany/)
+if grep -qi '^Retry-After: 2592000' <<<"$headers"; then echo "PASS  30 rate rules: ban"; else echo "FAIL  30 rate rules: ban"; fail=1; fi
+if sudo grep -q 'collection_store: Failed' /var/log/apache2/error.log; then
+    echo "FAIL  rate-limit record not stored: $(sudo grep -c 'collection_store: Failed' /var/log/apache2/error.log)"; fail=1
+else echo "PASS  every rate-limit record stored"; fi
 
 # request body limits (Reject, never ProcessPartial): an attack after >1 MB of urlencoded padding must not slip through
 T=$(mktemp -d)
@@ -445,6 +454,105 @@ if bad:
     print("FAIL  malformed bodies:", bad, ev); sys.exit(1)
 print("PASS  malformed bodies: 400 / passed on and logged / attack kept with an app 500 / no forged metadata")
 PY
+echo "::endgroup::"
+
+echo "::group::rate limits under parallel requests (every counter store merges parallel updates)"
+# One block rule per counter store (limit 30): 30 requests counted in parallel must count 30 - the 31st is limited.
+# A collection that does not merge (initcol:resource) would count them once. Then a slow request that started before a ban must not
+# reset it, and a ban shorter than the window must not end the block before the window.
+sudo OPENWAF_NO_PANEL=1 python3 - <<PY
+import sys
+sys.path.insert(0, "$ROOT/modsec_waf"); sys.path.insert(0, "$ROOT/tools/ci")
+import render
+from openwaf import config
+def rule(rid, path, coll, limit, window, penalty):
+    return dict(config.DEFAULT_RATE_RULE, id=rid, name="Par " + rid, enabled=True, path=path, match="prefix",
+                count_static=True, limit=limit, window=window, action="block", penalty=penalty, collection=coll)
+cfg = render.scenario()
+cfg["rate_rules"] = [rule("pr", "/rlp/resource/", "resource", 30, 600, 0), rule("ps", "/rlp/session/", "session", 30, 600, 0),
+                     rule("pu", "/rlp/user/", "user", 30, 600, 0), rule("sl", "/rlp/slow/", "resource", 10, 20, 300),
+                     rule("bn", "/rlp/ban/", "user", 10, 60, 5), rule("fh", "/rlp/firsthits/", "resource", 5, 10, 40),
+                     rule("sd", "/rlp/sliding/", "session", 5, 10, 12), rule("ta", "/rlp/two/a/", "resource", 1000, 600, 0),
+                     rule("tb", "/rlp/two/b/", "resource", 10, 60, 0), rule("swr", "/rlp/slowwin/resource/", "resource", 5, 10, 0),
+                     rule("sws", "/rlp/slowwin/session/", "session", 5, 10, 0), rule("swu", "/rlp/slowwin/user/", "user", 5, 10, 0),
+                     rule("sn", "/rlp/slownew/", "user", 5, 20, 0)]
+render.write(cfg)
+PY
+sudo apache2ctl -t && sudo systemctl restart apache2
+RP="python3 $ROOT/tools/ci/rate_parallel.py"
+for coll in resource session user; do
+    $RP parallel 127.0.0.41 "/rlp/$coll/" 30 >/dev/null
+    check "rate limit: 30 parallel requests count 30 ($coll)" 429 --interface 127.0.0.41 -H 'Host: site-a.test' "http://127.0.0.1/rlp/$coll/"
+done
+$RP slow 127.0.0.42 /rlp/slow/ 6 >/dev/null & slowpid=$!
+sleep 1
+codes=""; for _ in $(seq 1 10); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' --interface 127.0.0.42 -H 'Host: site-a.test' http://127.0.0.1/rlp/slow/)"; done
+wait $slowpid
+# the 10 GETs are stored at 10; the slow request (counted in phase 1, stored when it ends) adds its 1 on top - a
+# collection without merging would store its stale snapshot (1) instead, and the next request would pass
+case "$codes" in *429*) echo "FAIL  rate limit: limited before the slow request was stored:$codes"; fail=1;; *) echo "PASS  rate limit: 10 requests next to a slow one";; esac
+check "rate limit: a slow request does not reset the counter" 429 --interface 127.0.0.42 -H 'Host: site-a.test' "http://127.0.0.1/rlp/slow/"
+for _ in $(seq 1 11); do curl -s -o /dev/null --interface 127.0.0.43 -H 'Host: site-a.test' http://127.0.0.1/rlp/ban/; done
+sleep 8
+check "rate limit: a 5 s ban lasts the 60 s window" 429 --interface 127.0.0.43 -H 'Host: site-a.test' "http://127.0.0.1/rlp/ban/"
+# 300 first hits at once (the counter at the limit, then 300 requests counted in parallel): the ban (40 s) outlives the
+# 10 s window - parallel first hits never add up to an overflow of the counter or its expiry
+for _ in $(seq 1 5); do curl -s -o /dev/null --interface 127.0.0.44 -H 'Host: site-a.test' http://127.0.0.1/rlp/firsthits/; done
+codes=$($RP parallel 127.0.0.44 /rlp/firsthits/ 300)
+case "$codes" in *404*|*200*) echo "FAIL  rate limit: parallel first hits let requests through: $(tr ' ' '\n' <<<"$codes" | sort | uniq -c | tr '\n' ' ')"; fail=1;; *) echo "PASS  rate limit: 300 parallel first hits all limited";; esac
+sleep 13
+check "rate limit: the ban outlives the window after 300 parallel first hits" 429 --interface 127.0.0.44 -H 'Host: site-a.test' "http://127.0.0.1/rlp/firsthits/"
+# sliding ban: a client that keeps sending stays banned beyond the ban length (12 s); once silent it is released
+for _ in $(seq 1 6); do curl -s -o /dev/null --interface 127.0.0.45 -H 'Host: site-a.test' http://127.0.0.1/rlp/sliding/; done
+codes=""; for _ in 1 2 3 4; do sleep 5; codes="$codes $(curl -s -o /dev/null -w '%{http_code}' --interface 127.0.0.45 -H 'Host: site-a.test' http://127.0.0.1/rlp/sliding/)"; done
+case "$codes" in " 429 429 429 429") echo "PASS  rate limit: a ban is extended while the client keeps sending (20 s > 12 s)";; *) echo "FAIL  rate limit: sliding ban:$codes"; fail=1;; esac
+sleep 14
+check "rate limit: a silent client is released after the ban" 404 --interface 127.0.0.45 -H 'Host: site-a.test' "http://127.0.0.1/rlp/sliding/"
+# two rules in one store: requests in scope of rule A only, in flight while rule B trips, must not undo B's count/block
+B2=(--interface 127.0.0.46 -H 'Host: site-a.test')
+curl -s -o /dev/null "${B2[@]}" http://127.0.0.1/rlp/two/b/
+$RP parallel 127.0.0.46 /rlp/two/a/ 20 4 >/dev/null & ap=$!
+sleep 1
+codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' "${B2[@]}" http://127.0.0.1/rlp/two/b/)"; done
+wait $ap
+case "$codes" in *" 429 429") echo "PASS  rate limit: rule B limited next to rule A traffic";; *) echo "FAIL  rate limit: rule B next to A:$codes"; fail=1;; esac
+check "rate limit: rule B stays limited after rule A's requests end" 429 "${B2[@]}" "http://127.0.0.1/rlp/two/b/"
+# the same, but rule B's counter does not exist yet when rule A's requests load the record (they must not drop it)
+B3=(--interface 127.0.0.49 -H 'Host: site-a.test')
+$RP parallel 127.0.0.49 /rlp/two/a/ 20 4 >/dev/null & ap=$!
+sleep 1
+codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' "${B3[@]}" http://127.0.0.1/rlp/two/b/)"; done
+wait $ap
+case "$codes" in *" 429") echo "PASS  rate limit: rule B (new counter) limited next to rule A traffic";; *) echo "FAIL  rate limit: rule B (new) next to A:$codes"; fail=1;; esac
+check "rate limit: rule B's new counter survives rule A's requests" 429 "${B3[@]}" "http://127.0.0.1/rlp/two/b/"
+# a slow request held open from the PREVIOUS window ends after the limit tripped in the new window: still limited
+# (one rule in each store, run side by side)
+declare -A SWIP=([resource]=127.0.0.47 [session]=127.0.0.50 [user]=127.0.0.51)
+swpids=()
+for coll in resource session user; do
+    curl -s -o /dev/null --interface "${SWIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/slowwin/$coll/"
+    $RP slow "${SWIP[$coll]}" "/rlp/slowwin/$coll/" 14 >/dev/null & swpids+=($!)
+done
+sleep 11
+declare -A SWCODES
+for coll in resource session user; do
+    c=""; for _ in $(seq 1 6); do c="$c $(curl -s -o /dev/null -w '%{http_code}' --interface "${SWIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/slowwin/$coll/")"; done
+    SWCODES[$coll]=$c
+done
+wait "${swpids[@]}"
+for coll in resource session user; do
+    case "${SWCODES[$coll]}" in *429) echo "PASS  rate limit: limited in the new window ($coll)";; *) echo "FAIL  rate limit: new window ($coll):${SWCODES[$coll]}"; fail=1;; esac
+    check "rate limit: a slow request from the previous window does not end the block ($coll)" 429 \
+        --interface "${SWIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/slowwin/$coll/"
+done
+# a slow request started before the counter existed ends after the limit tripped: still limited until the window ends
+N2=(--interface 127.0.0.48 -H 'Host: site-a.test')
+$RP slow 127.0.0.48 /rlp/slownew/ 5 >/dev/null & slowpid=$!
+sleep 1
+codes=""; for _ in $(seq 1 6); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' "${N2[@]}" http://127.0.0.1/rlp/slownew/)"; done
+wait $slowpid
+check "rate limit: a slow request from before the counter does not end the block" 429 "${N2[@]}" "http://127.0.0.1/rlp/slownew/"
+if sudo grep -q 'collection_store: Failed' /var/log/apache2/error.log; then echo "FAIL  rate-limit record not stored"; fail=1; fi
 echo "::endgroup::"
 sudo tail -5 /var/log/apache2/error.log || true
 exit $fail

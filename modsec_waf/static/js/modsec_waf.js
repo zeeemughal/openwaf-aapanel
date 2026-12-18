@@ -1503,11 +1503,37 @@
                 + 'By default a client that goes over the limit is blocked <b>only until the window ends</b>, then it is allowed again '
                 + 'automatically '
                 + '(the same behaviour as AWS WAF rate-based rules). Add a <b>ban</b> only for brute-force targets such as login pages. '
+                + tip('A ban lasts at least until the window ends and is extended while the client keeps sending (each blocked request '
+                    + 'starts it again). A request that was already in progress when the ban started can shorten the ban of a client '
+                    + 'that then stays silent, down to the end of the window (a ModSecurity 2 limitation). A request still in progress when '
+                    + 'a window ends extends the window by one window, and these add up (a shared IP with long-polling or streaming '
+                    + 'clients can stay limited longer).') + ' '
                 + 'Use <b>Count</b> to try a rule safely: it logs clients that would be limited without blocking them. '
                 + '<br><span class="mw-help mw-m0">Counting is approximate (fixed windows; a few % over the limit can pass under heavy '
                 + 'parallel load). '
-                + 'Visitors behind one shared IP (office, mobile carrier, CDN) count as one client.</span></div>'
-                + '<div class="mw-bar"><span class="mw-btn pri" id="mw-rl-add">Add rule</span><span class="mw-btn" id="mw-rl-login">Add '
+                + 'Visitors behind one shared IP (office, mobile carrier, CDN) count as one client. At most ' + esc(d.max_enabled)
+                + ' rules can be enabled at the same time.</span></div>';
+            if ((d.notice || []).length) {
+                h += '<div class="mw-alert warn mw-lh17"><b>Some rate rules were disabled by the upgrade</b> (each client\'s counters '
+                    + 'must fit in a fixed-size record):<br>' + d.notice.map(esc).join('<br>')
+                    + ' <span class="mw-btn sm" id="mw-rl-notice-ok">Dismiss</span></div>';
+            }
+            if (d.store_errors) {
+                h += '<div class="mw-alert warn mw-lh17">'
+                    + (d.store_errors.count ? '<b>Rate-limit counters could not be saved or read ' + num(d.store_errors.count)
+                        + ' times</b> (last ' + esc(new Date(d.store_errors.last * 1000).toLocaleString()) + '): the clients concerned '
+                        + 'were not counted. This can follow many rule changes in a short time. ' : '')
+                    + (d.store_errors.skipped_bytes ? '<b>' + num(Math.round(d.store_errors.skipped_bytes / 1048576)) + ' MB of '
+                        + 'Apache error log arrived too fast to be checked</b> for such errors. ' : '')
+                    + 'Click <b>Reset all counters</b> to start every client from zero and clear this warning.</div>';
+            }
+            if (d.removed_dropped) {
+                h += '<div class="mw-alert warn mw-lh17"><b>Many rate rules were changed or removed recently</b> ('
+                    + esc(new Date(d.removed_dropped.time * 1000).toLocaleString()) + '): the old counters of '
+                    + num(d.removed_dropped.count) + ' of them are no longer removed from clients\' records and expire by '
+                    + 'themselves. If rate limits stop working for some clients, click <b>Reset all counters</b>.</div>';
+            }
+            h += '<div class="mw-bar"><span class="mw-btn pri" id="mw-rl-add">Add rule</span><span class="mw-btn" id="mw-rl-login">Add '
                 + 'login protection</span>'
                 + '<span class="mw-btn" id="mw-rl-api">Add API limit</span><span class="mw-grow"></span>'
                 + '<span class="mw-btn" id="mw-rl-reset">Reset all counters</span><span class="mw-btn" id="mw-rl-logs">View rate-limit '
@@ -1554,6 +1580,7 @@
                     function () { api('del_rate_rule', { rule_id: r.id }, function (x) { done(x, ccPage); }); });
             });
             $('#mw-rl-add').on('click', function () { rateForm(null, d); });
+            $('#mw-rl-notice-ok').on('click', function () { api('clear_rate_notice', {}, function (r) { done(r, ccPage); }); });
             $('#mw-rl-login').on('click', function () {
                 rateForm({ name: 'Login brute force', enabled: true, site: '',
                     path: '^/(?:wp-login\\.php|xmlrpc\\.php|.*log-?in.*|.*sign-?in.*)', match: 'regex',
@@ -1712,7 +1739,8 @@
                 + 'bot\',tag:\'modsec_waf/custom\'"\n';
             var h = '<div class="mw-title">Custom rules</div>'
                 + '<div class="mw-help">Your own ModSecurity rules, loaded after the Core Rule Set. Use rule ids 1-99999 or '
-                + '1000000-3999999. '
+                + '1000000-3999999. Do not use <code>setrsc</code> / <code>initcol:resource</code>, <code>setsid</code> or <code>setuid</code>: the '
+                + 'rate limits keep their per-client counters there (a collection is opened once per request). '
                 + 'The configuration is tested with <code>httpd -t</code> before it is applied; if the test fails nothing changes.</div>'
                 + '<textarea class="mw-text" id="mw-cust" rows="24" spellcheck="false">' + esc(cfg.custom_rules || sample) + '</textarea>'
                 + '<div class="mw-bar mw-mt10"><span class="mw-btn pri" id="mw-cust-save">Test &amp; save</span>'

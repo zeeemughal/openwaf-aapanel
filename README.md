@@ -332,6 +332,23 @@ clients get `429` with a `Retry-After` header; one log event per client and epis
 Counting is approximate: under heavy parallel load a few percent over the limit can get through (ModSecurity 2's
 shared counters). Visitors behind one shared IP (offices, mobile carriers) count as one client.
 
+Up to 50 rules can be stored and **30 enabled at the same time**. ModSecurity keeps a client's counters in records of
+a fixed maximum size (about 1 KB); a record that grows beyond it is silently not saved, and the client is then not
+counted at all. So each enabled rule keeps one counter, the rules are spread over three counter stores (at most 10
+each, checked against the worst case: a full IPv6 address and the largest values), and the counters of a deleted or
+disabled rule are removed from a client's record until they would have expired. Should a record still fail to save,
+the Rate limiting page says so (from Apache's error logs); *Reset all counters* clears it. The stores are ModSecurity's
+`resource` (via `setrsc`), `session` and `user` collections (keyed `rl:<client IP>`), whose parallel updates ModSecurity merges -
+custom rules should not use `setrsc` / `initcol:resource`, `setsid` or `setuid` (the panel warns). A ban lasts at least as long as
+the window, and is extended while the client keeps sending (each blocked request starts it again). One limitation of
+ModSecurity 2: a request that was already in progress when the ban started writes back its own copy of the ban's
+expiry when it ends, so a client that then stays silent can be released at the end of the window instead of the end
+of the ban. Counting itself holds under parallel and slow requests: requests counted at the same time all count, and
+a request still in progress (even from an earlier window, or for another rule) never undoes a count or ends a block
+before its window ends. Each request still in progress when a window ends extends the current window by one window
+(plus the time since the old window ended), and several such requests add up - stricter, never looser, but a shared
+IP whose clients keep long-polling or streaming requests open can be limited for longer than one window. Changing a rule's action, limit, window or ban starts its counters afresh.
+
 ## How it works
 
 ```

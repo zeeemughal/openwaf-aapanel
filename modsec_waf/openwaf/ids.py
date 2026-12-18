@@ -27,7 +27,7 @@ RANGES = {
     "site_mode": IdRange(4101500, 4101501, 4101999, "per-site mode / paranoia / threshold"),
     "url_allow": IdRange(4102000, 4102001, 4102999, "URL allowlist entries"),
     "exclusions": IdRange(4103000, 4103001, 4103999, "site / URL scoped exclusions"),
-    "rate": IdRange(4104000, 4104001, 4104999, "rate limiting (4104001-003 shared, then 10 ids per rule)"),
+    "rate": IdRange(4104000, 4104001, 4104999, "rate limiting (4104002-006 shared, then 10 ids per rule)"),
     "country_exempt": IdRange(4105000, 4105001, 4105099, "country: exempt paths (network_exempt_paths)"),
     "country_sites": IdRange(4105000, 4105100, 4105589, "sites with their own country rule (selectors)"),
     "country_skip": IdRange(4105000, 4105590, 4105590, "country: skip the global rule for those sites"),

@@ -3,7 +3,7 @@ import re
 
 import pytest
 
-from openwaf import config, generator, ids
+from openwaf import config, generator, ids, rules
 from modsec_lint import lint
 
 
@@ -172,12 +172,15 @@ def test_exclusions(sites, ctx):
 def test_rate_rules(sites, ctx):
     pre = generator.generate(full_cfg(), sites, ctx)["pre.conf"]
     assert pre.count("Rate limit exceeded [") == 3  # disabled rule not generated
-    assert "expirevar:ip.rllogin1_ban=900" in pre and "setenv:MODSEC_WAF_RETRY=900" in pre
+    by_id = {r["id"]: r for r in full_cfg()["rate_rules"]}
+    login, api = rules.rate_key(by_id["login1"]), rules.rate_key(by_id["api2"])
+    assert re.search(rf"expirevar:\w+\.{login}=900,setenv:MODSEC_WAF_RETRY=900", pre)  # the ban
     assert "@within POST" in pre
     assert "ctl:auditEngine=Off" in pre  # repeat hits are not audit-logged
     count_rule = [ln for ln in pre.splitlines() if "Rate limit exceeded [API (count)]" in ln][0]
     assert ",pass," in count_rule and "deny" not in count_rule
-    assert "rlapi2_ban" not in pre  # count rules never ban
+    assert not re.search(rf"expirevar:\w+\.{api}=(?!60\b)", pre)  # count rules never ban
+    assert "initcol:ip=" not in pre and "IP:" not in pre  # the 1.7 shared record is not used any more
 
 
 def test_escaping_of_hostile_values(sites, ctx):
@@ -295,7 +298,8 @@ def test_rate_static_skip_only_for_get_head_without_path_info(sites, ctx):
     assert '"@rx ^(?:GET|HEAD)$"' in lines[k]
     assert generator.STATIC_RX in lines[k + 1] and generator.SCRIPT_SEGMENT_RX in lines[k + 2]
     assert "setvar:tx.modsec_waf_static=1" in lines[k + 2]  # side effect on the last link
-    login = [ln for ln in lines if "setvar:tx.rllogin1=1" in ln][0]
+    key = rules.rate_key(next(r for r in full_cfg()["rate_rules"] if r["id"] == "login1"))
+    login = [ln for ln in lines if f"setvar:tx.{key}=1" in ln][0]
     assert 'TX:MODSEC_WAF_STATIC "!@eq 1"' in login
     script = re.compile(generator.SCRIPT_SEGMENT_RX)
     static = re.compile(generator.STATIC_RX)
@@ -326,8 +330,8 @@ def test_rule_id_ranges():
 
 def test_too_many_rules_is_an_error_not_silent_truncation(sites, ctx):
     cfg = config.defaults()
-    cfg["rate_rules"] = [dict(config.DEFAULT_RATE_RULE, id=f"r{i}", name=f"R{i}", enabled=True) for i in range(51)]
-    with pytest.raises(ValueError, match="50 rate rules"):
+    cfg["rate_rules"] = [dict(config.DEFAULT_RATE_RULE, id=f"r{i}", name=f"R{i}", enabled=True) for i in range(31)]
+    with pytest.raises(ValueError, match="30 rate rules"):
         generator.generate(cfg, sites, ctx)
     cfg = config.defaults()
     cfg["access_rules"] = [

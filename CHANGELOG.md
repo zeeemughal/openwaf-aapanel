@@ -25,6 +25,30 @@ All notable changes to this project are documented here. The format follows
   check says what to do (install `ca-certificates`, or add an HTTPS-inspecting proxy's root certificate; a host name
   mismatch has its own message) - in Settings for the country database (both sources) and, new, on the VPN &
   Datacenter page for each network list whose last download failed.
+- **Rate limits could silently stop counting a client.** All rate rules shared one ModSecurity record per client IP,
+  and each rule added up to three counters to it. With many rules matching the same traffic - or after rules were
+  replaced, because the counters of removed rules stayed until they expired - the record grew beyond ModSecurity's
+  size limit and was no longer saved, so the client was not limited at all (only Apache's error log said so).
+  Now each enabled rule keeps a single counter, the rules are spread over three counter stores (ModSecurity's
+  `resource` (via `setrsc`), `session` and `user` collections, which merge parallel updates; at most 10 rules each; the worst case is
+  covered by a test), and the counters of deleted or disabled rules are removed from clients'
+  records until they would have expired. Bans longer than an hour keep the client's record alive for the whole ban.
+  A record that still cannot be saved is reported on the Rate limiting page (the watchdog reads Apache's error logs).
+
+### Changed
+- At most **30 rate rules can be enabled** at the same time (50 can still be stored). On upgrade, rules beyond 30
+  are disabled - never deleted - and listed on the Rate limiting page.
+- Upgrading resets all rate-limit counters and lifts current bans once (the counters moved to new records).
+- Changing a rate rule's action, limit, window or ban starts its counters afresh (an old ban never carries over).
+- A rate-limit ban lasts at least until the window ends and is extended while the client keeps sending (each blocked
+  request starts it again). A request that was already in progress when the ban started can shorten the ban of a
+  client that then stays silent, down to the end of the window (ModSecurity writes back that request's copy of the
+  expiry). Requests in progress (parallel, slow, from an earlier window or for another rule) never undo a count or end
+  a block early. Each request still in progress when a window ends extends the window by one window (plus the time
+  since the old window ended), and these add up - a shared IP with long-polling or streaming clients can stay limited
+  longer.
+- Custom rules that use `setrsc` / `initcol:resource`, `setsid` or `setuid` get a warning when saved: the rate limits use these
+  collections.
 
 ### Added
 - **Multipart file parts with an empty file name that carry data are logged** (rule 4100133, *Protocol violation*,

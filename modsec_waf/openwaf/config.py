@@ -12,6 +12,7 @@ import shutil
 import time
 
 from . import paths
+from .rules import normalize_rate_rules
 from .exempt import DEFAULT as DEFAULT_EXEMPT_PATHS
 from .exempt import check_one as check_exempt_path
 from .util import FileLock, LockTimeout, norm_path, to_int, write_json_atomic
@@ -123,6 +124,7 @@ DEFAULTS = {
     "country_sites": {},  # per-site country settings, see countries.py
     "url_allow": [],
     "rate_rules": [DEFAULT_RATE_RULE],
+    "rate_notice": [],  # rate rules the upgrade had to disable (shown on the Rate limiting page until dismissed)
     "exclusions": [],
     "access_rules": [],  # IP rules per site / path, see generator.access_rules
     "monitor_until": 0,  # global Monitor mode switches to Protection at this time (0 = never)
@@ -196,6 +198,7 @@ def migrate(cfg: dict, user: dict | None) -> bool:
     list when direct-IP blocking is on (otherwise IP certificates would stop renewing). Entries the panel would refuse
     now (e.g. "/", which would switch off the network and bare-IP rules site-wide) are dropped, logged and listed in
     exempt_paths_dropped (shown in the panel until the list is saved again).
+    v1.7 -> v1.8: each enabled rate rule is assigned a counter store ("collection"); see the end of this function.
     """
     changed = "cc" in cfg or any("cc_limit" in sc for sc in (cfg.get("sites") or {}).values())
     old_exempt = (cfg.get("country") or {}).pop("exempt_paths", None)
@@ -261,6 +264,16 @@ def migrate(cfg: dict, user: dict | None) -> bool:
         cfg["rate_rules"] = rules
     for sc in (cfg.get("sites") or {}).values():
         sc.pop("cc_limit", None)
+    # 1.8: rate rules are spread over three counter stores (rules.RATE_COLLECTIONS); every enabled rule gets one, rules
+    # beyond what fits are disabled (never dropped) and named on the Rate limiting page (rate_notice)
+    if isinstance(cfg.get("rate_rules"), list):
+        before = json.dumps(cfg["rate_rules"], sort_keys=True)
+        notes = normalize_rate_rules(cfg["rate_rules"])
+        if notes:
+            for n in notes:
+                LOG.warning("%s", n)
+            cfg["rate_notice"] = (list(cfg.get("rate_notice") or []) + notes)[-20:]
+        changed = changed or json.dumps(cfg["rate_rules"], sort_keys=True) != before
     return changed
 
 

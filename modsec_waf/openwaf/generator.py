@@ -12,12 +12,20 @@ generate().
 
 from __future__ import annotations
 
+import copy
 import re
 
 from . import countries, exempt
 from .config import CATEGORIES
 from .ids import rule_id
-from .rules import MAX_ACCESS_RULES, MAX_RATE_RULES
+from .rules import (
+    MAX_ACCESS_RULES,
+    MAX_ENABLED_RATE_RULES,
+    RATE_COLLECTIONS,
+    RATE_RULES_PER_COLLECTION,
+    normalize_rate_rules,
+    rate_key,
+)
 from .util import esc, norm_path, rx_escape
 from .validate import CONTROL_RE, DOMAIN_RE
 
@@ -240,19 +248,51 @@ def anon_rules(cfg: dict, sites: dict, ctx: dict) -> list:
     return out
 
 
-def rate_rules(cfg: dict, sites: dict) -> list:
+# Counter value of an episode that was already answered and logged, per rule: limit + RATE_SENTINEL_GAP. ModSecurity
+# stores numeric changes as deltas against the stored value, so parallel requests can push a counter a little past the
+# limit before it is set to the sentinel, and parallel first hits add the gap more than once: a gap of a million needs
+# over 2000 overlapping first hits to overflow a C int (the counter would restart from 0).
+RATE_SENTINEL_GAP = 1000000
+RATE_KEY_RE = re.compile(r"rl[0-9a-f]{6}\Z")
+# How each collection is opened for the client IP (key "rl:<ip>": its own record, named "<webappid>_RESOURCE" etc.).
+# A collection can be initialised only once per request (the first init wins): on a request a rate rule of that
+# collection applies to, custom rules' setrsc / setsid / setuid are ignored (README, custom rules warning).
+RATE_INIT = {
+    "resource": "setrsc:rl:%{REMOTE_ADDR}",
+    "session": "setsid:rl:%{REMOTE_ADDR}",
+    "user": "setuid:rl:%{REMOTE_ADDR}",
+}
+DEFAULT_COLLECTION_TIMEOUT = 3600  # SecCollectionTimeout default: a record expires this long after its last write
+
+
+def rate_rules(cfg: dict, sites: dict, removed: list | tuple = ()) -> list:
     """AWS-style rate limiting: per client IP, fixed window, block while over the limit, optional penalty ban.
 
-    One log event per IP/rule/episode: the first over-limit request logs, repeats are nolog and also switch the
-    audit log off (429 is a "relevant" status and would otherwise be audit-logged for every request).
+    One variable per rule and client: the counter, created with the window as its expiry. It counts up to limit + 1;
+    the first request that finds it over the limit is answered and logged and sets it to the sentinel (limit +
+    RATE_SENTINEL_GAP; with a penalty its expiry moves to max(penalty, window) seconds from now - the ban never ends
+    before the window would have); requests that find the sentinel are repeats: same answer, nolog, audit log off (429
+    is a "relevant" status), and with a penalty they re-arm the ban (sliding: it lasts while the client keeps sending).
+    Rules are spread over three IP-keyed collections (rule "collection", rules.RATE_RULES_PER_COLLECTION each) so a
+    client's record always fits; a collection is opened only when one of its rules applies. `removed`: (collection,
+    key) of counters of rules removed or disabled recently - deleted from a client's record when its collection is
+    opened (they would otherwise stay until they expire).
     """
     rules = [r for r in cfg.get("rate_rules", []) if r.get("enabled")]
     if not rules:
         return []
-    out = [
-        "SecMarker MODSEC_WAF_RATE_BEGIN",
-        f'SecAction "id:{rule_id("rate", 1)},phase:1,t:none,pass,nolog,initcol:ip=%{{REMOTE_ADDR}}"',
-    ]
+    if len(rules) > MAX_ENABLED_RATE_RULES:
+        raise ValueError(f"At most {MAX_ENABLED_RATE_RULES} rate rules can be enabled")
+    # config.load() has given every enabled rule a collection; place the others (a config from elsewhere) on a copy -
+    # anything that does not fit is an error here, never a silently skipped rule
+    rules = copy.deepcopy(rules)
+    problems = normalize_rate_rules(rules)
+    if problems:
+        raise ValueError(problems[0])
+    keys = [rate_key(r) for r in rules]
+    colls = [r["collection"] for r in rules]
+    assert all(colls.count(c) <= RATE_RULES_PER_COLLECTION for c in RATE_COLLECTIONS) and len(set(keys)) == len(keys)
+    out = ["SecMarker MODSEC_WAF_RATE_BEGIN"]
     if any(not r.get("count_static") for r in rules):
         # a static file: GET/HEAD for a static extension, and no script earlier in the path. A POST, or
         # /wp-login.php/x.css (PATH_INFO: PHP runs wp-login.php), is never "static", so it cannot skip the limit.
@@ -267,16 +307,10 @@ def rate_rules(cfg: dict, sites: dict) -> list:
             "pass,nolog",
             "setvar:tx.modsec_waf_static=1",
         )
-    if len(rules) > MAX_RATE_RULES:
-        raise ValueError(f"At most {MAX_RATE_RULES} rate rules can be enabled")
-    for n, r in enumerate(rules, start=1):
-        base = rule_id("rate", n * 10 + 5) - 5  # the rule's 6 ids must fit
-        key = "rl" + re.sub(r"[^A-Za-z0-9]", "", r["id"]).lower()
-        K = key.upper()
-        limit, window = int(r["limit"]), int(r["window"])
-        penalty = int(r.get("penalty") or 0) if r.get("action") == "block" else 0
-        act = "deny,status:{}".format(int(r.get("status") or 429)) if r.get("action") == "block" else "pass"
-        retry = penalty or window
+    # 1. which rules apply to this request (tx.<key> = 1), and so which collections are needed
+    used = []
+    for n, (r, key, coll) in enumerate(zip(rules, keys, colls), start=1):
+        base = rule_id("rate", n * 10 + 5) - 5  # the rule's ids: base .. base + 5
         conds = []
         if r.get("path"):
             conds.append(("REQUEST_FILENAME", *url_op(r.get("match"), r["path"], enforce=True)))
@@ -289,29 +323,93 @@ def rate_rules(cfg: dict, sites: dict) -> list:
             conds.append(("REQUEST_METHOD", "@within " + " ".join(r["methods"]), "t:none"))
         if not r.get("count_static"):
             conds.append(("TX:MODSEC_WAF_STATIC", "!@eq 1", "t:none"))
-        setv = f"setvar:tx.{key}=1"
-        if not conds:
-            out.append(f'SecAction "id:{base},phase:1,t:none,pass,nolog,{setv}"')
-        out += chain(base, conds, "pass,nolog", setv)
-        if penalty:
-            out.append(f'SecRule TX:{K} "@eq 1" "id:{base + 1},phase:1,t:none,{act},nolog,noauditlog,chain"')
-            out.append(f'    SecRule IP:{K}_BAN "@eq 1" "t:none,ctl:auditEngine=Off,setenv:MODSEC_WAF_RETRY={penalty}"')
-        out.append(f'SecRule TX:{K} "@eq 1" "id:{base + 2},phase:1,t:none,pass,nolog,chain"')
-        out.append(f'    SecRule &IP:{K}_C "@eq 0" "t:none,setvar:ip.{key}_c=0,expirevar:ip.{key}_c={window}"')
-        out.append(f'SecRule TX:{K} "@eq 1" "id:{base + 3},phase:1,t:none,pass,nolog,setvar:ip.{key}_c=+1"')
-        first = f"setvar:ip.{key}_l=1,expirevar:ip.{key}_l={penalty or window}"
-        if penalty:
-            first += f",setvar:ip.{key}_ban=1,expirevar:ip.{key}_ban={penalty}"
+        flags = f"setvar:tx.{key}=1,setvar:tx.modsec_waf_rl_{coll}=1"
+        if conds:
+            out += chain(base, conds, "pass,nolog", flags)
+        else:
+            out.append(f'SecAction "id:{base},phase:1,t:none,pass,nolog,{flags}"')
+        used.append((n, r, key, coll))
+    # 2. open the needed collections; delete the counters of removed / disabled rules (with their expiry variables)
+    current = {(c, k) for c, k in zip(colls, keys)}
+    for i, coll in enumerate(RATE_COLLECTIONS):
+        if not any(c == coll for _n, _r, _k, c in used):
+            continue
+        gone = sorted({(c, k) for c, k in removed if c == coll and RATE_KEY_RE.match(str(k))} - current)
+        deletes = "".join(f",setvar:!{coll}.{k},setvar:!{coll}.__expire_{k}" for _c, k in gone)
         out.append(
-            f'SecRule TX:{K} "@eq 1" "id:{base + 4},phase:1,t:none,{act},log,auditlog,'
+            f'SecRule TX:MODSEC_WAF_RL_{coll.upper()} "@eq 1" "id:{rule_id("rate", 4 + i)},phase:1,t:none,pass,nolog,'
+            f'{RATE_INIT[coll]}{deletes}"'
+        )
+    # 2b. keep every counter of an opened store that this request does not count: a request stores its whole copy of
+    # the record when it ends, and ModSecurity merges only the values the request changed - a counter it merely loaded
+    # would be written back as it was, and one it did not have (created meanwhile by other requests) would be dropped.
+    # So each counter of the store is created when missing (0, with the window as its expiry) and touched (+0): a
+    # change of 0 that merges. Counters only: never a delta on an __expire_ variable (it could overflow).
+    for n, r, key, coll in used:
+        base = rule_id("rate", n * 10 + 5) - 5
+        out.append(f'SecRule TX:MODSEC_WAF_RL_{coll.upper()} "@eq 1" "id:{base + 8},phase:1,t:none,pass,nolog,chain"')
+        out.append(
+            f'    SecRule &{coll.upper()}:{key.upper()} "@eq 0" '
+            f'"t:none,setvar:{coll}.{key}=+0,expirevar:{coll}.{key}={int(r["window"])}"'
+        )
+        out.append(
+            f'SecRule &{coll.upper()}:{key.upper()} "@eq 1" "id:{base + 6},phase:1,t:none,pass,nolog,setvar:{coll}.{key}=+0"'
+        )
+    # 2c. a request that loaded a counter in an earlier window and ends after that window: its copy of the counter's
+    # expiry is in the past, and ModSecurity would write it back over the current window's (an expiry that a request
+    # did not change is stored as it was) - the counter would vanish at the next request. Just before the record is
+    # stored (the logging phase runs first), such an expiry is set to a full window from NOW (expirevar would count
+    # from the request's start, i.e. the old window). Set by setvar, so ModSecurity merges it as a change of
+    # (now - old expiry + window): each such request extends the current window by one window plus the time since the
+    # old window ended, and several such requests add up - never a whole epoch (no overflow).
+    for n, r, key, coll in used:
+        base = rule_id("rate", n * 10 + 5) - 5
+        exp = f"{coll}.__expire_{key}"
+        out.append(
+            f'SecRule {coll.upper()}:__expire_{key} "@lt %{{TIME_EPOCH}}" "id:{base + 7},phase:5,t:none,pass,nolog,'
+            f'setvar:{exp}=%{{TIME_EPOCH}},setvar:{exp}=+{int(r["window"])}"'
+        )
+    # 3. count, answer, log once
+    for n, r, key, coll in used:
+        base = rule_id("rate", n * 10 + 5) - 5
+        var, VAR, flag = f"{coll}.{key}", f"{coll.upper()}:{key.upper()}", f"TX:{key.upper()}"
+        limit, window = int(r["limit"]), int(r["window"])
+        block = r.get("action") == "block"
+        penalty = int(r.get("penalty") or 0) if block else 0
+        hold = max(penalty, window) if penalty else 0  # a ban never ends before the window would have
+        sentinel = limit + RATE_SENTINEL_GAP
+        act = "deny,status:{}".format(int(r.get("status") or 429)) if block else "pass"
+        retry = f",setenv:MODSEC_WAF_RETRY={hold or window}" if block else ""
+        ban = f",expirevar:{var}={hold}" if hold else ""
+        out.append(f'SecRule {flag} "@eq 1" "id:{base + 1},phase:1,t:none,pass,nolog,chain"')
+        # +0, not =0: ModSecurity stores numeric changes as deltas, and an absolute value from a request that started
+        # before a ban would otherwise overwrite the ban when parallel requests are stored
+        out.append(f'    SecRule &{VAR} "@eq 0" "t:none,setvar:{var}=+0,expirevar:{var}={window}"')
+        out.append(f'SecRule {flag} "@eq 1" "id:{base + 2},phase:1,t:none,pass,nolog,chain"')
+        out.append(f'    SecRule {VAR} "@le {limit}" "t:none,setvar:{var}=+1"')
+        if hold > DEFAULT_COLLECTION_TIMEOUT:
+            # a ban longer than a record's lifetime (it expires TIMEOUT s after its last write, and a banned client's
+            # requests do not write): raise the record's TIMEOUT before the first answer (never lower it)
+            out.append(f'SecRule {flag} "@eq 1" "id:{base + 5},phase:1,t:none,pass,nolog,chain"')
+            out.append(f'    SecRule {VAR} "@gt {limit}" "t:none,chain"')
+            out.append(f'    SecRule {VAR} "@lt {sentinel}" "t:none,chain"')
+            out.append(f'    SecRule {coll.upper()}:TIMEOUT "@lt {hold}" "t:none,setvar:{coll}.TIMEOUT={hold}"')
+        out.append(
+            f'SecRule {flag} "@eq 1" "id:{base + 3},phase:1,t:none,{act},log,auditlog,'
             f"msg:'Rate limit exceeded [{label(r['name'])}]: more than {limit} requests in {window} s',"
-            f"logdata:'%{{ip.{key}_c}} requests in the current window',"
+            f"logdata:'more than {limit} requests in the current window',"
             "tag:'modsec_waf',tag:'modsec_waf/ratelimit',severity:2,chain\""
         )
-        out.append(f'    SecRule IP:{K}_C "@gt {limit}" "t:none,chain"')
-        out.append(f'    SecRule &IP:{K}_L "@eq 0" "t:none,{first},setenv:MODSEC_WAF_RETRY={retry}"')
-        out.append(f'SecRule TX:{K} "@eq 1" "id:{base + 5},phase:1,t:none,{act},nolog,noauditlog,chain"')
-        out.append(f'    SecRule IP:{K}_C "@gt {limit}" "t:none,ctl:auditEngine=Off,setenv:MODSEC_WAF_RETRY={retry}"')
+        out.append(f'    SecRule {VAR} "@gt {limit}" "t:none,chain"')
+        out.append(f'    SecRule {VAR} "@lt {sentinel}" "t:none,setvar:{var}={sentinel}{ban}{retry}"')
+        if block:  # repeats in the same episode: same answer, no log event (count rules: nothing to do)
+            # With a ban, each repeat re-arms it (a sliding ban): a request that was already in progress when the ban
+            # started stores its stale copy of the counter's expiry when it ends (ModSecurity merges only the values
+            # a request changed, expiries are written back as they were) and would cut the ban to the window's end.
+            # expirevar SETS the expiry - never a delta, so parallel repeats cannot add up to an overflow.
+            rearm = f",expirevar:{var}={hold}" if hold else ""
+            out.append(f'SecRule {flag} "@eq 1" "id:{base + 4},phase:1,t:none,{act},nolog,noauditlog,chain"')
+            out.append(f'    SecRule {VAR} "@ge {sentinel}" "t:none,ctl:auditEngine=Off{retry}{rearm}"')
     out.append("SecMarker MODSEC_WAF_RATE_END")
     return out
 
@@ -655,7 +753,7 @@ def generate(cfg: dict, sites: dict, ctx: dict) -> dict:
         p += chain(rule_id("ip_block", 110), [cond], f"deny,status:{deny}," + logged("IP address in block list", "ip-block"))
     p += country_rules(cfg, sites, conf_dir, deny, gmode, site_group, groups)
     p += anon_rules(cfg, sites, ctx)
-    p += rate_rules(cfg, sites)
+    p += rate_rules(cfg, sites, ctx.get("removed_rate_keys") or ())
     p += mode_rules(cfg, sites)
     p += multipart_rules()
     p += body_monitor_rule()
