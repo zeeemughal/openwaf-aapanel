@@ -342,10 +342,16 @@ def rate_rules(cfg: dict, sites: dict, removed: list | tuple = ()) -> list:
         )
     # 2b. keep every counter of an opened store that this request does not count: a request stores its whole copy of
     # the record when it ends, and ModSecurity merges only the values the request changed - a counter it merely loaded
-    # would be written back as it was (undoing other requests' counts and sentinels). +0 makes it a change of 0.
-    # Counters only: never an __expire_ variable (a delta on an expiry can overflow).
-    for n, _r, key, coll in used:
+    # would be written back as it was, and one it did not have (created meanwhile by other requests) would be dropped.
+    # So each counter of the store is created when missing (0, with the window as its expiry) and touched (+0): a
+    # change of 0 that merges. Counters only: never a delta on an __expire_ variable (it could overflow).
+    for n, r, key, coll in used:
         base = rule_id("rate", n * 10 + 5) - 5
+        out.append(f'SecRule TX:MODSEC_WAF_RL_{coll.upper()} "@eq 1" "id:{base + 8},phase:1,t:none,pass,nolog,chain"')
+        out.append(
+            f'    SecRule &{coll.upper()}:{key.upper()} "@eq 0" '
+            f'"t:none,setvar:{coll}.{key}=+0,expirevar:{coll}.{key}={int(r["window"])}"'
+        )
         out.append(
             f'SecRule &{coll.upper()}:{key.upper()} "@eq 1" "id:{base + 6},phase:1,t:none,pass,nolog,setvar:{coll}.{key}=+0"'
         )

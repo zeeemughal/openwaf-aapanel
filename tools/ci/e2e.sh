@@ -494,13 +494,13 @@ check "rate limit: a slow request does not reset the counter" 429 --interface 12
 for _ in $(seq 1 11); do curl -s -o /dev/null --interface 127.0.0.43 -H 'Host: site-a.test' http://127.0.0.1/rlp/ban/; done
 sleep 8
 check "rate limit: a 5 s ban lasts the 60 s window" 429 --interface 127.0.0.43 -H 'Host: site-a.test' "http://127.0.0.1/rlp/ban/"
-# 30 first hits at once (the counter at the limit, then 30 requests counted in parallel): the ban (40 s) outlives the
+# 300 first hits at once (the counter at the limit, then 300 requests counted in parallel): the ban (40 s) outlives the
 # 10 s window - parallel first hits never add up to an overflow of the counter or its expiry
 for _ in $(seq 1 5); do curl -s -o /dev/null --interface 127.0.0.44 -H 'Host: site-a.test' http://127.0.0.1/rlp/firsthits/; done
-codes=$($RP parallel 127.0.0.44 /rlp/firsthits/ 30)
-case "$codes" in *404*|*200*) echo "FAIL  rate limit: parallel first hits let requests through: $codes"; fail=1;; *) echo "PASS  rate limit: 30 parallel first hits all limited";; esac
+codes=$($RP parallel 127.0.0.44 /rlp/firsthits/ 300)
+case "$codes" in *404*|*200*) echo "FAIL  rate limit: parallel first hits let requests through: $(tr ' ' '\n' <<<"$codes" | sort | uniq -c | tr '\n' ' ')"; fail=1;; *) echo "PASS  rate limit: 300 parallel first hits all limited";; esac
 sleep 13
-check "rate limit: the ban outlives the window after 30 parallel first hits" 429 --interface 127.0.0.44 -H 'Host: site-a.test' "http://127.0.0.1/rlp/firsthits/"
+check "rate limit: the ban outlives the window after 300 parallel first hits" 429 --interface 127.0.0.44 -H 'Host: site-a.test' "http://127.0.0.1/rlp/firsthits/"
 # sliding ban: a client that keeps sending stays banned beyond the ban length (12 s); once silent it is released
 for _ in $(seq 1 6); do curl -s -o /dev/null --interface 127.0.0.45 -H 'Host: site-a.test' http://127.0.0.1/rlp/sliding/; done
 codes=""; for _ in 1 2 3 4; do sleep 5; codes="$codes $(curl -s -o /dev/null -w '%{http_code}' --interface 127.0.0.45 -H 'Host: site-a.test' http://127.0.0.1/rlp/sliding/)"; done
@@ -516,6 +516,14 @@ codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{ht
 wait $ap
 case "$codes" in *" 429 429") echo "PASS  rate limit: rule B limited next to rule A traffic";; *) echo "FAIL  rate limit: rule B next to A:$codes"; fail=1;; esac
 check "rate limit: rule B stays limited after rule A's requests end" 429 "${B2[@]}" "http://127.0.0.1/rlp/two/b/"
+# the same, but rule B's counter does not exist yet when rule A's requests load the record (they must not drop it)
+B3=(--interface 127.0.0.49 -H 'Host: site-a.test')
+$RP parallel 127.0.0.49 /rlp/two/a/ 20 4 >/dev/null & ap=$!
+sleep 1
+codes=""; for _ in $(seq 1 11); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' "${B3[@]}" http://127.0.0.1/rlp/two/b/)"; done
+wait $ap
+case "$codes" in *" 429") echo "PASS  rate limit: rule B (new counter) limited next to rule A traffic";; *) echo "FAIL  rate limit: rule B (new) next to A:$codes"; fail=1;; esac
+check "rate limit: rule B's new counter survives rule A's requests" 429 "${B3[@]}" "http://127.0.0.1/rlp/two/b/"
 # a slow request held open from the PREVIOUS window ends after the limit tripped in the new window: still limited
 W2=(--interface 127.0.0.47 -H 'Host: site-a.test')
 curl -s -o /dev/null "${W2[@]}" http://127.0.0.1/rlp/slowwin/
