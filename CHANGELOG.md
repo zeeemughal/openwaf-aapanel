@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Update notice.** Once a day the list update job asks GitHub (`api.github.com`, one HTTPS GET with a generic
+  User-Agent; GitHub sees the server's IP address) whether a newer release exists, and the Overview shows a banner with
+  a link to its release notes, which can be dismissed per version. Nothing is downloaded or installed. Only a strict
+  `vX.Y.Z` version is used from the answer; the link is built locally. Off in Settings (*Update notice*) or with
+  `"update_check": false` - then no request is made (ported from OpenWAF for Traefik).
+
 ### Fixed
 - **Requests with a JSON, XML or multipart body ModSecurity cannot parse were invisible in the plugin.** A cut-off
   (incomplete) body is refused by the engine itself with HTTP 500 before any rule runs - in Monitor mode too - so it

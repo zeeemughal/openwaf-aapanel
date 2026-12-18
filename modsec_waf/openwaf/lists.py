@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import time
 
-from . import anon, config, engine, geo, panel, paths
+from . import anon, config, engine, geo, panel, paths, updatecheck
 from .util import LockTimeout, log, open_log, read_json, redirect_output, tls_source, write_json_atomic
 
 
@@ -107,9 +107,25 @@ def update() -> list:
     return why
 
 
+def update_check() -> None:
+    """The daily update notice (updatecheck): after the lists, on its own - it never re-applies rules or reloads
+    Apache, and its result never counts as a failed list update."""
+    try:
+        new = updatecheck.run(bool(config.load().get("update_check", True)))
+    except Exception as e:  # noqa: BLE001 - optional
+        log(f"update check skipped ({type(e).__name__})")
+        return
+    if new is not None:
+        if new["ok"]:
+            log("update check: latest release {}".format(new["latest"] or "-"))
+        else:
+            log("update check: could not check: {}".format(new["error"]))
+
+
 def main(argv: list) -> int:
     if len(argv) > 1 and argv[1] == "update":
         update()
+        update_check()
         return 0
     print(__doc__)
     return 0

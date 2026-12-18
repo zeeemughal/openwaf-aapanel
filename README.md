@@ -20,7 +20,7 @@ limiting.
 
 [Features](#features) · [Requirements](#requirements) · [Install](#install) · [Sites, modes and paranoia](#sites-modes-and-paranoia) ·
 [Attack logs](#attack-logs) · [Access rules](#access-rules) · [Country rules](#country-rules) ·
-[Preview before blocking](#preview-before-blocking) · [Rate limiting](#rate-limiting) · [How it works](#how-it-works) · [Limitations](#limitations) ·
+[Preview before blocking](#preview-before-blocking) · [Rate limiting](#rate-limiting) · [How it works](#how-it-works) · [Update notice](#update-notice) · [Limitations](#limitations) ·
 [Tested platforms](#tested-platforms) · [Development](#development) · [License](#license-and-credits)
 
 ## Features
@@ -373,6 +373,20 @@ Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules: global allow
 - Paths in rules (URL allowlist, exclusions, access rules, rate rules, exempt paths) are compared after URL-decoding and
   normalisation, so `/%77p-admin/`, `//wp-admin/` and `/x/../wp-admin/` all count as `/wp-admin/`.
 - `/www/server/modsec_waf/logs` is writable by root only; the plugin's own log is `logs/openwaf.log`.
+
+## Update notice
+
+Once a day the list update job asks GitHub whether a newer release of the plugin exists and, if so, shows a banner on
+the Overview with a link to its release notes (Dismiss hides it until the next release). It never downloads or installs
+anything, and never touches rules or Apache.
+
+- **What is sent:** one HTTPS GET to `api.github.com` (certificate checked, no redirects, 10 s for the whole request)
+  with a generic User-Agent `openwaf-update-check` - no install id, host name, version or configuration. GitHub sees
+  the server's IP address.
+- **What is used from the answer:** only the version (`vX.Y.Z`, strictly checked) and its date; the link is built by
+  the plugin, never taken from the answer.
+- **Turning it off:** Settings → *Update notice*, or `"update_check": false` in the configuration - then no request is
+  made at all.
 
 ## Limitations
 
