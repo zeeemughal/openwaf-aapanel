@@ -136,22 +136,26 @@ def build(ym: str, text: str, source: str = "dbip") -> None:
                 continue
             if a.version != b.version or int(a) > int(b):
                 continue
-            nets = [
-                str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
-                for net in ipaddress.summarize_address_range(a, b)
-            ]
-            if listcheck.sane(nets, listcheck.MIN_GEO_PREFIX)[1]:
-                # the whole row: a lookup must not report a country for special address space either
-                rejected.append(f"{s}-{e} {cc}")
+            whole: list = list(ipaddress.summarize_address_range(a, b))  # type: ignore[arg-type]
+            if any(x.prefixlen < listcheck.MIN_GEO_PREFIX[x.version] for x in whole):
+                rejected.append(f"{s}-{e} {cc} (too wide)")  # a filler row, not a real allocation: dropped
                 continue
-            if a.version == 4:
-                rows4.append((int(a), int(b), cc))
-            else:
-                rows6.append((f"{int(a):032x}", f"{int(b):032x}", cc))
+            kept = [part for x in whole for part in listcheck.clip(x)]  # special space is cut out, the rest is kept
+            if kept != whole:
+                rejected.append(f"{s}-{e} {cc} (special address space cut out)")
+            accepted = [str(x.network_address) if x.prefixlen == x.max_prefixlen else str(x) for x in kept]
+            if not accepted:
+                continue
+            for x in (ipaddress.ip_network(n) for n in accepted):  # the lookup holds exactly what the files hold
+                first, last = x.network_address, x.broadcast_address
+                if x.version == 4:
+                    rows4.append((int(first), int(last), cc))
+                else:
+                    rows6.append((f"{int(first):032x}", f"{int(last):032x}", cc))
             f = files.get(cc)
             if f is None:
                 f = files[cc] = open(f"{tmp_dir}/cc/{cc}.txt", "w")  # noqa: SIM115 - one file per country, closed below
-            f.write("".join(x + "\n" for x in nets))
+            f.write("".join(x + "\n" for x in accepted))
             n += 1
             if len(rows4) > 50000:
                 db.executemany("INSERT OR REPLACE INTO v4 VALUES (?,?,?)", rows4)

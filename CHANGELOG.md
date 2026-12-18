@@ -25,11 +25,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 - **Every entry of a downloaded list is checked before it is used.** The daily update applied any download above a
-  minimum size, including entries such as `0.0.0.0/0`. Entries in special-purpose address space (loopback, private,
-  carrier-grade NAT, link-local, multicast, reserved) and ranges wider than /8 (IPv4) or /16 (IPv6) are now dropped and
-  logged - in the Tor, VPN and datacenter block lists and in the crawler and iCloud Private Relay exemption lists - and
-  a list whose entries merge into such a range is refused (the list in use stays). Country database rows in special
-  address space or wider than /6 (IPv4) or /12 (IPv6) are dropped as well (the lookup does not report them either).
+  minimum size, including entries such as `0.0.0.0/0`. Now:
+  - only plain IP / CIDR text is accepted (hex digits, `.`, `:`, `/`): an IPv6 scope id such as `%zone`, a line break
+    or any other character is refused everywhere IPs are read (also the panel's IP lists), so no entry can carry a
+    second, unchecked line into a list file;
+  - entries in special-purpose address space (the IANA IPv4 / IPv6 special-purpose registries: loopback, private,
+    carrier-grade NAT, link-local, documentation, benchmarking, multicast, reserved; and the transition ranges 6to4,
+    Teredo, IPv4-compatible / -mapped / SIIT, NAT64) are dropped and logged;
+  - ranges wider than /8 (IPv4) or /16 (IPv6) are dropped from the Tor, VPN and datacenter block lists, wider than
+    /16 or /32 from the crawler and iCloud Private Relay exemption lists, and a list whose entries merge into such a
+    range is refused (the list in use stays);
+  - country database rows wider than /6 (IPv4) or /12 (IPv6) are dropped; special address space is cut out of a row
+    and the rest of the row is kept (the lookup holds exactly what the country files hold).
 
 ## [1.7.0] - 2026-12-15
 

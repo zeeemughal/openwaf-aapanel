@@ -355,10 +355,12 @@ Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules: global allow
   SHA-256 checksums (`modsec_waf/lib/versions.sh`); "latest" is an explicit opt-in (`MODSEC_VERSION=latest` /
   `CRS_VERSION=latest`). The country database and the VPN/datacenter lists are downloaded without signature
   verification (their sources publish none); they are only lists of IP ranges and are size-checked. Every entry is
-  checked as well: ranges in special-purpose address space (loopback, private networks, link-local, multicast, ...)
-  and implausibly wide ranges (shorter than /8 for IPv4 or /16 for IPv6; /6 and /12 in the country database) are
-  dropped and logged, and a list whose entries merge into such a wide range is refused (the list in use is kept).
-  This also applies to the crawler and iCloud Private Relay exemption lists.
+  checked as well: only plain IP / CIDR text is accepted; ranges in special-purpose address space (the IANA registries:
+  loopback, private networks, link-local, documentation, multicast, ...; and 6to4, Teredo, NAT64) and implausibly
+  wide ranges (shorter than /8 for IPv4 or /16 for IPv6; /16 and /32 for the crawler and iCloud Private Relay
+  exemption lists; /6 and /12 in the country database) are dropped and logged, and a list whose entries merge into
+  such a wide range is refused (the list in use is kept). Country rows that touch special address space keep the rest
+  of their range.
 
 ## Tested platforms
 

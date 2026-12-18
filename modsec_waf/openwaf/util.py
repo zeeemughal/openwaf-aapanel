@@ -62,10 +62,13 @@ def to_bool(v) -> bool:
     return str(v).strip().lower() in ("1", "true", "on", "yes")
 
 
+IP_TEXT_RE = re.compile(r"[0-9A-Fa-f.:/]{2,50}")
+
+
 def norm_ip(raw: str | None) -> str | None:
     """Validate an IP / CIDR and return the form @ipMatchFromFile accepts (a /32 or /128 entry stops Apache)."""
     raw = (raw or "").strip()
-    if not raw:
+    if not raw or not IP_TEXT_RE.fullmatch(raw):  # no scope ids, spaces, line breaks: the text goes into list files
         return None
     try:
         if "/" in raw:
