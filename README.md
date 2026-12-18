@@ -10,7 +10,7 @@ limiting.
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/zeeemughal/openwaf-aapanel?include_prereleases)](https://github.com/zeeemughal/openwaf-aapanel/releases)
 
-> **Status: beta.** Works on aaPanel 8 with Apache 2.4 (see [tested platforms](#tested-platforms)). **Nginx is not
+> Works on aaPanel 8 with Apache 2.4 (see [tested platforms](#tested-platforms)). **Nginx is not
 > supported yet.** Start in **Monitor mode** and review the logs before switching a site to Protection. Read the
 > [limitations](#limitations) before using it behind Cloudflare or another CDN.
 
