@@ -22,7 +22,17 @@ import os
 import time
 
 from . import paths
-from .util import LockTimeout, http_get, log, norm_ip, pop_log_arg, read_json, redirect_output, write_json_atomic
+from .util import (
+    LockTimeout,
+    http_get,
+    log,
+    norm_ip,
+    pop_log_arg,
+    read_json,
+    redirect_output,
+    tls_source,
+    write_json_atomic,
+)
 
 X4B = "https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/{}/{}.txt"
 
@@ -186,6 +196,7 @@ def main(argv: list) -> int:
     if len(argv) > 1 and argv[1] == "update":
         from . import config, engine
 
+        log("HTTPS downloads use the CA certificates from " + tls_source())
         update()
         try:
             with config.lock():  # load + apply under the lock: never re-apply settings that the panel just replaced

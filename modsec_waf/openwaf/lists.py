@@ -15,7 +15,7 @@ import os
 import time
 
 from . import anon, config, engine, geo, panel, paths
-from .util import LockTimeout, log, open_log, read_json, redirect_output, write_json_atomic
+from .util import LockTimeout, log, open_log, read_json, redirect_output, tls_source, write_json_atomic
 
 
 def _note(path: str, msg: str) -> None:
@@ -62,6 +62,7 @@ def update() -> list:
     """Run both updates and re-apply once. Returns why the configuration was re-applied ([] = not needed)."""
     redirect_output(paths.GEO_LOG)
     source = config.load().get("geo_source", "dbip")
+    log("HTTPS downloads use the CA certificates from " + tls_source())
     geo_changed = False
     try:
         geo_changed = geo.update(source)

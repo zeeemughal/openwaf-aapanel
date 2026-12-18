@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **Downloads failed with `CERTIFICATE_VERIFY_FAILED` on some aaPanel installs** (#4): the panel's Python can be linked
+  to an OpenSSL whose default CA file does not exist, so the country database and every network list failed to
+  download. Downloads now add the system CA bundle (Debian/Ubuntu, RHEL family, SUSE paths) to Python's defaults and
+  fall back to the `certifi` bundle only when the system has none. Certificate and host name checks stay on. The list
+  logs name the bundle in use, and a failed certificate check says what to do (install `ca-certificates`, or add an
+  HTTPS-inspecting proxy's root certificate).
+
 ## [1.7.0] - 2026-12-15
 
 ### Security

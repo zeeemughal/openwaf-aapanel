@@ -11,11 +11,13 @@ import json
 import logging
 import os
 import re
+import ssl
 import stat
 import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from urllib.parse import unquote_plus
 
@@ -315,11 +317,86 @@ def log(msg: str) -> None:
     print("[{}] {}".format(time.strftime("%F %T"), msg), flush=True)
 
 
+# CA bundles of the common distributions (Debian/Ubuntu, RHEL/Alma/Rocky/CentOS, the same via ca-trust, SUSE, others).
+# Some aaPanel installs run the panel on a Python linked to aaPanel's own OpenSSL whose default CA file does not exist
+# (e.g. /usr/local/openssl111/ssl/cert.pem): every HTTPS download then fails with CERTIFICATE_VERIFY_FAILED.
+SYSTEM_CA_BUNDLES = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+)
+CA_HINT = (
+    "certificate verification failed: this server's Python finds no usable CA certificates (install the "
+    "ca-certificates package), or a proxy / firewall intercepts HTTPS (add its root certificate to the system CA bundle)"
+)
+_tls_lock = threading.Lock()
+_tls: dict = {}
+
+
+def _certifi_bundle() -> str | None:
+    try:
+        import certifi  # aaPanel's Python ships it (requests depends on it)
+    except ImportError:
+        return None
+    return certifi.where()
+
+
+def tls_context(bundles=SYSTEM_CA_BUNDLES) -> tuple:
+    """(SSLContext, where its CA certificates come from) for downloads - certificate and host name checks stay on.
+
+    Python's defaults are always loaded; the first system CA bundle that exists is ADDED to them (a default CA path
+    that exists but is empty, as on the aaPanel builds above, loads nothing without an error). certifi's bundle is the
+    last resort, used only when no system bundle exists."""
+    ctx = ssl.create_default_context()
+    for path in bundles:
+        if os.path.isfile(path):
+            try:
+                ctx.load_verify_locations(cafile=path)
+                return ctx, path
+            except (OSError, ssl.SSLError) as e:
+                logging.getLogger(LOGGER_NAME).warning("CA bundle %s unusable: %s", path, e)
+    extra = _certifi_bundle()
+    if extra and os.path.isfile(extra):
+        try:
+            ctx.load_verify_locations(cafile=extra)
+            return ctx, extra
+        except (OSError, ssl.SSLError) as e:
+            logging.getLogger(LOGGER_NAME).warning("CA bundle %s unusable: %s", extra, e)
+    return ctx, "Python defaults only"
+
+
+def _shared_tls() -> ssl.SSLContext:
+    with _tls_lock:
+        if "ctx" not in _tls:
+            _tls["ctx"], _tls["source"] = tls_context()
+            logging.getLogger(LOGGER_NAME).info("HTTPS downloads: CA certificates from %s", _tls["source"])
+        return _tls["ctx"]
+
+
+def tls_source() -> str:
+    """Where the CA certificates of the download context come from (for logs and the UI)."""
+    _shared_tls()
+    return _tls["source"]
+
+
+def _verify_failed(e: BaseException) -> bool:
+    r = getattr(e, "reason", e)
+    return isinstance(r, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(r)
+
+
 def http_get(url: str, timeout: float = 120, method: str = "GET") -> tuple:
-    """(body bytes, Last-Modified header) of a URL."""
+    """(body bytes, Last-Modified header) of a URL. HTTPS uses tls_context(); a failed certificate check raises
+    RuntimeError with what to do about it."""
     req = urllib.request.Request(url, headers={"User-Agent": "openwaf-aapanel"}, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read(), r.headers.get("Last-Modified", "")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_shared_tls()) as r:
+            return r.read(), r.headers.get("Last-Modified", "")
+    except (urllib.error.URLError, ssl.SSLError) as e:
+        if _verify_failed(e):
+            raise RuntimeError(f"{CA_HINT} ({e})") from e
+        raise
 
 
 def write_json_atomic(path: str, data, mode: int | None = None, indent: int = 1) -> None:

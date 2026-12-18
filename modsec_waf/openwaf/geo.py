@@ -25,7 +25,7 @@ from contextlib import closing
 from functools import lru_cache
 
 from . import paths
-from .util import LockTimeout, http_get, log, pop_log_arg, redirect_output
+from .util import LockTimeout, http_get, log, pop_log_arg, redirect_output, tls_source
 
 # lookup() state: the open read-only database and the (inode, mtime) it belongs to
 _db = None
@@ -295,6 +295,7 @@ def main(argv: list) -> int:
         from . import config
 
         source = config.load().get("geo_source", "dbip")
+        log("HTTPS downloads use the CA certificates from " + tls_source())
         try:
             if update(source, force="--force" in argv):
                 regenerate_config()
