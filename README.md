@@ -8,13 +8,21 @@ limiting.
 
 [![CI](https://github.com/zeeemughal/openwaf-aapanel/actions/workflows/ci.yml/badge.svg)](https://github.com/zeeemughal/openwaf-aapanel/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/zeeemughal/openwaf-aapanel?include_prereleases)](https://github.com/zeeemughal/openwaf-aapanel/releases)
+[![Release](https://img.shields.io/github/v/release/zeeemughal/openwaf-aapanel)](https://github.com/zeeemughal/openwaf-aapanel/releases)
 
-> **Status: beta.** Works on aaPanel 8 with Apache 2.4 (see [tested platforms](#tested-platforms)). **Nginx is not
+> Works on aaPanel 8 with Apache 2.4 (see [tested platforms](#tested-platforms)). **Nginx is not
 > supported yet.** Start in **Monitor mode** and review the logs before switching a site to Protection. Read the
 > [limitations](#limitations) before using it behind Cloudflare or another CDN.
 
 ![Dashboard](docs/screenshots/overview.png)
+
+**Quick start:** download `modsec_waf-<version>.zip` from the [latest release](https://github.com/zeeemughal/openwaf-aapanel/releases/latest),
+import it in aaPanel under **App Store → Third-party apps → Import plugin**, open **OpenWAF** and switch it on. It starts in
+Monitor mode, so nothing is blocked until you decide. Details in [Install](#install).
+
+Questions, bugs or ideas: open an [issue](https://github.com/zeeemughal/openwaf-aapanel/issues). Security problems:
+see [SECURITY.md](SECURITY.md). Using Traefik or Dokploy instead of aaPanel? See the sister project
+[OpenWAF for Traefik](https://github.com/zeeemughal/openwaf-traefik).
 
 ## Contents
 
