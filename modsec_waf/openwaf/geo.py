@@ -24,7 +24,7 @@ import time
 from contextlib import closing
 from functools import lru_cache
 
-from . import paths
+from . import listcheck, paths
 from .util import LockTimeout, TLSVerifyError, http_get, log, pop_log_arg, redirect_output, tls_source
 
 # lookup() state: the open read-only database and the (inode, mtime) it belongs to
@@ -123,25 +123,39 @@ def build(ym: str, text: str, source: str = "dbip") -> None:
         files: dict = {}
         n = 0
         rows4, rows6 = [], []
+        rejected = []
         for row in csv.reader(io.StringIO(text)):
             if len(row) < 3:
                 continue
             s, e, cc = row[0].strip(), row[1].strip(), row[2].strip().upper()
-            if not cc or cc == "ZZ" or len(cc) != 2:
+            if not cc or cc == "ZZ" or len(cc) != 2 or not cc.isalpha():
                 continue
             try:
                 a, b = ipaddress.ip_address(s), ipaddress.ip_address(e)
             except ValueError:
                 continue
-            if a.version == 4:
-                rows4.append((int(a), int(b), cc))
-            else:
-                rows6.append((f"{int(a):032x}", f"{int(b):032x}", cc))
+            if a.version != b.version or int(a) > int(b):
+                continue
+            whole: list = list(ipaddress.summarize_address_range(a, b))  # type: ignore[arg-type]
+            if any(x.prefixlen < listcheck.MIN_GEO_PREFIX[x.version] for x in whole):
+                rejected.append(f"{s}-{e} {cc} (too wide)")  # a filler row, not a real allocation: dropped
+                continue
+            kept = [part for x in whole for part in listcheck.clip(x)]  # special space is cut out, the rest is kept
+            if kept != whole:
+                rejected.append(f"{s}-{e} {cc} (special address space cut out)")
+            accepted = [str(x.network_address) if x.prefixlen == x.max_prefixlen else str(x) for x in kept]
+            if not accepted:
+                continue
+            for x in (ipaddress.ip_network(n) for n in accepted):  # the lookup holds exactly what the files hold
+                first, last = x.network_address, x.broadcast_address
+                if x.version == 4:
+                    rows4.append((int(first), int(last), cc))
+                else:
+                    rows6.append((f"{int(first):032x}", f"{int(last):032x}", cc))
             f = files.get(cc)
             if f is None:
                 f = files[cc] = open(f"{tmp_dir}/cc/{cc}.txt", "w")  # noqa: SIM115 - one file per country, closed below
-            for net in ipaddress.summarize_address_range(a, b):
-                f.write((str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)) + "\n")
+            f.write("".join(x + "\n" for x in accepted))
             n += 1
             if len(rows4) > 50000:
                 db.executemany("INSERT OR REPLACE INTO v4 VALUES (?,?,?)", rows4)
@@ -154,6 +168,8 @@ def build(ym: str, text: str, source: str = "dbip") -> None:
         db.commit()
     for f in files.values():
         f.close()
+    if rejected:
+        log(listcheck.describe("country database", rejected))
     if n < 100000:
         raise RuntimeError(f"Database looks incomplete ({n} ranges)")
     os.chmod(tmp_dir, 0o755)
