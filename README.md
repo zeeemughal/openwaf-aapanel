@@ -224,7 +224,7 @@ Installs upgraded from v1.4 keep DB-IP until you switch.
 
 Downloads (country database and the VPN & Datacenter lists) always check the server's certificate. Some aaPanel
 installs run the panel on a Python whose own CA file is missing; the plugin then also loads the system's CA bundle
-(`/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, ...) and, only if there is none, the
+(`/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, ...) and, only if none can be used, the
 `certifi` bundle that comes with aaPanel's Python. A bundle file that is not owned by root or is writable by others is
 skipped. The list logs (Settings -> Logs) name the bundle in use; a failed download is shown in Settings (country
 database) and on the VPN & Datacenter page (each list), with what to do: for *no usable CA certificates* install the
