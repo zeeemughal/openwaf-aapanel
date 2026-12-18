@@ -473,7 +473,8 @@ cfg["rate_rules"] = [rule("pr", "/rlp/resource/", "resource", 30, 600, 0), rule(
                      rule("pu", "/rlp/user/", "user", 30, 600, 0), rule("sl", "/rlp/slow/", "resource", 10, 20, 300),
                      rule("bn", "/rlp/ban/", "user", 10, 60, 5), rule("fh", "/rlp/firsthits/", "resource", 5, 10, 40),
                      rule("sd", "/rlp/sliding/", "session", 5, 10, 12), rule("ta", "/rlp/two/a/", "resource", 1000, 600, 0),
-                     rule("tb", "/rlp/two/b/", "resource", 10, 60, 0), rule("sw", "/rlp/slowwin/", "user", 5, 10, 0),
+                     rule("tb", "/rlp/two/b/", "resource", 10, 60, 0), rule("swr", "/rlp/slowwin/resource/", "resource", 5, 10, 0),
+                     rule("sws", "/rlp/slowwin/session/", "session", 5, 10, 0), rule("swu", "/rlp/slowwin/user/", "user", 5, 10, 0),
                      rule("sn", "/rlp/slownew/", "user", 5, 20, 0)]
 render.write(cfg)
 PY
@@ -525,14 +526,25 @@ wait $ap
 case "$codes" in *" 429") echo "PASS  rate limit: rule B (new counter) limited next to rule A traffic";; *) echo "FAIL  rate limit: rule B (new) next to A:$codes"; fail=1;; esac
 check "rate limit: rule B's new counter survives rule A's requests" 429 "${B3[@]}" "http://127.0.0.1/rlp/two/b/"
 # a slow request held open from the PREVIOUS window ends after the limit tripped in the new window: still limited
-W2=(--interface 127.0.0.47 -H 'Host: site-a.test')
-curl -s -o /dev/null "${W2[@]}" http://127.0.0.1/rlp/slowwin/
-$RP slow 127.0.0.47 /rlp/slowwin/ 14 >/dev/null & slowpid=$!
+# (one rule in each store, run side by side)
+declare -A SWIP=([resource]=127.0.0.47 [session]=127.0.0.50 [user]=127.0.0.51)
+swpids=()
+for coll in resource session user; do
+    curl -s -o /dev/null --interface "${SWIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/slowwin/$coll/"
+    $RP slow "${SWIP[$coll]}" "/rlp/slowwin/$coll/" 14 >/dev/null & swpids+=($!)
+done
 sleep 11
-codes=""; for _ in $(seq 1 6); do codes="$codes $(curl -s -o /dev/null -w '%{http_code}' "${W2[@]}" http://127.0.0.1/rlp/slowwin/)"; done
-wait $slowpid
-case "$codes" in *429) echo "PASS  rate limit: limited in the new window";; *) echo "FAIL  rate limit: new window:$codes"; fail=1;; esac
-check "rate limit: a slow request from the previous window does not end the block" 429 "${W2[@]}" "http://127.0.0.1/rlp/slowwin/"
+declare -A SWCODES
+for coll in resource session user; do
+    c=""; for _ in $(seq 1 6); do c="$c $(curl -s -o /dev/null -w '%{http_code}' --interface "${SWIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/slowwin/$coll/")"; done
+    SWCODES[$coll]=$c
+done
+wait "${swpids[@]}"
+for coll in resource session user; do
+    case "${SWCODES[$coll]}" in *429) echo "PASS  rate limit: limited in the new window ($coll)";; *) echo "FAIL  rate limit: new window ($coll):${SWCODES[$coll]}"; fail=1;; esac
+    check "rate limit: a slow request from the previous window does not end the block ($coll)" 429 \
+        --interface "${SWIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/slowwin/$coll/"
+done
 # a slow request started before the counter existed ends after the limit tripped: still limited until the window ends
 N2=(--interface 127.0.0.48 -H 'Host: site-a.test')
 $RP slow 127.0.0.48 /rlp/slownew/ 5 >/dev/null & slowpid=$!
