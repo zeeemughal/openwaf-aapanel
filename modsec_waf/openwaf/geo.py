@@ -273,9 +273,7 @@ def _v4_lines(cc_dir: str, code: str) -> list:
 
 def _v4_all(cc_dir: str) -> dict:
     """{country: merged IPv4 intervals} of a cc/ directory."""
-    return {
-        fn[:-4]: listguard.intervals(_v4_lines(cc_dir, fn[:-4]), 4) for fn in os.listdir(cc_dir) if fn.endswith(".txt")
-    }
+    return {fn[:-4]: listguard.intervals(_v4_lines(cc_dir, fn[:-4]), 4) for fn in os.listdir(cc_dir) if fn.endswith(".txt")}
 
 
 # ---- reference copies (the 30-day budget): <state>/list-history/geo/<time>.json.gz = {"source", "v4": {cc: [[a, b]]}}
