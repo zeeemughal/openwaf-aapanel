@@ -7,9 +7,11 @@
                                          at the end of a request)
   rate_parallel.py slow SRC PATH SECONDS one POST that sends its body over SECONDS seconds, 600 bytes a second (above
                                          mod_reqtimeout's MinRate, so Apache keeps it open; stored when it ends)
+  rate_parallel.py until SRC PATH EPOCH  the same, but the body's last byte is sent at the (fractional) Unix time EPOCH
 Prints the status codes.
 """
 
+import math
 import socket
 import sys
 import time
@@ -37,7 +39,22 @@ def status(s: socket.socket) -> str:
     return data.split(b" ")[1].decode() if data.count(b" ") else "000"
 
 
+def until(src: str, path: str, end: float) -> None:
+    steps = max(1, math.ceil(end - time.time()))  # at most a second between chunks (mod_reqtimeout's MinRate)
+    s = request(src, path, steps * 600)
+    try:
+        for i in range(steps, 0, -1):
+            time.sleep(max(0.0, (end - time.time()) / i))
+            s.sendall(b"a" * 600)
+        print(status(s))
+    except OSError as e:
+        print(f"000 ({e})")
+
+
 def main(argv: list) -> None:
+    if argv[1] == "until":
+        until(argv[2], argv[3], float(argv[4]))
+        return
     mode, src, path, n = argv[1], argv[2], argv[3], int(argv[4])
     if mode == "parallel":
         socks = [request(src, path, 1) for _ in range(n)]

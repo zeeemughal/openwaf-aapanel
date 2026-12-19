@@ -475,7 +475,8 @@ cfg["rate_rules"] = [rule("pr", "/rlp/resource/", "resource", 30, 600, 0), rule(
                      rule("sd", "/rlp/sliding/", "session", 5, 10, 12), rule("ta", "/rlp/two/a/", "resource", 1000, 600, 0),
                      rule("tb", "/rlp/two/b/", "resource", 10, 60, 0), rule("swr", "/rlp/slowwin/resource/", "resource", 5, 10, 0),
                      rule("sws", "/rlp/slowwin/session/", "session", 5, 10, 0), rule("swu", "/rlp/slowwin/user/", "user", 5, 10, 0),
-                     rule("sn", "/rlp/slownew/", "user", 5, 20, 0)]
+                     rule("sn", "/rlp/slownew/", "user", 5, 20, 0), rule("ssr", "/rlp/samesec/resource/", "resource", 5, 10, 0),
+                     rule("sss", "/rlp/samesec/session/", "session", 5, 10, 0), rule("ssu", "/rlp/samesec/user/", "user", 5, 10, 0)]
 render.write(cfg)
 PY
 sudo apache2ctl -t && sudo systemctl restart apache2
@@ -545,6 +546,31 @@ for coll in resource session user; do
     check "rate limit: a slow request from the previous window does not end the block ($coll)" 429 \
         --interface "${SWIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/slowwin/$coll/"
 done
+# a request from the previous window that ends in the SAME second as that window's end, after the new window's counter
+# was created in that second: still limited (an expiry equal to now is expired), in each store
+declare -A SSIP=([resource]=127.0.0.52 [session]=127.0.0.53 [user]=127.0.0.54)
+T0=$(python3 -c 'import time; time.sleep(1.05 - time.time() % 1); print(int(time.time()))')  # 0.05 s into second T0
+sspids=()
+for coll in resource session user; do  # the window starts in second T0 and ends at T0+10
+    curl -s -o /dev/null --interface "${SSIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/samesec/$coll/"
+done
+for coll in resource session user; do  # loaded in the old window, last byte at T0+10.6
+    $RP until "${SSIP[$coll]}" "/rlp/samesec/$coll/" "$((T0 + 10)).6" >/dev/null & sspids+=($!)
+done
+python3 -c "import time; time.sleep(max(0.0, $T0 + 10.1 - time.time()))"
+declare -A SSCODES
+for coll in resource session user; do  # second T0+10: the new window, its counter created before the held requests end
+    c=""; for _ in $(seq 1 6); do c="$c $(curl -s -o /dev/null -w '%{http_code}' --interface "${SSIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/samesec/$coll/")"; done
+    SSCODES[$coll]=$c
+done
+wait "${sspids[@]}"
+late=$(python3 -c "import time; print(int(time.time()) == $T0 + 10)")
+for coll in resource session user; do
+    case "${SSCODES[$coll]}" in *429) echo "PASS  rate limit: limited in the new window, same second ($coll)";; *) echo "FAIL  rate limit: new window, same second ($coll):${SSCODES[$coll]}"; fail=1;; esac
+    check "rate limit: a request ending in the same second as its window does not end the block ($coll)" 429 \
+        --interface "${SSIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/samesec/$coll/"
+done
+[ "$late" = True ] || echo "NOTE  same-second case: the held requests ended after second T0+10 (slow runner)"
 # a slow request started before the counter existed ends after the limit tripped: still limited until the window ends
 N2=(--interface 127.0.0.48 -H 'Host: site-a.test')
 $RP slow 127.0.0.48 /rlp/slownew/ 5 >/dev/null & slowpid=$!
