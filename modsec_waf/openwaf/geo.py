@@ -13,10 +13,13 @@ lookup IP
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import gzip
+import hashlib
 import io
 import ipaddress
+import json
 import os
 import shutil
 import sqlite3
@@ -24,8 +27,18 @@ import time
 from contextlib import closing
 from functools import lru_cache
 
-from . import listcheck, paths
-from .util import LockTimeout, TLSVerifyError, http_get, log, pop_log_arg, redirect_output, tls_source
+from . import listcheck, listguard, paths
+from .util import (
+    LockTimeout,
+    TLSVerifyError,
+    http_get,
+    log,
+    pop_log_arg,
+    read_json,
+    redirect_output,
+    tls_source,
+    write_json_atomic,
+)
 
 # lookup() state: the open read-only database and the (inode, mtime) it belongs to
 _db = None
@@ -111,7 +124,10 @@ def download_user(have: str = "") -> tuple:
 DOWNLOAD = {"dbip": download_dbip, "user": download_user}
 
 
-def build(ym: str, text: str, source: str = "dbip") -> None:
+def build(ym: str, text: str, source: str = "dbip", watch: tuple | None = None, accept: bool = False) -> None:
+    """Build the lookup DB and per-country files from start,end,cc CSV and put them in use - unless the update changes
+    far more than normal (change_problem): then it is held (Held raised, the database in use is kept). `watch`:
+    (countries on allow lists, countries on block lists)."""
     tmp_dir = paths.GEO_DIR + ".new"
     shutil.rmtree(tmp_dir, ignore_errors=True)
     os.makedirs(tmp_dir + "/cc")
@@ -173,18 +189,276 @@ def build(ym: str, text: str, source: str = "dbip") -> None:
     if n < 100000:
         raise RuntimeError(f"Database looks incomplete ({n} ranges)")
     os.chmod(tmp_dir, 0o755)
+    meta = {"version": ym, "source": source, "ranges": n, "countries": len(files), "sha256": digest(text)}
+    problem = change_problem(tmp_dir, source, n, watch) if not accept else ""
+    if problem:
+        hold(tmp_dir, meta, problem)
+    install(tmp_dir, meta)
+    log("Built {} ranges for {} countries ({} {})".format(n, len(files), SOURCES[source]["name"], ym))
+
+
+# ---------------------------------------------------------------- holds (see listguard for the network lists)
+# Calibrated on ip-location-db user-country (daily, 2026-06..12) and DB-IP Lite (monthly, 2025-02..2026-12): the share
+# of a country's IPv4 addresses one update removes is below 1% (p99) for countries of a million addresses or more, but
+# real updates move up to 27% of a large country (DB-IP, GB in one month) and 73% of a small one (user-country, VG).
+# Over 30 days (user-country): countries of 16M+ addresses lost at most 5.1% and gained at most 10.9% (GB 0.6%, PK 2.4%,
+# AE 3.8% removed); above 20% only SC (1M+) and VG (64K+) - offshore registrations. No country gained a quarter of a /8
+# in 30 days. DB-IP publishes monthly (one release per 30 days) and gained up to 3.1 /8 in one release (US; GB 2.1,
+# CA 1.1): a block list with such a country holds those releases for review. All IPv4 changing country: at most 0.2%
+# in 30 days (user-country), 1.9% in three months (DB-IP).
+COUNTRY_MAX_SHARE = 0.10  # per update: a country in use loses (allow) / gains (block) more than this share ...
+COUNTRY_MAX_SHARE_30D = 0.20  # ... or, against the database in use 30 days ago, more than this share ...
+COUNTRY_MIN_ADDRESSES = 65536  # ... and at least this many IPv4 addresses: held
+BLOCK_GAIN_CAP = 2**24  # a blocked country never gains a /8 or more in one update (whatever its size) ...
+BLOCK_GAIN_CAP_30D = 2 * 2**24  # ... or two /8s in 30 days
+MAX_RANGES_CHANGE = 0.5  # far fewer / far more ranges than the database in use: held
+MAX_MOVED = 0.10  # share of all IPv4 addresses that change country in one update: held
+MAX_MOVED_30D = 0.05  # ... against the database in use 30 days ago
+SNAPSHOT_EVERY = 7 * 86400  # a reference copy of the per-country IPv4 ranges at most this often
+WINDOW = 30 * 86400
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def held_dir() -> str:
+    return paths.GEO_DIR + ".held"
+
+
+def held_file() -> str:
+    """The record of a held database lives INSIDE the held directory: the build and its record move as one unit."""
+    return held_dir() + "/meta.json"
+
+
+def build_digest(directory: str) -> str:
+    """SHA-256 over a built database (geo.db and every country file): what accept installs is exactly what was held."""
+    h = hashlib.sha256()
+    for rel in ["geo.db"] + sorted("cc/" + f for f in os.listdir(directory + "/cc")):
+        h.update(rel.encode() + b"\0")
+        with open(os.path.join(directory, rel), "rb") as f:
+            while True:
+                chunk = f.read(1 << 20)
+                if not chunk:
+                    break
+                h.update(chunk)
+    return h.hexdigest()
+
+
+def held() -> dict:
+    """{"version", "source", "sha256", "problem", "since", "time", ...} of a held database, {} when none."""
+    h = read_json(held_file(), {})
+    return h if isinstance(h, dict) and h.get("sha256") and os.path.isdir(held_dir()) else {}
+
+
+def watched(cfg: dict, sites: dict) -> tuple:
+    """(countries some rule allows only, countries some rule blocks) - global and per site."""
+    from . import countries
+
+    allow: set = set()
+    block: set = set()
+    rules = [countries.global_rule(cfg)] + [(e["mode"], e["list"]) for e in countries.site_overrides(cfg, sites).values()]
+    for mode, codes in rules:
+        (allow if mode == "allow" else block if mode == "block" else set()).update(codes)
+    return allow, block
+
+
+def _v4_lines(cc_dir: str, code: str) -> list:
+    try:
+        with open(os.path.join(cc_dir, code + ".txt")) as f:
+            return [ln.strip() for ln in f if ln.strip() and ":" not in ln]
+    except OSError:
+        return []
+
+
+def _v4_all(cc_dir: str) -> dict:
+    """{country: merged IPv4 intervals} of a cc/ directory."""
+    return {fn[:-4]: listguard.intervals(_v4_lines(cc_dir, fn[:-4]), 4) for fn in os.listdir(cc_dir) if fn.endswith(".txt")}
+
+
+# ---- reference copies (the 30-day budget): <state>/list-history/geo/<time>.json.gz = {"source", "v4": {cc: [[a, b]]}}
+def _history_dir() -> str:
+    return paths.STATE_DIR + "/list-history/geo"
+
+
+def _snapshots() -> list:
+    out = []
+    with contextlib.suppress(OSError):
+        for fn in os.listdir(_history_dir()):
+            if fn.endswith(".json.gz") and fn[: -len(".json.gz")].isdigit():
+                out.append((int(fn[: -len(".json.gz")]), os.path.join(_history_dir(), fn)))
+    return sorted(out)
+
+
+def _snapshot(cc_dir: str, source: str, now: int, reset: bool = False) -> None:
+    """Keep a reference copy of the database now in use (at most every SNAPSHOT_EVERY; `reset`: the only one)."""
+    snaps = _snapshots()
+    if reset:
+        for _t, p in snaps:
+            with contextlib.suppress(OSError):
+                os.remove(p)
+        snaps = []
+    if snaps and now - snaps[-1][0] < SNAPSHOT_EVERY:
+        return
+    os.makedirs(_history_dir(), mode=0o700, exist_ok=True)
+    data = {"source": source, "v4": {c: [[f"{x:x}", f"{y:x}"] for x, y in v] for c, v in _v4_all(cc_dir).items()}}
+    p = os.path.join(_history_dir(), f"{now}.json.gz")
+    with open(p + ".tmp", "wb") as f:
+        f.write(gzip.compress(json.dumps(data).encode(), mtime=0))
+    os.replace(p + ".tmp", p)
+    older = [x for x in _snapshots() if x[0] <= now - WINDOW - 86400]
+    for _t, p_old in older[:-1]:  # keep one copy older than the window (the reference) and the newer ones
+        with contextlib.suppress(OSError):
+            os.remove(p_old)
+
+
+def _reference(source: str, now: float):
+    """{country: IPv4 intervals} of the copy in use about 30 days ago (the oldest one when the history is younger),
+    None when there is none (of this source) or it is unreadable."""
+    snaps = _snapshots()
+    older = [x for x in snaps if x[0] <= now - WINDOW]
+    pick = older[-1] if older else (snaps[0] if snaps else None)
+    if not pick:
+        return None
+    try:
+        with gzip.open(pick[1], "rt") as f:
+            data = json.load(f)
+        if data.get("source") != source:
+            return None
+        return {c: [(int(x, 16), int(y, 16)) for x, y in v] for c, v in data["v4"].items()}
+    except (OSError, ValueError, EOFError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def _moved(old: dict, new: dict) -> tuple:
+    """(IPv4 addresses that changed country - estimated from the per-country totals, all IPv4 addresses before)."""
+    so = {c: listguard.size(v) for c, v in old.items()}
+    sn = {c: listguard.size(v) for c, v in new.items()}
+    return sum(abs(sn.get(c, 0) - so.get(c, 0)) for c in set(so) | set(sn)) // 2, sum(so.values())
+
+
+def _country_problem(old: dict, new: dict, allow: set, block: set, share: float, cap: int, label: str) -> str:
+    for code in sorted(allow | block):
+        before, after = old.get(code, []), new.get(code, [])
+        size = listguard.size(before)
+        common = listguard.overlap(before, after)
+        if code in allow:
+            lost = size - common
+            if size and lost >= COUNTRY_MIN_ADDRESSES and lost > share * size:
+                share_text = f"{100 * lost / size:.0f}%{label}"
+                return f"{code} (on an allow list) loses {lost:,} of its {size:,} IPv4 addresses ({share_text})"
+        if code in block:
+            gained = listguard.size(after) - common
+            limit = min(share * size, cap) if size else cap
+            if gained >= COUNTRY_MIN_ADDRESSES and (gained > limit or gained >= cap):
+                return f"{code} (on a block list) gains {gained:,} IPv4 addresses ({listguard.describe_space(gained, 4)}{label})"
+    return ""
+
+
+def change_problem(new_dir: str, source: str, ranges: int, watch: tuple | None) -> str:
+    """Why the database built in `new_dir` is held ("" = fine). Compared only with a database in use from the SAME
+    source (none: the first download - nothing to compare; a switch of the source is the admin's own choice and starts
+    a new baseline): per update, and against the copy in use about 30 days ago (the 30-day budget)."""
+    cur_source, _ = installed()
+    cc_old, cc_new = paths.GEO_DIR + "/cc", new_dir + "/cc"
+    if cur_source != source or not os.path.isdir(cc_old):
+        return ""
+    prev = _state("geo_ranges")
+    if prev.isdigit() and int(prev) and not (1 - MAX_RANGES_CHANGE) * int(prev) <= ranges <= int(prev) / (1 - MAX_RANGES_CHANGE):
+        return f"{ranges} ranges instead of {prev}"
+    old, new = _v4_all(cc_old), _v4_all(cc_new)
+    moved, total = _moved(old, new)
+    if total and moved > MAX_MOVED * total:
+        return f"{moved:,} of {total:,} IPv4 addresses changed country"
+    allow, block = watch if watch is not None else (set(), set())
+    problem = _country_problem(old, new, allow, block, COUNTRY_MAX_SHARE, BLOCK_GAIN_CAP, "")
+    if problem:
+        return problem
+    ref = _reference(source, time.time())
+    if ref is None:  # no copy yet (an install from before 1.8): the database in use becomes the first one
+        _snapshot(cc_old, source, int(time.time()))
+        return ""
+    moved, total = _moved(ref, new)
+    if total and moved > MAX_MOVED_30D * total:
+        return f"{moved:,} of {total:,} IPv4 addresses changed country compared with 30 days ago"
+    return _country_problem(ref, new, allow, block, COUNTRY_MAX_SHARE_30D, BLOCK_GAIN_CAP_30D, ", compared with 30 days ago")
+
+
+class Held(RuntimeError):
+    pass
+
+
+def hold(tmp_dir: str, meta: dict, problem: str) -> None:
+    """Keep the built database for review (geo.held, with its record and the digest of the build inside, moved as one
+    unit), keep the one in use, raise Held."""
+    prev = held()
+    now = int(time.time())
+    since = listguard.when(prev.get("since"), now) or now
+    record = dict(meta, problem=problem, time=now, since=int(since), build=build_digest(tmp_dir))
+    with open(tmp_dir + "/meta.json", "w") as f:
+        json.dump(record, f)
+    old = held_dir() + ".old"
+    shutil.rmtree(old, ignore_errors=True)
+    if os.path.exists(held_dir()):
+        os.rename(held_dir(), old)
+    os.rename(tmp_dir, held_dir())
+    shutil.rmtree(old, ignore_errors=True)
+    raise Held(
+        "{} {}: update held - {}; the database in use is kept and the next download is checked again".format(
+            SOURCES[meta["source"]]["name"], meta["version"], problem
+        )
+    )
+
+
+def install(new_dir: str, meta: dict) -> None:
+    switched = installed()[0] not in ("", meta["source"])
+    with contextlib.suppress(OSError):
+        os.remove(new_dir + "/meta.json")
     old = paths.GEO_DIR + ".old"
     shutil.rmtree(old, ignore_errors=True)
     if os.path.exists(paths.GEO_DIR):
         os.rename(paths.GEO_DIR, old)
-    os.rename(tmp_dir, paths.GEO_DIR)
+    os.rename(new_dir, paths.GEO_DIR)
     shutil.rmtree(old, ignore_errors=True)
     os.makedirs(paths.STATE_DIR, exist_ok=True)
-    with open(paths.STATE_DIR + "/geo_version", "w") as f:
-        f.write(ym)
-    with open(paths.STATE_DIR + "/geo_source", "w") as f:
-        f.write(source)
-    log("Built {} ranges for {} countries ({} {})".format(n, len(files), SOURCES[source]["name"], ym))
+    for name, value in (("geo_version", meta["version"]), ("geo_source", meta["source"]), ("geo_ranges", meta["ranges"])):
+        with open(f"{paths.STATE_DIR}/{name}", "w") as f:
+            f.write(str(value))
+    if new_dir != held_dir():  # a normal update ends a hold
+        shutil.rmtree(held_dir(), ignore_errors=True)
+    with contextlib.suppress(OSError):  # the record of a hold before 1.8 (kept outside the held directory)
+        os.remove(paths.STATE_DIR + "/geo_held.json")
+    now = int(time.time())
+    if switched:  # a new baseline: shown in Settings; the budget history starts again
+        write_json_atomic(paths.STATE_DIR + "/geo_baseline.json", {"time": now, "source": meta["source"]}, mode=0o644)
+    _snapshot(paths.GEO_DIR + "/cc", meta["source"], now, reset=switched)
+
+
+def baseline() -> dict:
+    """{"time", "source"} of the last source switch (a new baseline, not compared with anything) or {}."""
+    b = read_json(paths.STATE_DIR + "/geo_baseline.json", {})
+    return b if isinstance(b, dict) and isinstance(b.get("time"), int) and b.get("source") in SOURCES else {}
+
+
+def accept(sha256: str) -> str:
+    """Apply the held database an admin reviewed (bound to the SHA-256 of its download, and to the build itself).
+    Raises RuntimeError."""
+    from .anon import lists_lock
+
+    with lists_lock():
+        h = held()
+        if not h:
+            raise RuntimeError("No country database is held (a later update may have been applied by itself)")
+        if not sha256 or sha256.strip().lower() != str(h["sha256"]).lower():
+            raise RuntimeError("The held country database changed since you looked at it - review it again")
+        if installed()[0] not in ("", h.get("source")):
+            raise RuntimeError("The country database source was switched since - nothing to accept")
+        if build_digest(held_dir()) != h.get("build"):
+            raise RuntimeError("The held country database does not match its record - not applied")
+        install(held_dir(), h)
+        log("Held country database accepted ({} {}, sha256 {})".format(h.get("source"), h.get("version"), h["sha256"]))
+        src = str(h.get("source") or "")
+        return "{} {}".format(SOURCES.get(src, {}).get("name", src), h.get("version"))
 
 
 def _state(name):
@@ -205,7 +479,7 @@ def last_error() -> str:
     return _state("geo_error")
 
 
-def update(source: str, force: bool = False) -> bool:
+def update(source: str, force: bool = False, watch: tuple | None = None) -> bool:
     """Download + build `source` if needed. Raises on failure (the database in use is kept)."""
     if source not in SOURCES:
         raise RuntimeError("Unknown country database: " + source)
@@ -215,7 +489,14 @@ def update(source: str, force: bool = False) -> bool:
     if text is None:
         log("{} {} is already the newest version".format(SOURCES[source]["name"], version))
         return False
-    build(version, text, source)
+    if watch is None:
+        try:
+            from . import config, panel
+
+            watch = watched(config.load(), panel.sites())
+        except Exception as e:  # noqa: BLE001 - without the countries in use, only the whole-database checks run
+            log(f"countries in use unknown ({e}) - only the whole-database checks run")
+    build(version, text, source, watch)
     return True
 
 
@@ -311,14 +592,20 @@ def main(argv: list) -> int:
         redirect_output(log_file)
     if len(argv) > 1 and argv[1] == "update":
         from . import config
+        from .anon import lists_lock
 
         source = config.load().get("geo_source", "dbip")
         log("HTTPS downloads use the CA certificates from " + tls_source())
         try:
-            if update(source, force="--force" in argv):
+            with lists_lock():  # one list update at a time
+                updated = update(source, force="--force" in argv)
+            if updated:
                 regenerate_config()
             _write_error("")
             log("Done")
+        except LockTimeout:
+            log("Another list update is running - try again when it is done")
+            return 1
         except Exception as e:
             _write_error("{}: {}".format(SOURCES.get(source, {}).get("name", source), e))
             log(f"ERROR: {e} - the country database in use was kept")

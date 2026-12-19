@@ -43,6 +43,12 @@ def anon_needs_apply(cfg: dict, changed: list) -> bool:
     return any(c in used for c in changed)
 
 
+def held_needs_apply(cfg: dict, held_changed: list) -> bool:
+    """A held update that monitor-mode rules use appeared, changed or ended."""
+    cats = (cfg.get("anon") or {}).get("categories") or {}
+    return any(cats.get(c) == "monitor" for c in held_changed)
+
+
 def pending_file() -> str:
     return paths.STATE_DIR + "/lists_pending.json"
 
@@ -59,8 +65,18 @@ def _set_pending(why: list) -> None:
 
 
 def update() -> list:
-    """Run both updates and re-apply once. Returns why the configuration was re-applied ([] = not needed)."""
+    """Run both updates and re-apply once (one list update at a time: anon.lists_lock). Returns why the configuration
+    was re-applied ([] = not needed)."""
     redirect_output(paths.GEO_LOG)
+    try:
+        with anon.lists_lock():
+            return _update()
+    except LockTimeout:
+        log("Another list update is running - this one is skipped (the next daily run picks the lists up)")
+        return []
+
+
+def _update() -> list:
     source = config.load().get("geo_source", "dbip")
     log("HTTPS downloads use the CA certificates from " + tls_source())
     geo_changed = False
@@ -74,7 +90,8 @@ def update() -> list:
     redirect_output(paths.ANON_LOG)
     log("HTTPS downloads use the CA certificates from " + tls_source())
     changed: list = []
-    anon.update(changed=changed)
+    held_changed: list = []
+    anon.update(changed=changed, held_changed=held_changed)
     why: list = []
     pending = read_json(pending_file()).get("why") or []  # a re-apply that was skipped or failed last time
     try:
@@ -82,7 +99,7 @@ def update() -> list:
         sites = panel.sites()
         if geo_changed and geo.in_use(cfg, sites):
             why.append("country database")
-        if changed and anon_needs_apply(cfg, changed):
+        if (changed and anon_needs_apply(cfg, changed)) or held_needs_apply(cfg, held_changed):
             why.append("network lists")
         why += [w for w in pending if w not in why]
         with config.lock():  # load + apply under the lock: never re-apply settings that the panel just replaced

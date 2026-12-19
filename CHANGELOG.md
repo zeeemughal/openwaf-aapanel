@@ -58,6 +58,19 @@ All notable changes to this project are documented here. The format follows
   logs request text, and does not fire for a form with an empty file input next to a real upload.
 
 ### Security
+- **Unattended list updates are held when they change far more than normal** (the same rules as OpenWAF for
+  Traefik 0.1.4, calibrated on a year of the real lists). A held update keeps the list or country database in use, shows
+  the reason and what it changes, is checked again with the next download, and can be accepted by an admin - bound to
+  its SHA-256, and beyond the hard limit only with an extra confirmation. Network lists: gross added address space per
+  day and per 30 days (accepted copies under `state/list-history/`), entries added / removed, cooling-off after a hold
+  (less than half a day's allowance of the held space - a held change does not come back in large parts). Only network
+  failures widen the allowance; a download the source got wrong does not. Monitor-mode Tor / VPN / datacenter rules may
+  use a held list (in its own file), Block rules never. Country database: ranges, IPv4 addresses changing country, and
+  per country in use (allow-only: loses, block: gains more than 10% and at least 65,536 IPv4 addresses), per update and
+  over 30 days (20% per country, 5% of all IPv4, against a stored copy from 30 days ago); a blocked country gains at
+  most a /8 per update and two /8s per 30 days. A held database and its record move as one unit, and accept rechecks
+  the digest of the build itself. Held network lists are stored per content and checked before Monitor rules use
+  them; unused ones are deleted. A damaged list state (not an object) counts as empty. One list update runs at a time.
 - **Every entry of a downloaded list is checked before it is used.** The daily update applied any download above a
   minimum size, including entries such as `0.0.0.0/0`. Now:
   - only plain IP / CIDR text is accepted (hex digits, `.`, `:`, `/`): an IPv6 scope id such as `%zone`, a line break

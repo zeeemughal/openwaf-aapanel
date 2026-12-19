@@ -257,6 +257,28 @@ bundle; a certificate for another host name points to a wrong DNS answer, a capt
 In a check against Apple's published iCloud Private Relay locations (41,845 IPv4 ranges, December 2026),
 user-country matched 100%, DB-IP Lite 45% (Pakistan 0%, UK 17%).
 
+**Unattended updates are checked.** The daily update applies a new country database or network list by itself only
+when it looks like normal churn. An update that changes far more is **held**: the version in use stays, the reason
+and what the update changes are shown (Settings for the country database, the VPN & Datacenter page for the lists),
+and the next download is checked again - a normal one applies by itself. You can accept a held update after looking
+at it (the button is bound to the SHA-256 shown, so a different update is never applied by mistake). Held:
+- a network list that adds more address space than about half the list or one /8 (IPv4) / /23 (IPv6) in a day (more
+  for a list that could not be updated for a while), more than two /8s within 30 days, or adds / removes more than half
+  of its entries; for 30 days after a hold, a list may take over less than half a day's allowance of the held space.
+  Only failed downloads (network, server) let the allowance grow - a download the source got wrong does not. Monitor
+  mode may already use a held Tor / VPN / datacenter list (it blocks nobody); Block always uses the list in use. Even an
+  accepted update may not add more than four /8s (IPv4) / a /20 (IPv6) unless you also confirm "beyond the hard limit";
+- a country database (same source as the one in use) with far fewer or more ranges, more than 10% of all IPv4
+  addresses changing country, or a country your rules use that loses (allow-only rules) or gains (block rules) more
+  than 10% of its IPv4 addresses and at least 65,536 of them. The same over 30 days, against a copy of the per-country
+  IPv4 ranges in use 30 days ago (under `state/list-history/geo/`): more than 5% of all IPv4 addresses, or more than
+  20% of a country your rules use - so a country cannot be shifted a little every day. A blocked country never gains a
+  /8 or more in one update, or two /8s in 30 days, however large it is. These thresholds come from half a year of daily
+  user-country and two years of monthly DB-IP releases: large countries change by well under 1% a day and at most a
+  few percent in 30 days (GB 0.6%, PK 2.4%, AE 3.8%), but single releases do move 25-30% of a country (DB-IP, GB in July
+  2026). The first download, and a switch to the other source, are not compared with anything: every entry is still
+  checked, and Settings shows "new baseline" for 30 days.
+
 ## VPN & Datacenter
 
 | Type | Covers | Source |
