@@ -28,7 +28,7 @@ sys.path.insert(0, _HERE)
 # names are known to readers and linters; None until the first _bind().
 VERSION = CATEGORIES = None
 anon = collector = config = countries = engine = exempt = geo = panel = paths = preview = rules = stats = tuning = None
-watchdog = ratestate = V = util = None
+watchdog = ratestate = updatecheck = V = util = None
 arg = err = norm_ip = ok = to_bool = to_int = None
 
 
@@ -52,7 +52,7 @@ def _bind():
             del sys.modules[name]
     import openwaf
     from openwaf import anon, collector, config, countries, engine, exempt, geo, panel, paths, preview, rules, stats
-    from openwaf import ratestate, tuning, watchdog
+    from openwaf import ratestate, tuning, updatecheck, watchdog
     from openwaf import validate
     from openwaf import util
 
@@ -69,6 +69,7 @@ def _bind():
         stats=stats,
         watchdog=watchdog,
         ratestate=ratestate,
+        updatecheck=updatecheck,
         countries=countries,
         anon=anon,
         preview=preview,
@@ -181,7 +182,16 @@ class modsec_waf_main:
             "global_monitor_until": cfg.get("monitor_until", 0),
         }
         r.update(watchdog.status())
+        r["update"] = updatecheck.status(bool(cfg.get("update_check", True)), VERSION)
         return r
+
+    def dismiss_update(self, args):
+        """Hide the update notice for this version (a newer release shows it again)."""
+        try:
+            updatecheck.dismiss(arg(args, "version", "") or "")
+        except (ValueError, OSError) as e:
+            return err(f"Not dismissed: {e}")
+        return ok("Dismissed")
 
     def install_engine(self, args):
         """Build mod_security2.so and/or download CRS in the background."""
@@ -320,7 +330,7 @@ class modsec_waf_main:
             "deny_status",
         ):
             cfg[key] = config.clamp(key, arg(args, key, cfg.get(key)))
-        for key in ("response_inspection", "log_lowscore", "log_summarize", "auto_rebuild", "block_direct_ip"):
+        for key in ("response_inspection", "log_lowscore", "log_summarize", "auto_rebuild", "block_direct_ip", "update_check"):
             if arg(args, key) is not None:
                 cfg[key] = to_bool(arg(args, key))
         for key in ("log_days", "log_max_mb"):

@@ -323,6 +323,17 @@
         }
     }
 
+    /* "OpenWAF X.Y.Z is available": only a notice - the link is built from the validated version, never from GitHub's text */
+    var VER_RE = /^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$/;
+    function updateAlert(u) {
+        if (!u || !u.update_available || u.dismissed || !VER_RE.test(u.latest || '')) return '';
+        var url = 'https://github.com/zeeemughal/openwaf-aapanel/releases/tag/v' + u.latest;
+        return '<div class="mw-alert info" id="mw-update"><b>OpenWAF ' + esc(u.latest) + ' is available</b> (you run '
+            + esc(u.current) + ') - <a class="mw-link" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">release notes</a>. '
+            + 'Update from the plugin\'s release page; nothing is installed automatically. '
+            + '<span class="mw-btn sm" id="mw-update-dismiss" data-ver="' + esc(u.latest) + '">Dismiss</span></div>';
+    }
+
     function renderOverview(st) {
         api('get_overview', { range: state.range, site_name: state.site }, function (d) {
             st = d.status;
@@ -330,6 +341,7 @@
             if (st.enabled && st.acme_warning) h += acmeAlert(st.acme_warning);
             if (st.enabled && (st.monitor_open || []).length) h += monitorOpenAlert(st.monitor_open);
             if ((st.exempt_paths_dropped || []).length) h += droppedAlert(st.exempt_paths_dropped);
+            h += updateAlert(st.update);
             if (!st.enabled) {
                 h += '<div class="mw-alert warn">The WAF is installed but <b>switched off</b>. No requests are inspected. '
                     + '<span class="mw-btn pri sm" id="mw-turn-on">Turn on</span></div>';
@@ -392,6 +404,9 @@
             bindExemptLink();
             $('#mw-range [data-r]').on('click', function () { state.range = $(this).data('r'); renderOverview(st); });
             $('#mw-ov-site').on('change', function () { state.site = $(this).val(); renderOverview(st); });
+            $('#mw-update-dismiss').on('click', function () {
+                api('dismiss_update', { version: $(this).data('ver') }, function (r) { done(r, overview); });
+            });
             $('#mw-turn-on').on('click',
                 function () { api('set_enabled', { enabled: 1 }, function (r) { done(r, function () { renderOverview(st); }); }); });
             $('#mw-sw-enabled').on('click', function () {
@@ -1864,6 +1879,13 @@
             if (el && el.scrollIntoView) el.scrollIntoView();
         }
     }
+    function updateCheckNote(u) {
+        if (!u || !u.enabled || !u.checked_at) return '';
+        return '<div class="mw-help mw-m0">Last check ' + esc(new Date(u.checked_at * 1000).toLocaleString()) + ': '
+            + (u.ok ? 'latest release ' + esc(u.latest || '-') : '<span class="mw-fail-text">could not check (' + esc(u.error) + ')</span>')
+            + '</div>';
+    }
+
     function settings() {
         api('get_config', {}, function (cfg) {
             api('get_status', {}, function (st) {
@@ -1891,6 +1913,12 @@
                     + formRow('Apache updates', '<label><input type="checkbox" id="mw-s-auto"'
                     + (cfg.auto_rebuild !== false ? ' checked' : '') + '>'
                         + ' Rebuild the ModSecurity module automatically when Apache is reinstalled or upgraded</label>')
+                    + formRow('Update notice', '<label><input type="checkbox" id="mw-s-upd"' + (cfg.update_check !== false ? ' checked' : '')
+                        + '> Check once a day whether a newer OpenWAF release exists</label>'
+                        + tip('One HTTPS request a day to api.github.com with a generic User-Agent (no install id, host name or '
+                            + 'settings); GitHub sees the server\'s IP address. It only shows a notice on the Overview - nothing is '
+                            + 'downloaded or installed. Off: no request at all.')
+                        + updateCheckNote(st.update))
                     + formRow('', '<span class="mw-btn pri" id="mw-s-save">Save</span>')
                     + '</div>'
                     + exemptCard(cfg, st)
@@ -1926,6 +1954,7 @@
                         api('set_global', { log_days: $('#mw-s-days').val(), log_max_mb: $('#mw-s-maxmb').val(),
                             log_lowscore: $('#mw-s-low').is(':checked') ? 1 : 0, auto_rebuild: $('#mw-s-auto').is(':checked') ? 1 : 0,
                             log_summarize: $('#mw-s-sum').is(':checked') ? 1 : 0,
+                            update_check: $('#mw-s-upd').is(':checked') ? 1 : 0,
                             block_direct_ip: dip ? 1 : 0 }, function (r) { done(r, settings); });
                     };
                     if (dip && cfg.block_direct_ip === false) {

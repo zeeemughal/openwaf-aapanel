@@ -12,6 +12,8 @@ var STATUS = {
         user: { name: 'ip-location-db user-country', credit: 'ip-location-db (user-country)', link: 'https://github.com/sapics/ip-location-db',
             license: 'public domain (PDDL)', updates: 'daily' }
     },
+    update: { enabled: true, current: '1.8.0', latest: '1.9.0', update_available: true, dismissed: false,
+        release_url: 'https://github.com/zeeemughal/openwaf-aapanel/releases/tag/v1.9.0', checked_at: NOW - 3600, ok: true, error: '' },
     geo_error: '', geo_running: false, building: false, build: { module: { status: 'ok', msg: 'ModSecurity 2.9.15', time: NOW } },
     enabled: true, enabled_setting: true, mode: 'detect', paranoia: 1, include_present: true, db_size: 5242880, log_max_mb: 1024,
     problem: null, problem_msg: '', since: null, last_rebuild: null, recovered: null, acme_warning: null, exempt_paths_dropped: []
