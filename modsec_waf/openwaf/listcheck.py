@@ -46,7 +46,7 @@ SPECIAL_NETS = [
         "100:0:0:1::/64",  # dummy prefix
         "2001::/32",  # Teredo
         "2001:2::/48",  # benchmarking
-        "2001:10::/28",  # ORCHID, ORCHIDv2
+        "2001:10::/28",  # ORCHID (deprecated; ORCHIDv2, 2001:20::/28, is globally reachable)
         "2001:db8::/32",  # documentation
         "2002::/16",  # 6to4
         "3fff::/20",  # documentation

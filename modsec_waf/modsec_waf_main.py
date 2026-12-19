@@ -164,6 +164,8 @@ class modsec_waf_main:
             "geo_built_source": geo.installed()[0],
             "geo_sources": geo.SOURCES,
             "geo_error": geo.last_error(),
+            "geo_held": geo.held(),  # a held update (reason, sha256) - the admin may accept it
+            "geo_baseline": geo.baseline(),  # the last source switch: a new baseline (not compared with anything)
             "geo_running": panel.script_running("geo.py") or panel.script_running("lists.py"),
             "building": engine.build_running(),
             "build": build,
@@ -747,6 +749,7 @@ class modsec_waf_main:
                 "entries": cnt.get(k, 0),
                 "updated": (st.get(k) or {}).get("updated", 0),
                 "error": (st.get(k) or {}).get("error", ""),  # the last download failed (the list in use was kept)
+                "held": (st.get(k) or {}).get("refused") or None,  # an update held for review (reason, sha256)
             }
             for k, s in anon.SOURCES.items()
         ]
@@ -797,6 +800,31 @@ class modsec_waf_main:
             return err("The lists are not downloaded yet ({}). Click 'Update lists' first.".format(", ".join(missing)))
         cfg["anon"] = a
         return self._acme_note(self._save_apply(cfg, "Anonymous network rules saved"), cfg)
+
+    def accept_list(self, args):
+        """Apply a held list update an admin reviewed: `list_name` (geo or a network list), the `sha256` shown to them,
+        `beyond_hard_cap` for an update beyond the hard limit. Then the rules are applied again."""
+        name = arg(args, "list_name", "")
+        sha = (arg(args, "sha256", "") or "").strip()
+        beyond = to_bool(arg(args, "beyond_hard_cap", "0"))
+        try:
+            if name == "geo":
+                what = geo.accept(sha)
+            elif name in anon.SOURCES:
+                what = anon.accept(name, sha, beyond)
+            else:
+                return err("Unknown list")
+        except util.LockTimeout:
+            return err("A list update is running - try again when it is done")
+        except RuntimeError as e:
+            return err(str(e))
+        panel.write_log(f"Held list update accepted: {name} (sha256 {sha})")
+        try:
+            with config.lock():
+                r = engine.apply(config.load())
+        except util.LockTimeout:
+            return ok(f"Accepted ({what}); another change is being applied - the next one uses it")
+        return ok(f"Accepted: {what}") if r.get("status") else err(f"Accepted ({what}), but applying failed: {r.get('msg')}")
 
     def update_anon(self, args):
         if panel.script_running("anon.py") or panel.script_running("lists.py"):
