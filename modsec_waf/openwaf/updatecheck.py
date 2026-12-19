@@ -254,7 +254,7 @@ def run(
 
 def dismissed() -> str:
     v = _read(dismissed_path()).get("version")
-    return v if parse_version(v) else ""
+    return str(v) if parse_version(v) else ""
 
 
 def dismiss(version: str) -> None:
