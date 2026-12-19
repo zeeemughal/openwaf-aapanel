@@ -56,7 +56,12 @@ jobs:
         engine: [debian, pinned]   # distribution package / the pinned version built by lib/build_modsec.sh
     steps:
       - uses: actions/checkout@v4
-      - run: tools/ci/e2e.sh
+      - name: tools/ci/e2e.sh
+        # FAIL / NOTE lines also as annotations (readable through the checks API without downloading the log)
+        run: |
+          set -o pipefail
+          tools/ci/e2e.sh 2>&1 | tee e2e.txt || { grep -E '^(FAIL|NOTE) ' e2e.txt | head -50 | sed 's/^/::error title=e2e::/'; exit 1; }
+          grep -E '^NOTE ' e2e.txt | sed 's/^/::warning title=e2e::/' || true
         env:
           E2E_ENGINE: ${{ matrix.engine }}
       - name: Real anonymous-network lists in Apache (load + memory)
