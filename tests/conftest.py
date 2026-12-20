@@ -48,3 +48,16 @@ def ctx():
         "custom_rules": None,
         "geo_nets": lambda cc: {"GB": ["2.16.0.0/13", "2a00:1450::/32"], "PK": ["39.32.0.0/11"]}.get(cc, []),
     }
+
+
+@pytest.fixture(autouse=True)
+def _no_real_update_check(monkeypatch):
+    """Tests never ask GitHub: the update check's real fetcher fails loudly (tests pass their own)."""
+    from openwaf import updatecheck
+
+    def blocked(*a, **k):
+        raise AssertionError("a test tried a real request to GitHub")
+
+    real_get = updatecheck._get  # https_get runs this in its worker thread: blocking it blocks every request
+    monkeypatch.setattr(updatecheck, "_get", blocked)
+    return real_get
