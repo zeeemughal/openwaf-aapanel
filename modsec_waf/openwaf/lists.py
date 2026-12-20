@@ -11,11 +11,12 @@ does an old cron file: /etc/cron.d/modsec_waf is rewritten only by `install.sh i
 
 from __future__ import annotations
 
+import json
 import os
 import time
 
 from . import anon, config, engine, geo, panel, paths, updatecheck
-from .util import LockTimeout, log, open_log, read_json, redirect_output, tls_source, write_json_atomic
+from .util import LockTimeout, log, to_bool, open_log, read_json, redirect_output, tls_source, write_json_atomic
 
 
 def _note(path: str, msg: str) -> None:
@@ -124,11 +125,35 @@ def _update() -> list:
     return why
 
 
-def update_check() -> None:
-    """The daily update notice (updatecheck): after the lists, on its own - it never re-applies rules or reloads
-    Apache, and its result never counts as a failed list update."""
+def update_check_enabled() -> bool:
+    """The `update_check` setting (default on); False when the settings file exists but cannot be read - a damaged
+    file must not turn a switched-off check back on."""
     try:
-        new = updatecheck.run(bool(config.load().get("update_check", True)))
+        with open(paths.CONFIG_FILE, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    if not isinstance(cfg, dict):
+        return False
+    return to_bool(cfg.get("update_check", True))
+
+
+def start_update_check() -> None:
+    """Start the update notice in its own detached process (lib/update_check.py): its random delay and request do not
+    keep lib/lists.py running, so the panel does not show the lists as updating meanwhile."""
+    try:
+        panel.start_script("update_check.py")
+    except Exception as e:  # noqa: BLE001 - optional
+        log(f"update check not started ({type(e).__name__})")
+
+
+def update_check() -> None:
+    """The daily update notice (updatecheck), run by lib/update_check.py: it never re-applies rules or reloads Apache,
+    and its result never counts as a failed list update."""
+    try:
+        new = updatecheck.run(update_check_enabled())
     except Exception as e:  # noqa: BLE001 - optional
         log(f"update check skipped ({type(e).__name__})")
         return
@@ -142,6 +167,9 @@ def update_check() -> None:
 def main(argv: list) -> int:
     if len(argv) > 1 and argv[1] == "update":
         update()
+        start_update_check()
+        return 0
+    if len(argv) > 1 and argv[1] == "update-check":
         update_check()
         return 0
     print(__doc__)

@@ -165,20 +165,59 @@ def test_a_damaged_state_never_breaks_the_status(state, content):
     assert uc.run(True, answer(REL), NOW, no_sleep)["ok"]  # and checks go on
 
 
-def test_the_daily_job_never_reapplies_or_fails_because_of_it(state, monkeypatch):
-    monkeypatch.setattr(config, "load", lambda *a, **k: dict(config.defaults(), update_check=True))
+def test_the_daily_job_never_reapplies_or_fails_because_of_it(state, monkeypatch, tmp_path):
+    monkeypatch.setattr(paths, "CONFIG_FILE", str(tmp_path / "config.json"))
 
     def boom(*a, **k):
         raise RuntimeError("anything")
 
     monkeypatch.setattr(uc, "run", boom)
     lists.update_check()  # never raises
-    monkeypatch.setattr(config, "load", lambda *a, **k: dict(config.defaults(), update_check=False))
+    (tmp_path / "config.json").write_text(json.dumps({"update_check": False}))
     seen = []
     monkeypatch.setattr(uc, "run", lambda enabled, *a, **k: seen.append(enabled))
     lists.update_check()
     assert seen == [False]
     assert "engine" not in uc.__dict__ and "panel" not in uc.__dict__  # no path to rules or Apache
+
+
+@pytest.mark.parametrize(
+    "content,enabled",
+    [
+        (None, True),  # no settings file yet: the default
+        ("{}", True),
+        ('{"update_check": true}', True),
+        ('{"update_check": "1"}', True),
+        ('{"update_check": false}', False),
+        ('{"update_check": "0"}', False),  # a string is read like every other setting (to_bool), never as "truthy"
+        ('{"update_check": "false"}', False),
+        ('{"update_check": "off"}', False),
+        ("{broken", False),  # the settings cannot be read: no request (a damaged file never turns it back on)
+        ("[]", False),
+    ],
+)
+def test_the_setting_is_read_like_the_others_and_a_damaged_file_means_no_check(monkeypatch, tmp_path, content, enabled):
+    f = tmp_path / "config.json"
+    if content is not None:
+        f.write_text(content)
+    monkeypatch.setattr(paths, "CONFIG_FILE", str(f))
+    assert lists.update_check_enabled() is enabled
+
+
+def test_the_check_runs_in_its_own_process_not_inside_the_list_job(monkeypatch):
+    started, ran = [], []
+    monkeypatch.setattr(lists, "update", lambda *a, **k: None)
+    monkeypatch.setattr(lists.panel, "start_script", lambda name, *a, **k: started.append(name))
+    monkeypatch.setattr(lists, "update_check", lambda: ran.append(1))
+    assert lists.main(["lists.py", "update"]) == 0
+    assert started == ["update_check.py"] and ran == []  # lib/lists.py ends without waiting for the check
+    assert lists.main(["update_check.py", "update-check"]) == 0 and ran == [1]
+
+
+def test_the_entry_point_exists():
+    p = os.path.join(os.path.dirname(paths.__file__), "..", "lib", "update_check.py")
+    with open(p) as f:
+        assert '"update-check"' in f.read()
 
 
 def test_default_is_on():

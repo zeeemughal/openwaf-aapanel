@@ -324,3 +324,54 @@ def test_held_files_are_per_content_and_cleaned_up(env):
     env["body"] = "\n".join(BASE)
     run()  # back to the list in use: the hold ends
     assert anon.cleanup_held([]) == 1 and not os.path.exists(second)
+
+
+# ---------------------------------------------------------------- review of #13 (low items)
+
+
+def test_held_files_are_cleaned_up_only_under_the_list_update_lock(monkeypatch):
+    from openwaf import engine
+    from openwaf.util import LockTimeout
+
+    seen = []
+    monkeypatch.setattr(anon, "cleanup_held", lambda keep: seen.append(list(keep)))
+
+    class Busy:
+        def __enter__(self):
+            raise LockTimeout("lists.lock")
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(anon, "lists_lock", lambda: Busy())
+    engine.cleanup_held({"anon_held": {"datacenter": "/x"}})
+    assert seen == []  # a list update is running (it may be writing a hold): not now
+
+    held = []
+
+    class Free:
+        def __enter__(self):
+            held.append(True)
+
+        def __exit__(self, *a):
+            held.append(False)
+            return False
+
+    monkeypatch.setattr(anon, "lists_lock", lambda: Free())
+    engine.cleanup_held({"anon_held": {"datacenter": "/x"}})
+    assert seen == [["/x"]] and held == [True, False]
+
+
+def test_an_accepted_country_database_starts_the_30_day_budget_again(geoenv):
+    import gzip
+
+    geo.build("2026-12-01", gb_csv(2000), "user", watch=({"GB"}, set()))
+    with pytest.raises(geo.Held):
+        geo.build("2026-12-02", gb_csv(1500), "user", watch=({"GB"}, set()))
+    geo.accept(geo.held()["sha256"])
+    snaps = geo._snapshots()
+    assert len(snaps) == 1  # only the accepted database: the copy from before it is gone
+    with open(snaps[0][1], "rb") as f:
+        ref = json.loads(gzip.decompress(f.read()))
+    gb = sum(int(b, 16) - int(a, 16) + 1 for a, b in ref["v4"]["GB"])
+    assert gb < 1600 * 256  # the accepted GB (1,500 /24s), not the 2,000 of the database before
