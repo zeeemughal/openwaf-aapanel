@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Update notice (ported from OpenWAF for Traefik 0.1.4): the daily list job starts lib/update_check.py (its own
-process), which asks GitHub at most once a day whether a newer OpenWAF for aaPanel release exists. It only TELLS the admin (Overview banner, Settings) - it never
-downloads or installs anything, and never re-applies rules or reloads Apache.
+process), which asks GitHub at most once a day whether a newer OpenWAF for aaPanel release exists. It only TELLS the
+admin (Overview banner, Settings) - it never downloads or installs anything, and never re-applies rules or reloads
+Apache.
 
 What is sent: one HTTPS GET to api.github.com (TLS verified with the plugin's CA context, no redirects followed, one
 10 s deadline for the whole request including the name lookup) with a generic User-Agent - no install id, host name,
