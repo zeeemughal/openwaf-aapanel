@@ -12,7 +12,10 @@ var STATUS = {
         user: { name: 'ip-location-db user-country', credit: 'ip-location-db (user-country)', link: 'https://github.com/sapics/ip-location-db',
             license: 'public domain (PDDL)', updates: 'daily' }
     },
-    geo_error: '', geo_running: false, building: false, build: { module: { status: 'ok', msg: 'ModSecurity 2.9.15', time: NOW } },
+    update: { enabled: true, current: '1.8.0', latest: '1.9.0', update_available: true, dismissed: false,
+        release_url: 'https://github.com/zeeemughal/openwaf-aapanel/releases/tag/v1.9.0', checked_at: NOW - 3600, ok: true, error: '' },
+    geo_error: '', geo_held: { source: 'user', version: '2026-12-18', sha256: 'cd'.repeat(32), since: NOW - 86400,
+        problem: 'GB (on an allow list) loses 30,000,000 of its 140,000,000 IPv4 addresses (21%)' }, geo_running: false, building: false, build: { module: { status: 'ok', msg: 'ModSecurity 2.9.15', time: NOW } },
     enabled: true, enabled_setting: true, mode: 'detect', paranoia: 1, include_present: true, db_size: 5242880, log_max_mb: 1024,
     problem: null, problem_msg: '', since: null, last_rebuild: null, recovered: null, acme_warning: null, exempt_paths_dropped: []
 };
@@ -125,7 +128,10 @@ var ANON = {
         { key: 'tor', title: 'Tor exit nodes', credit: 'Tor Project', entries: 1200, updated: NOW - 3600 },
         { key: 'vpn', title: 'VPN networks', credit: 'X4BNet', entries: 0, updated: 0,
             error: 'certificate verification failed: <b>install</b> ca-certificates' },
-        { key: 'datacenter', title: 'Datacenter / hosting networks', credit: 'X4BNet', entries: 50000, updated: NOW - 7200 },
+        { key: 'datacenter', title: 'Datacenter / hosting networks', credit: 'X4BNet', entries: 50000, updated: NOW - 7200,
+            held: { since: NOW - 86400, time: NOW - 3600, problem: 'IPv4: added 2 x /8, the limit is less than /8 for a list in use 1 day old',
+                summary: 'IPv4: added 2 x /8 (6% of the list); entries: 2 added, 0 removed of 50000', sha256: 'ab'.repeat(32),
+                monitor: true, beyond_hard_cap: false } },
         { key: 'crawlers', title: 'Google and Bing crawlers', credit: 'Google', entries: 300, updated: NOW - 7200 },
         { key: 'relay', title: 'Apple iCloud Private Relay', credit: 'Apple', entries: 14000, updated: NOW - 7200 }
     ],

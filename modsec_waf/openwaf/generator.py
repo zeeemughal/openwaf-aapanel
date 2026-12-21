@@ -240,9 +240,12 @@ def anon_rules(cfg: dict, sites: dict, ctx: dict) -> list:
             n += 1
             out += chain(rule_id("anon_skip", n), [("REMOTE_ADDR", f"@ipMatchFromFile {files[key]}", "t:none")], skip)
     status = int(a.get("status") or 403)
+    held = ctx.get("anon_held") or {}
     for cat, act in cats:
         action = f"deny,status:{status}" if act == "block" else "pass"
-        cond = ("REMOTE_ADDR", f"@ipMatchFromFile {files[cat]}", "t:none")
+        # Monitor may use a held update of the list (it cannot block anyone); Block always uses the list in use
+        lst = held.get(cat, files[cat]) if act == "monitor" else files[cat]
+        cond = ("REMOTE_ADDR", f"@ipMatchFromFile {lst}", "t:none")
         out += chain(ANON_IDS[cat], [cond], f"{action}," + logged(f"Anonymous network: {ANON_MSG[cat]}", f"anon-{cat}"))
     out.append("SecMarker MODSEC_WAF_ANON_END")
     return out

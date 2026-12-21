@@ -40,6 +40,18 @@ def crs_installed() -> bool:
     return os.path.isdir(paths.CRS_DIR + "/rules")
 
 
+def cleanup_held(ctx: dict) -> None:
+    """Delete held list files that the new rules and the state no longer use - under the list-update lock, so a hold
+    being written right now (its state not saved yet) is never deleted. Busy: skipped, the next apply cleans up."""
+    try:
+        with anon.lists_lock():
+            anon.cleanup_held((ctx.get("anon_held") or {}).values())
+    except LockTimeout:
+        pass
+    except OSError as e:
+        LOG.warning("held lists not cleaned up: %s", e)
+
+
 def build_running() -> bool:
     return panel.script_running("build_modsec.sh")
 
@@ -108,6 +120,7 @@ def context() -> dict:
         "custom_rules": custom_rules,
         "geo_nets": geo_nets,
         "anon_files": anon.available(),
+        "anon_held": anon.held_available(),
     }
 
 
@@ -236,6 +249,7 @@ def _apply(cfg, sites):
     if not ok_:
         swap.rollback()
         return err("Apache configuration test failed, changes were rolled back:\n" + out[-1500:])
+    cleanup_held(ctx)
     try:  # the counters these rules use, and the removed ones they delete (for the next apply)
         ratestate.save(rate_live, rate_removed, rate_dropped)
     except OSError as e:

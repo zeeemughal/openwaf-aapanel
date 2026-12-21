@@ -37,9 +37,18 @@ jobs:
         with:
           node-version: 20
       - run: pip install ruff==0.17.6 mypy==1.14.1
-      - run: ruff check .
-      - run: ruff format --check .
-      - run: mypy
+      # failures also as annotations (readable through the checks API without downloading the log)
+      - run: ruff check --output-format=github .
+      - name: ruff format --check .
+        run: |
+          if ! ruff format --diff . > fmt.diff 2>&1; then
+            python3 -c 'import sys; d=open("fmt.diff").read()[:60000]; print("::error title=ruff format::" + d.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))'
+            exit 1
+          fi
+      - name: mypy
+        run: |
+          set -o pipefail
+          mypy | tee mypy.txt || { sed -nE 's/^([^:]+):([0-9]+): error: (.*)$/::error file=\1,line=\2,title=mypy::\3/p' mypy.txt; exit 1; }
       - run: shellcheck -x modsec_waf/install.sh modsec_waf/lib/*.sh tools/*.sh tools/ci/*.sh
       - run: node --check modsec_waf/static/js/modsec_waf.js
       - name: UI smoke test (jsdom, every page and dialog)

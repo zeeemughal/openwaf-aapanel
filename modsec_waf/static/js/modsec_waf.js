@@ -323,6 +323,17 @@
         }
     }
 
+    /* "OpenWAF X.Y.Z is available": only a notice - the link is built from the validated version, never from GitHub's text */
+    var VER_RE = /^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$/;
+    function updateAlert(u) {
+        if (!u || !u.update_available || u.dismissed || !VER_RE.test(u.latest || '')) return '';
+        var url = 'https://github.com/zeeemughal/openwaf-aapanel/releases/tag/v' + u.latest;
+        return '<div class="mw-alert info" id="mw-update"><b>OpenWAF ' + esc(u.latest) + ' is available</b> (you run '
+            + esc(u.current) + ') - <a class="mw-link" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">release notes</a>. '
+            + 'Update from the plugin\'s release page; nothing is installed automatically. '
+            + '<span class="mw-btn sm" id="mw-update-dismiss" data-ver="' + esc(u.latest) + '">Dismiss</span></div>';
+    }
+
     function renderOverview(st) {
         api('get_overview', { range: state.range, site_name: state.site }, function (d) {
             st = d.status;
@@ -330,6 +341,7 @@
             if (st.enabled && st.acme_warning) h += acmeAlert(st.acme_warning);
             if (st.enabled && (st.monitor_open || []).length) h += monitorOpenAlert(st.monitor_open);
             if ((st.exempt_paths_dropped || []).length) h += droppedAlert(st.exempt_paths_dropped);
+            h += updateAlert(st.update);
             if (!st.enabled) {
                 h += '<div class="mw-alert warn">The WAF is installed but <b>switched off</b>. No requests are inspected. '
                     + '<span class="mw-btn pri sm" id="mw-turn-on">Turn on</span></div>';
@@ -392,6 +404,9 @@
             bindExemptLink();
             $('#mw-range [data-r]').on('click', function () { state.range = $(this).data('r'); renderOverview(st); });
             $('#mw-ov-site').on('change', function () { state.site = $(this).val(); renderOverview(st); });
+            $('#mw-update-dismiss').on('click', function () {
+                api('dismiss_update', { version: $(this).data('ver') }, function (r) { done(r, overview); });
+            });
             $('#mw-turn-on').on('click',
                 function () { api('set_enabled', { enabled: 1 }, function (r) { done(r, function () { renderOverview(st); }); }); });
             $('#mw-sw-enabled').on('click', function () {
@@ -1272,7 +1287,13 @@
             + ' &nbsp;<span class="mw-btn sm" id="mw-geo-upd">' + (d.geo_ready && !pending ? 'Update now' : 'Download') + '</span>'
             + (pending && !d.geo_running ? '<div class="mw-help mw-pending-text">The selected database is not built yet - the one in '
             + 'use stays until the download succeeds.</div>' : '')
-            + (d.geo_error ? '<div class="mw-help mw-fail-text">Last update failed: ' + esc(d.geo_error) + '</div>' : '')
+            + (d.geo_error && !(d.geo_held && d.geo_held.sha256) ? '<div class="mw-help mw-fail-text">Last update failed: ' + esc(d.geo_error) + '</div>' : '')
+            + (d.geo_baseline && d.geo_baseline.time && (Date.now() / 1000 - d.geo_baseline.time) < 30 * 86400
+                ? '<div class="mw-help">New baseline since ' + esc(new Date(d.geo_baseline.time * 1000).toLocaleDateString())
+                + ': the database source was switched, so the first database of the new source was not compared with the old one '
+                + '(only checked entry by entry). Later updates are compared with it.</div>' : '')
+            + (d.geo_held && d.geo_held.sha256 ? heldBox('geo', 'Country database ' + ((S[d.geo_held.source] || {}).name || '') + ' '
+                + (d.geo_held.version || ''), d.geo_held) : '')
             + tip('<b>user-country</b> is rebuilt daily from internet routing data and the locations networks publish themselves '
                 + '(e.g. Apple iCloud Private Relay), so it is usually more accurate for mobile, relay and cloud networks. <b>DB-IP '
                 + 'Lite</b> is updated monthly. '
@@ -1283,13 +1304,37 @@
     /* ====================================================================================================
      * VPN & Datacenter (anonymous networks)
      * ==================================================================================================== */
+    /* a list update held for review (reason, what it changes) with the Accept button, bound to the SHA-256 shown */
+    function heldBox(key, title, h) {
+        return '<div class="mw-alert warn mw-lh17"><b>' + esc(title) + ': update held</b> since '
+            + esc(new Date((h.since || h.time) * 1000).toLocaleDateString()) + ' - ' + esc(h.problem || '') + '.'
+            + (h.summary ? '<br>It changes: ' + esc(h.summary) : '')
+            + '<br>The list in use is kept and the next download is checked again; a normal one applies by itself.'
+            + (h.monitor ? ' Monitor mode already uses the held list (Block never does).' : '')
+            + (h.beyond_hard_cap ? ' <b>It adds more than the hard limit.</b>' : '')
+            + '<div class="mw-help mw-m0">SHA-256 ' + esc(h.sha256) + '</div>'
+            + ' <span class="mw-btn sm" data-accept="' + esc(key) + '" data-sha="' + esc(h.sha256) + '" data-beyond="'
+            + (h.beyond_hard_cap ? 1 : 0) + '" data-title="' + esc(title) + '">Accept this update</span></div>';
+    }
+    function bindAccept($root, after) {
+        $root.find('[data-accept]').on('click', function () {
+            var b = $(this);
+            confirmBox('Apply the held update of <b>' + esc(b.data('title')) + '</b> (SHA-256 ' + esc(b.data('sha')) + ')?'
+                + (+b.data('beyond') ? '<br><b>It adds more address space than the hard limit.</b>' : '')
+                + '<br>Only accept it if the change is expected (e.g. the source reorganised its list).', function () {
+                api('accept_list', { list_name: b.data('accept'), sha256: b.data('sha'), beyond_hard_cap: b.data('beyond') },
+                    function (r) { done(r, after); });
+            });
+        });
+    }
+
     /* list status + download button, shown at the top of the VPN & Datacenter page */
     function anonListsBar(d) {
         var got = d.lists.filter(function (l) { return l.entries; }), last = 0;
         got.forEach(function (l) { last = Math.max(last, l.updated || 0); });
-        var failed = d.lists.filter(function (l) { return l.error; }).map(function (l) {
+        var failed = d.lists.filter(function (l) { return l.error && !l.held; }).map(function (l) {
             return '<div class="mw-help mw-fail-text">Last update of ' + esc(l.title) + ' failed: ' + esc(l.error) + '</div>';
-        }).join('');
+        }).join('') + d.lists.filter(function (l) { return l.held; }).map(function (l) { return heldBox(l.key, l.title, l.held); }).join('');
         if (d.updating) {
             return '<div id="mw-an-bar" class="mw-m-0-0-10"><span class="mw-badge mw-b-orange">downloading...</span> '
                 + 'Downloading the network lists - this page refreshes when they are ready.</div>';
@@ -1368,6 +1413,7 @@
                 + 'target="_blank" rel="noopener">Apple iCloud Private Relay</a></div>');
             bindExemptLink();
             $body.find('#mw-an-upd').on('click', function () { api('update_anon', {}, function (r) { done(r, anonPage); }); });
+            bindAccept($body, anonPage);
             /* refresh until the download is done */
             if (d.updating) setTimeout(function () { if ($body.find('#mw-an-bar').length) anonPage(); }, POLL_MS * 2);
             $('#mw-an-save').on('click', function () {
@@ -1863,6 +1909,13 @@
             if (el && el.scrollIntoView) el.scrollIntoView();
         }
     }
+    function updateCheckNote(u) {
+        if (!u || !u.enabled || !u.checked_at) return '';
+        return '<div class="mw-help mw-m0">Last check ' + esc(new Date(u.checked_at * 1000).toLocaleString()) + ': '
+            + (u.ok ? 'latest release ' + esc(u.latest || '-') : '<span class="mw-fail-text">could not check (' + esc(u.error) + ')</span>')
+            + '</div>';
+    }
+
     function settings() {
         api('get_config', {}, function (cfg) {
             api('get_status', {}, function (st) {
@@ -1890,6 +1943,12 @@
                     + formRow('Apache updates', '<label><input type="checkbox" id="mw-s-auto"'
                     + (cfg.auto_rebuild !== false ? ' checked' : '') + '>'
                         + ' Rebuild the ModSecurity module automatically when Apache is reinstalled or upgraded</label>')
+                    + formRow('Update notice', '<label><input type="checkbox" id="mw-s-upd"' + (cfg.update_check !== false ? ' checked' : '')
+                        + '> Check once a day whether a newer OpenWAF release exists</label>'
+                        + tip('One HTTPS request a day to api.github.com with a generic User-Agent (no install id, host name or '
+                            + 'settings); GitHub sees the server\'s IP address. It only shows a notice on the Overview - nothing is '
+                            + 'downloaded or installed. Off: no request at all.')
+                        + updateCheckNote(st.update))
                     + formRow('', '<span class="mw-btn pri" id="mw-s-save">Save</span>')
                     + '</div>'
                     + exemptCard(cfg, st)
@@ -1925,6 +1984,7 @@
                         api('set_global', { log_days: $('#mw-s-days').val(), log_max_mb: $('#mw-s-maxmb').val(),
                             log_lowscore: $('#mw-s-low').is(':checked') ? 1 : 0, auto_rebuild: $('#mw-s-auto').is(':checked') ? 1 : 0,
                             log_summarize: $('#mw-s-sum').is(':checked') ? 1 : 0,
+                            update_check: $('#mw-s-upd').is(':checked') ? 1 : 0,
                             block_direct_ip: dip ? 1 : 0 }, function (r) { done(r, settings); });
                     };
                     if (dip && cfg.block_direct_ip === false) {
@@ -1948,6 +2008,7 @@
                     });
                 }
                 $('#mw-geo-upd').on('click', function () { api('update_geo', {}, function (r) { done(r, settings); }); });
+                bindAccept($body, settings);
                 $('#mw-geo-src').on('change', function () {
                     var v = $(this).val();
                     confirmBox('Switch the country database to <b>' + esc(st.geo_sources[v].name)
