@@ -8,13 +8,21 @@ limiting.
 
 [![CI](https://github.com/zeeemughal/openwaf-aapanel/actions/workflows/ci.yml/badge.svg)](https://github.com/zeeemughal/openwaf-aapanel/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/zeeemughal/openwaf-aapanel?include_prereleases)](https://github.com/zeeemughal/openwaf-aapanel/releases)
+[![Release](https://img.shields.io/github/v/release/zeeemughal/openwaf-aapanel)](https://github.com/zeeemughal/openwaf-aapanel/releases)
 
-> **Status: beta.** Works on aaPanel 8 with Apache 2.4 (see [tested platforms](#tested-platforms)). **Nginx is not
+> Works on aaPanel 8 with Apache 2.4 (see [tested platforms](#tested-platforms)). **Nginx is not
 > supported yet.** Start in **Monitor mode** and review the logs before switching a site to Protection. Read the
 > [limitations](#limitations) before using it behind Cloudflare or another CDN.
 
 ![Dashboard](docs/screenshots/overview.png)
+
+**Quick start:** download `modsec_waf-<version>.zip` from the [latest release](https://github.com/zeeemughal/openwaf-aapanel/releases/latest),
+import it in aaPanel under **App Store → Third-party apps → Import plugin**, open **OpenWAF** and switch it on. It starts in
+Monitor mode, so nothing is blocked until you decide. Details in [Install](#install).
+
+Questions, bugs or ideas: open an [issue](https://github.com/zeeemughal/openwaf-aapanel/issues). Security problems:
+see [SECURITY.md](SECURITY.md). Using Traefik or Dokploy instead of aaPanel? See the sister project
+[OpenWAF for Traefik](https://github.com/zeeemughal/openwaf-traefik).
 
 ## Contents
 
@@ -54,6 +62,7 @@ limiting.
   **ip-location-db user-country** (default, updated daily, public domain) or **DB-IP Lite** (updated monthly).
 - **Rate limiting** like AWS WAF rate-based rules – per client IP, blocked only while over the limit, optional ban,
   scoped by site / path / method, *Count* mode for safe tuning, `Retry-After` header, presets for login pages and APIs.
+  Parallel and slow requests are counted correctly, and up to 30 rules can be enabled at once.
 
 **Visibility**
 - **Dashboard** – blocked vs. let-through attacks over time, attack types, top IPs / rules / URLs / countries, filter
@@ -71,6 +80,11 @@ limiting.
 - **A missing or broken module can never stop Apache** (guarded include).
 - **Watchdog** – after Apache is reinstalled or upgraded from the App Store it keeps your sites online, rebuilds the
   module and re-attaches the WAF automatically; new domains added to a site are picked up within a minute.
+- **Checked list updates** – every entry of a downloaded IP list or country database is checked, and an unattended
+  update that changes far more than normal is held for your review while the list in use stays (see
+  [Country database](#country-database) and [VPN & Datacenter](#vpn--datacenter)).
+- **Update notice** – a banner on the Overview when a newer release exists (one request a day to GitHub; can be
+  turned off, see [Update notice](#update-notice)).
 - **Log database size cap** (default 1 GB) and retention in days.
 - **Clean uninstall** – the plugin detaches from Apache first, then removes everything it installed.
 
@@ -367,9 +381,9 @@ ModSecurity 2: a request that was already in progress when the ban started write
 expiry when it ends, so a client that then stays silent can be released at the end of the window instead of the end
 of the ban. Counting itself holds under parallel and slow requests: requests counted at the same time all count, and
 a request still in progress (even from an earlier window, or for another rule) never undoes a count or ends a block
-before its window ends. A request still in progress when a window ends extends the next window by its overrun (how
-long it ran past the window's end) plus 2 seconds; several such requests add up, so a shared IP whose clients keep
-long-polling or streaming requests open can be limited a little longer than one window - stricter, never looser. Changing a rule's action, limit, window or ban starts its counters afresh.
+before its window ends. Each request still in progress when a window ends extends the next window by the time it ran
+past the window's end plus 2 seconds; these add up, so long-polling or streaming clients behind a shared IP can stay
+limited longer - stricter, never looser. Changing a rule's action, limit, window or ban starts its counters afresh.
 
 ## How it works
 
