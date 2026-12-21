@@ -52,12 +52,17 @@ def ctx():
 
 @pytest.fixture(autouse=True)
 def _no_real_update_check(monkeypatch):
-    """Tests never ask GitHub: the update check's real fetcher fails loudly (tests pass their own)."""
+    """Tests never ask GitHub: the update check's real reader is replaced, and a test that reaches it FAILS at teardown
+    (an exception raised in the check's worker thread, or caught by check(), would otherwise go unnoticed)."""
     from openwaf import updatecheck
 
-    def blocked(*a, **k):
+    calls: list = []
+
+    def blocked(url, *a, **k):
+        calls.append(url)
         raise AssertionError("a test tried a real request to GitHub")
 
     real_get = updatecheck._get  # https_get runs this in its worker thread: blocking it blocks every request
     monkeypatch.setattr(updatecheck, "_get", blocked)
-    return real_get
+    yield real_get
+    assert not calls, f"a test tried a real request to GitHub: {calls}"

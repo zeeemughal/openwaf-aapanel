@@ -412,6 +412,7 @@ def hold(tmp_dir: str, meta: dict, problem: str) -> None:
 
 def install(new_dir: str, meta: dict) -> None:
     switched = installed()[0] not in ("", meta["source"])
+    accepted = new_dir == held_dir()  # an admin accepted a held database: the 30-day budget starts again from it
     with contextlib.suppress(OSError):
         os.remove(new_dir + "/meta.json")
     old = paths.GEO_DIR + ".old"
@@ -431,7 +432,7 @@ def install(new_dir: str, meta: dict) -> None:
     now = int(time.time())
     if switched:  # a new baseline: shown in Settings; the budget history starts again
         write_json_atomic(paths.STATE_DIR + "/geo_baseline.json", {"time": now, "source": meta["source"]}, mode=0o644)
-    _snapshot(paths.GEO_DIR + "/cc", meta["source"], now, reset=switched)
+    _snapshot(paths.GEO_DIR + "/cc", meta["source"], now, reset=switched or accepted)
 
 
 def baseline() -> dict:

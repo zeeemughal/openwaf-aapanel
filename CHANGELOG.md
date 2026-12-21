@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- **Update notice.** Once a day the list update job asks GitHub (`api.github.com`, one HTTPS GET with a generic
+- **Update notice.** Once a day, after the list update and in its own process, the plugin asks GitHub (`api.github.com`, one HTTPS GET with a generic
   User-Agent; GitHub sees the server's IP address) whether a newer release exists, and the Overview shows a banner with
   a link to its release notes, which can be dismissed per version. Nothing is downloaded or installed. Only a strict
   `vX.Y.Z` version is used from the answer; the link is built locally. Off in Settings (*Update notice*) or with
