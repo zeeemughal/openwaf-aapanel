@@ -612,6 +612,10 @@ for coll in resource session user; do
         "limited after it: ${OVCODE[$coll]}; let through again at T0+${OVEND[$coll]:-36+}"
     if [ "${OVCODE[$coll]}" = 429 ]; then echo "PASS  rate limit: limited after a long overrun ($coll) (429)"
     else echo "FAIL  rate limit: after a long overrun ($coll): ${OVCODE[$coll]}"; fail=1; fi
+    # the documented behaviour: the next window is extended by 2 s, not by the overrun (block ends at about T0+22)
+    if python3 -c "import sys; sys.exit(not 21.0 <= float('${OVEND[$coll]:-99}') <= 24.5)"; then
+        echo "PASS  rate limit: a long overrun extends the next window by 2 s ($coll) (T0+${OVEND[$coll]})"
+    else echo "FAIL  rate limit: block after a long overrun ended at T0+${OVEND[$coll]:-36+}, expected about T0+22 ($coll)"; fail=1; fi
 done
 # a slow request started before the counter existed ends after the limit tripped: still limited until the window ends
 N2=(--interface 127.0.0.48 -H 'Host: site-a.test')

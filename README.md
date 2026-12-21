@@ -372,9 +372,8 @@ ModSecurity 2: a request that was already in progress when the ban started write
 expiry when it ends, so a client that then stays silent can be released at the end of the window instead of the end
 of the ban. Counting itself holds under parallel and slow requests: requests counted at the same time all count, and
 a request still in progress (even from an earlier window, or for another rule) never undoes a count or ends a block
-before its window ends. Each request still in progress when a window ends extends the next window by at least 2
-seconds (up to the time it ran past the window's end, plus 2); these add up, so long-polling or streaming clients
-behind a shared IP can stay limited longer - stricter, never looser. Changing a rule's action, limit, window or ban starts its counters afresh.
+before its window ends. Each request still in progress when a window ends extends the next window by 2 seconds,
+however long it ran past the window's end; several such requests add up - stricter, never looser. Changing a rule's action, limit, window or ban starts its counters afresh.
 
 ## How it works
 
