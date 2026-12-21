@@ -366,10 +366,11 @@ def rate_rules(cfg: dict, sites: dict, removed: list | tuple = ()) -> list:
     # that a request did not change is stored as it was) - the counter would vanish at the next request. Just before
     # the record is stored (the logging phase runs first), such an expiry is set to NOW + RESET_GRACE seconds ("@le":
     # an expiry equal to now is already expired - a request ending in the same second as its window counts too; plain
-    # "now" would still delete the counter, hence the grace). Set by setvar, so ModSecurity merges it as a change of
-    # (now - old expiry + RESET_GRACE) on top of the stored expiry (persist_dbm.c: stored + ours - original): each such
-    # request extends the next window by the time it ran past the old window's end plus RESET_GRACE seconds, and these
-    # add up (long-polling or streaming clients behind a shared IP stay limited longer) - never an epoch (no overflow).
+    # "now" would still delete the counter, hence the grace). Set by setvar, so ModSecurity merges it as a change on top
+    # of the stored expiry (persist_dbm.c: stored + ours - original): each such request extends the next window by at
+    # least RESET_GRACE seconds, up to the time it ran past the old window's end plus RESET_GRACE (which one depends on
+    # where ModSecurity records the original value; tools/ci/e2e.sh measures it), and these add up (long-polling or
+    # streaming clients behind a shared IP stay limited longer) - never an epoch (no overflow).
     for n, _r, key, coll in used:
         base = rule_id("rate", n * 10 + 5) - 5
         exp = f"{coll}.__expire_{key}"

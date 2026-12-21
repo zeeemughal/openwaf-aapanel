@@ -41,9 +41,9 @@ All notable changes to this project are documented here. The format follows
 - A rate-limit ban lasts at least until the window ends and is extended while the client keeps sending (each blocked
   request starts it again). A request that was already in progress when the ban started can shorten the ban of a
   client that then stays silent, down to the end of the window (ModSecurity writes back that request's copy of the
-  expiry). Each request still in progress when a window ends extends the next window by the time it ran past the
-  window's end plus 2 seconds; these add up, so long-polling or streaming clients behind a shared IP can stay limited
-  longer.
+  expiry). Each request still in progress when a window ends extends the next window by at least 2 seconds (up to
+  the time it ran past the window's end, plus 2); these add up, so long-polling or streaming clients behind a shared
+  IP can stay limited longer.
 - Custom rules that use `setrsc` / `initcol:resource`, `setsid` or `setuid` get a warning when saved: the rate limits
   use these collections.
 

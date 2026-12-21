@@ -476,7 +476,9 @@ cfg["rate_rules"] = [rule("pr", "/rlp/resource/", "resource", 30, 600, 0), rule(
                      rule("tb", "/rlp/two/b/", "resource", 10, 60, 0), rule("swr", "/rlp/slowwin/resource/", "resource", 5, 10, 0),
                      rule("sws", "/rlp/slowwin/session/", "session", 5, 10, 0), rule("swu", "/rlp/slowwin/user/", "user", 5, 10, 0),
                      rule("sn", "/rlp/slownew/", "user", 5, 20, 0), rule("ssr", "/rlp/samesec/resource/", "resource", 5, 10, 0),
-                     rule("sss", "/rlp/samesec/session/", "session", 5, 10, 0), rule("ssu", "/rlp/samesec/user/", "user", 5, 10, 0)]
+                     rule("sss", "/rlp/samesec/session/", "session", 5, 10, 0), rule("ssu", "/rlp/samesec/user/", "user", 5, 10, 0),
+                     rule("ovr", "/rlp/overrun/resource/", "resource", 5, 10, 0),
+                     rule("ovs", "/rlp/overrun/session/", "session", 5, 10, 0), rule("ovu", "/rlp/overrun/user/", "user", 5, 10, 0)]
 render.write(cfg)
 PY
 sudo apache2ctl -t && sudo systemctl restart apache2
@@ -571,6 +573,36 @@ for coll in resource session user; do
         --interface "${SSIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/samesec/$coll/"
 done
 [ "$late" = True ] || echo "NOTE  same-second case: the held requests ended after second T0+10 (slow runner)"
+# how much a request that runs on past its window's end extends the next window (measured, reported as a NOTE): one
+# loaded in the window T0..T0+10 ends at T0+18.5; the next window's counter was created at T0+10.5 (expiry T0+20).
+# Retry-After at about T0+19: ~1 if nothing is added, ~3 if 2 s are added, ~11 if the overrun (8 s) plus 2 s are added.
+declare -A OVIP=([resource]=127.0.0.55 [session]=127.0.0.56 [user]=127.0.0.57)
+T0=$(python3 -c 'import time; time.sleep(1.05 - time.time() % 1); print(int(time.time()))')
+ovpids=()
+for coll in resource session user; do
+    curl -s -o /dev/null --interface "${OVIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/overrun/$coll/"
+done
+for coll in resource session user; do
+    $RP until "${OVIP[$coll]}" "/rlp/overrun/$coll/" "$((T0 + 18)).5" >/dev/null & ovpids+=($!)
+done
+python3 -c "import time; time.sleep(max(0.0, $T0 + 10.5 - time.time()))"
+for coll in resource session user; do  # the next window's counter
+    curl -s -o /dev/null --interface "${OVIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/overrun/$coll/"
+done
+wait "${ovpids[@]}"
+python3 -c "import time; time.sleep(max(0.0, $T0 + 18.8 - time.time()))"
+for coll in resource session user; do
+    ra=""; code=""
+    for _ in $(seq 1 8); do
+        out=$(curl -s -o /dev/null -D - -w 'CODE %{http_code}\n' --interface "${OVIP[$coll]}" -H 'Host: site-a.test' "http://127.0.0.1/rlp/overrun/$coll/")
+        code=$(echo "$out" | sed -n 's/^CODE //p'); r=$(echo "$out" | tr -d '\r' | sed -n 's/^[Rr]etry-[Aa]fter: *//p')
+        [ -n "$r" ] && ra=$r
+    done
+    now=$(python3 -c "import time; print(round(time.time() - $T0, 1))")
+    echo "NOTE  window-end overrun ($coll): a request ended 8.5 s after its 10 s window; at T0+$now Retry-After=${ra:-none} (expiry T0+$(( ${ra:-0} + ${now%.*} )))"
+    if [ "$code" = 429 ] && [ -n "$ra" ]; then echo "PASS  rate limit: limited after a long overrun ($coll) (429)"
+    else echo "FAIL  rate limit: after a long overrun ($coll): $code"; fail=1; fi
+done
 # a slow request started before the counter existed ends after the limit tripped: still limited until the window ends
 N2=(--interface 127.0.0.48 -H 'Host: site-a.test')
 $RP slow 127.0.0.48 /rlp/slownew/ 5 >/dev/null & slowpid=$!
