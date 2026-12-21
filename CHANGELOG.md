@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
-## [1.8.0] - 2026-12-21
+## [1.8.0] - 2026-12-22
 
 ### Security
 - **Unattended list updates are held when they change far more than normal** (calibrated on a year of the real
