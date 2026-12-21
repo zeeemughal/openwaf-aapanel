@@ -370,5 +370,7 @@ def test_a_stale_expiry_is_reset_before_the_record_is_stored():
     pre = generator.rate_rules(cfg, {})
     k = rules.rate_key(cfg["rate_rules"][0])
     line = next(ln for ln in pre if "phase:5" in ln)
-    assert line.startswith(f'SecRule USER:__expire_{k} "@lt %{{TIME_EPOCH}}"')
-    assert line.endswith(f'setvar:user.__expire_{k}=%{{TIME_EPOCH}},setvar:user.__expire_{k}=+300"')
+    assert line.startswith(f'SecRule USER:__expire_{k} "@le %{{TIME_EPOCH}}"')  # equal to now = expired (same second)
+    # a small fixed grace, not a window: parallel requests from the old window add seconds, not whole windows
+    assert line.endswith(f'setvar:user.__expire_{k}=%{{TIME_EPOCH}},setvar:user.__expire_{k}=+2"')
+    assert f"__expire_{k}=+300" not in "\n".join(pre)

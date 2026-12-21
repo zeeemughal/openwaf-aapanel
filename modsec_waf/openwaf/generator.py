@@ -268,6 +268,9 @@ RATE_INIT = {
 DEFAULT_COLLECTION_TIMEOUT = 3600  # SecCollectionTimeout default: a record expires this long after its last write
 
 
+RESET_GRACE = 2  # seconds a counter's expiry is moved past now when a request from an earlier window ends (2c)
+
+
 def rate_rules(cfg: dict, sites: dict, removed: list | tuple = ()) -> list:
     """AWS-style rate limiting: per client IP, fixed window, block while over the limit, optional penalty ban.
 
@@ -358,19 +361,20 @@ def rate_rules(cfg: dict, sites: dict, removed: list | tuple = ()) -> list:
         out.append(
             f'SecRule &{coll.upper()}:{key.upper()} "@eq 1" "id:{base + 6},phase:1,t:none,pass,nolog,setvar:{coll}.{key}=+0"'
         )
-    # 2c. a request that loaded a counter in an earlier window and ends after that window: its copy of the counter's
-    # expiry is in the past, and ModSecurity would write it back over the current window's (an expiry that a request
-    # did not change is stored as it was) - the counter would vanish at the next request. Just before the record is
-    # stored (the logging phase runs first), such an expiry is set to a full window from NOW (expirevar would count
-    # from the request's start, i.e. the old window). Set by setvar, so ModSecurity merges it as a change of
-    # (now - old expiry + window): each such request extends the current window by one window plus the time since the
-    # old window ended, and several such requests add up - never a whole epoch (no overflow).
-    for n, r, key, coll in used:
+    # 2c. a request that loaded a counter in an earlier window and ends at or after that window's end: its copy of the
+    # counter's expiry is not in the future, and ModSecurity would write it back over the current window's (an expiry
+    # that a request did not change is stored as it was) - the counter would vanish at the next request. Just before
+    # the record is stored (the logging phase runs first), such an expiry is set to NOW + RESET_GRACE seconds ("@le":
+    # an expiry equal to now is already expired - a request ending in the same second as its window counts too; plain
+    # "now" would still delete the counter, hence the grace). Set by setvar, so ModSecurity merges it as a change of
+    # (now - old expiry + RESET_GRACE): each such request extends the current window by its overrun plus RESET_GRACE
+    # seconds, and parallel ones add up - seconds, never whole windows or an epoch (no overflow).
+    for n, _r, key, coll in used:
         base = rule_id("rate", n * 10 + 5) - 5
         exp = f"{coll}.__expire_{key}"
         out.append(
-            f'SecRule {coll.upper()}:__expire_{key} "@lt %{{TIME_EPOCH}}" "id:{base + 7},phase:5,t:none,pass,nolog,'
-            f'setvar:{exp}=%{{TIME_EPOCH}},setvar:{exp}=+{int(r["window"])}"'
+            f'SecRule {coll.upper()}:__expire_{key} "@le %{{TIME_EPOCH}}" "id:{base + 7},phase:5,t:none,pass,nolog,'
+            f'setvar:{exp}=%{{TIME_EPOCH}},setvar:{exp}=+{RESET_GRACE}"'
         )
     # 3. count, answer, log once
     for n, r, key, coll in used:

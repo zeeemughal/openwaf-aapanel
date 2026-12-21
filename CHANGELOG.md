@@ -51,9 +51,8 @@ All notable changes to this project are documented here. The format follows
   request starts it again). A request that was already in progress when the ban started can shorten the ban of a
   client that then stays silent, down to the end of the window (ModSecurity writes back that request's copy of the
   expiry). Requests in progress (parallel, slow, from an earlier window or for another rule) never undo a count or end
-  a block early. Each request still in progress when a window ends extends the window by one window (plus the time
-  since the old window ended), and these add up - a shared IP with long-polling or streaming clients can stay limited
-  longer.
+  a block early, also when it ends in the same second as its window. A request still in progress when a window ends
+  extends the next window by its overrun plus 2 seconds (these add up, but only by seconds - not by whole windows).
 - Custom rules that use `setrsc` / `initcol:resource`, `setsid` or `setuid` get a warning when saved: the rate limits use these
   collections.
 
