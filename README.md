@@ -8,13 +8,22 @@ limiting.
 
 [![CI](https://github.com/zeeemughal/openwaf-aapanel/actions/workflows/ci.yml/badge.svg)](https://github.com/zeeemughal/openwaf-aapanel/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/zeeemughal/openwaf-aapanel?include_prereleases)](https://github.com/zeeemughal/openwaf-aapanel/releases)
+[![Release](https://img.shields.io/github/v/release/zeeemughal/openwaf-aapanel)](https://github.com/zeeemughal/openwaf-aapanel/releases)
 
-> **Status: beta.** Works on aaPanel 8 with Apache 2.4 (see [tested platforms](#tested-platforms)). **Nginx is not
+> Works on aaPanel 8 with Apache 2.4 (see [tested platforms](#tested-platforms)). **Nginx is not
 > supported yet.** Start in **Monitor mode** and review the logs before switching a site to Protection. Read the
 > [limitations](#limitations) before using it behind Cloudflare or another CDN.
 
 ![Dashboard](docs/screenshots/overview.png)
+
+**Quick start:** download `modsec_waf-<version>.zip` from the
+[latest release](https://github.com/zeeemughal/openwaf-aapanel/releases/latest), import it in aaPanel under
+**App Store → Third-party apps → Import plugin**, open **OpenWAF** and switch it on. It starts in Monitor mode, so
+nothing is blocked until you decide. Details in [Install](#install).
+
+Questions, bugs or ideas: open an [issue](https://github.com/zeeemughal/openwaf-aapanel/issues). Security problems:
+see [SECURITY.md](SECURITY.md). Using Traefik or Dokploy instead of aaPanel? See the sister project
+[OpenWAF for Traefik](https://github.com/zeeemughal/openwaf-traefik).
 
 ## Contents
 
@@ -54,6 +63,7 @@ limiting.
   **ip-location-db user-country** (default, updated daily, public domain) or **DB-IP Lite** (updated monthly).
 - **Rate limiting** like AWS WAF rate-based rules – per client IP, blocked only while over the limit, optional ban,
   scoped by site / path / method, *Count* mode for safe tuning, `Retry-After` header, presets for login pages and APIs.
+  Parallel and slow requests are counted correctly, and up to 30 rules can be enabled at once.
 
 **Visibility**
 - **Dashboard** – blocked vs. let-through attacks over time, attack types, top IPs / rules / URLs / countries, filter
@@ -71,6 +81,11 @@ limiting.
 - **A missing or broken module can never stop Apache** (guarded include).
 - **Watchdog** – after Apache is reinstalled or upgraded from the App Store it keeps your sites online, rebuilds the
   module and re-attaches the WAF automatically; new domains added to a site are picked up within a minute.
+- **Checked list updates** – every entry of a downloaded IP list or country database is checked, and an unattended
+  update that changes far more than normal is held for your review while the list in use stays (see
+  [Country database](#country-database) and [VPN & Datacenter](#vpn--datacenter)).
+- **Update notice** – a banner on the Overview when a newer release exists (one request a day to GitHub; can be
+  turned off, see [Update notice](#update-notice)).
 - **Log database size cap** (default 1 GB) and retention in days.
 - **Clean uninstall** – the plugin detaches from Apache first, then removes everything it installed.
 
@@ -151,18 +166,8 @@ Attack types include the OWASP categories (SQL injection, XSS, …) and the plug
 OWASP attack rules follow Monitor mode; IP, access, direct-IP, country, VPN/datacenter and rate rules have their own
 actions and block when set to block.
 
-**Multipart file parts with an empty file name.** ModSecurity treats every multipart part that has a `filename`
-parameter as a file, so its content is not checked by the OWASP rules (as for any upload). Browsers send an empty file
-name only for a file input left empty, and then without content; some backends other than PHP read such a part as a
-normal form field (PHP discards it). The plugin logs a request whose file parts with content outnumber those with a
-file name - then at least one part with an empty file name carries data - as *Protocol violation* (rule 4100133,
-*Let through*). It is logged only, never blocked: aaPanel's ModSecurity has no Lua, and without it a rule cannot pair
-each part's file name with its size, so a part that has a file name but no content can hide the signal. A form with an
-empty file input next to a real upload is not logged. "Has a file name" is ModSecurity's reading: an empty `filename`
-followed by a non-empty one counts as named (a second `filename` after a non-empty one is a parse error), and
-`filename*` wins when present - so `filename=""; filename="x"` and `filename=""; filename*=UTF-8''x` with data are not
-logged either, although a backend that reads the first `filename` or ignores `filename*` sees an empty name. PHP never
-reads such parts as form fields.
+**Unusual multipart requests:** rule 4100133 logs multipart requests with unusual file parts as *Protocol violation*
+(*Let through*). It only logs - it never blocks, also in Protection mode - and never stores request text.
 
 **Body parse error:** ModSecurity treats a JSON, XML or multipart request body it cannot parse in two ways:
 - a body that is **cut off** (incomplete - it ends before the JSON, XML or multipart structure does) is refused by the
@@ -367,9 +372,8 @@ ModSecurity 2: a request that was already in progress when the ban started write
 expiry when it ends, so a client that then stays silent can be released at the end of the window instead of the end
 of the ban. Counting itself holds under parallel and slow requests: requests counted at the same time all count, and
 a request still in progress (even from an earlier window, or for another rule) never undoes a count or ends a block
-before its window ends. A request still in progress when a window ends extends the next window by its overrun (how
-long it ran past the window's end) plus 2 seconds; several such requests add up, so a shared IP whose clients keep
-long-polling or streaming requests open can be limited a little longer than one window - stricter, never looser. Changing a rule's action, limit, window or ban starts its counters afresh.
+before its window ends. Each request still in progress when a window ends extends the next window by 2 seconds,
+however long it ran past the window's end; several such requests add up - stricter, never looser. Changing a rule's action, limit, window or ban starts its counters afresh.
 
 ## How it works
 
@@ -399,8 +403,9 @@ Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules: global allow
 ## Update notice
 
 Once a day, after the list update (in its own process, so the lists never show as updating meanwhile), the plugin asks
-GitHub whether a newer release of the plugin exists and, if so, shows a banner on the Overview with a link to its release notes (Dismiss hides it until the next release). It never downloads or installs
-anything, and never touches rules or Apache.
+GitHub whether a newer release of the plugin exists and, if so, shows a banner on the Overview with a link to its
+release notes (Dismiss hides it until the next release). It never downloads or installs anything, and never touches
+rules or Apache.
 
 - **What is sent:** one HTTPS GET to `api.github.com` (certificate checked, no redirects, 10 s for the whole request)
   with a generic User-Agent `openwaf-update-check` - no install id, host name, version or configuration. GitHub sees

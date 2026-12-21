@@ -3,44 +3,35 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.8.0] - 2026-12-22
+
+### Security
+- **Unattended list updates are held when they change far more than normal** (calibrated on a year of the real
+  lists). A held update keeps the list or country database in use, shows the reason and what it changes, is checked
+  again with the next download, and can be accepted by an admin - bound to its SHA-256, and beyond the hard limit only
+  with an extra confirmation. Network lists: gross added address space per day and per 30 days (accepted copies under
+  `state/list-history/`), entries added / removed, and a cooling-off after a hold. Monitor-mode Tor / VPN / datacenter
+  rules may use a held list (in its own file), Block rules never. Country database: ranges, IPv4 addresses changing
+  country, and the countries your rules use, per update and over 30 days against a stored copy; accepting a held
+  database starts its 30-day budget again. One list update runs at a time.
+- **Downloaded list entries are validated strictly before use**, also the IPs entered in the panel: only plain IP /
+  CIDR text is accepted, special-purpose and over-broad ranges are dropped (and logged), and a list whose entries
+  would merge into a too-wide range is refused - the list in use stays.
+- **Rate limits now count every request reliably**, also with many rules and under parallel and slow requests. Each
+  enabled rule keeps its own counter in one of three counter stores (ModSecurity's `resource`, `session` and `user`
+  collections), the counters of deleted or disabled rules are removed, and a client record that still cannot be saved
+  is reported on the Rate limiting page.
+- Event details built from ModSecurity's messages about the request body no longer take rule metadata from the
+  request data these messages quote.
+- **A new log-only rule flags unusual multipart requests** (rule 4100133, *Protocol violation*). It never blocks and
+  never logs request text.
 
 ### Added
-- **Update notice.** Once a day, after the list update and in its own process, the plugin asks GitHub (`api.github.com`, one HTTPS GET with a generic
-  User-Agent; GitHub sees the server's IP address) whether a newer release exists, and the Overview shows a banner with
-  a link to its release notes, which can be dismissed per version. Nothing is downloaded or installed. Only a strict
-  `vX.Y.Z` version is used from the answer; the link is built locally. Off in Settings (*Update notice*) or with
-  `"update_check": false` - then no request is made (ported from OpenWAF for Traefik).
-
-### Fixed
-- **Requests with a JSON, XML or multipart body ModSecurity cannot parse were invisible in the plugin.** A cut-off
-  (incomplete) body is refused by the engine itself with HTTP 500 before any rule runs - in Monitor mode too - so it
-  had no rule id and was not stored; it is now logged as *Blocked* with the new type **Body parse error**. A body found
-  malformed while it is read gets 400 from the parse-error rule in Protection mode (same type); in Monitor mode it is
-  passed on to the site with its body uninspected, and a new log-only rule (4100140) now records that (*Let through*,
-  *Body parse error*). When the OWASP rules also matched, the event keeps the attack and all rule ids. The README and
-  the Monitor-mode tooltip describe both cases.
-- Engine messages about the request body (body parse errors, body limits) quote request data without escaping it; no
-  part of them is read as rule metadata any more (a client could fake a rule id or tag in a multipart part header).
-  ModSecurity's PCRE-limit messages keep their rule id.
-- **Downloads failed with `CERTIFICATE_VERIFY_FAILED` on some aaPanel installs** (#4): the panel's Python can be linked
-  to an OpenSSL whose default CA file does not exist, so the country database and every network list failed to
-  download. Downloads now add the system CA bundle (Debian/Ubuntu, RHEL family, SUSE paths) to Python's defaults and
-  fall back to the `certifi` bundle only when no system bundle can be used (none exists, or each one is skipped or
-  does not load); a bundle not owned by root or writable by others is
-  skipped. Certificate and host name checks stay on. Both list logs name the bundle in use, and a failed certificate
-  check says what to do (install `ca-certificates`, or add an HTTPS-inspecting proxy's root certificate; a host name
-  mismatch has its own message) - in Settings for the country database (both sources) and, new, on the VPN &
-  Datacenter page for each network list whose last download failed.
-- **Rate limits could silently stop counting a client.** All rate rules shared one ModSecurity record per client IP,
-  and each rule added up to three counters to it. With many rules matching the same traffic - or after rules were
-  replaced, because the counters of removed rules stayed until they expired - the record grew beyond ModSecurity's
-  size limit and was no longer saved, so the client was not limited at all (only Apache's error log said so).
-  Now each enabled rule keeps a single counter, the rules are spread over three counter stores (ModSecurity's
-  `resource` (via `setrsc`), `session` and `user` collections, which merge parallel updates; at most 10 rules each; the worst case is
-  covered by a test), and the counters of deleted or disabled rules are removed from clients'
-  records until they would have expired. Bans longer than an hour keep the client's record alive for the whole ban.
-  A record that still cannot be saved is reported on the Rate limiting page (the watchdog reads Apache's error logs).
+- **Update notice.** Once a day, after the list update and in its own process, the plugin asks GitHub
+  (`api.github.com`, one HTTPS GET with a generic User-Agent; GitHub sees the server's IP address) whether a newer
+  release exists, and the Overview shows a banner with a link to its release notes, which can be dismissed per
+  version. Nothing is downloaded or installed. Only a strict `vX.Y.Z` version is used from the answer; the link is
+  built locally. Off in Settings (*Update notice*) or with `"update_check": false` - then no request is made.
 
 ### Changed
 - At most **30 rate rules can be enabled** at the same time (50 can still be stored). On upgrade, rules beyond 30
@@ -50,46 +41,28 @@ All notable changes to this project are documented here. The format follows
 - A rate-limit ban lasts at least until the window ends and is extended while the client keeps sending (each blocked
   request starts it again). A request that was already in progress when the ban started can shorten the ban of a
   client that then stays silent, down to the end of the window (ModSecurity writes back that request's copy of the
-  expiry). Requests in progress (parallel, slow, from an earlier window or for another rule) never undo a count or end
-  a block early, also when it ends in the same second as its window. A request still in progress when a window ends
-  extends the next window by its overrun plus 2 seconds (these add up, but only by seconds - not by whole windows).
-- Custom rules that use `setrsc` / `initcol:resource`, `setsid` or `setuid` get a warning when saved: the rate limits use these
-  collections.
+  expiry). Each request still in progress when a window ends extends the next window by 2 seconds, however long it
+  ran past the window's end (measured in CI); several such requests add up.
+- Custom rules that use `setrsc` / `initcol:resource`, `setsid` or `setuid` get a warning when saved: the rate limits
+  use these collections.
 
-### Added
-- **Multipart file parts with an empty file name that carry data are logged** (rule 4100133, *Protocol violation*,
-  logged only). ModSecurity treats such a part as a file, so the OWASP rules do not inspect its content, while some
-  non-PHP backends read it as a form field. Browsers never send content in such a part. Without Lua in aaPanel's
-  ModSecurity the check counts file parts with content against file parts with a file name; it never blocks, never
-  logs request text, and does not fire for a form with an empty file input next to a real upload.
-
-### Security
-- **Unattended list updates are held when they change far more than normal** (the same rules as OpenWAF for
-  Traefik 0.1.4, calibrated on a year of the real lists). A held update keeps the list or country database in use, shows
-  the reason and what it changes, is checked again with the next download, and can be accepted by an admin - bound to
-  its SHA-256, and beyond the hard limit only with an extra confirmation. Network lists: gross added address space per
-  day and per 30 days (accepted copies under `state/list-history/`), entries added / removed, cooling-off after a hold
-  (less than half a day's allowance of the held space - a held change does not come back in large parts). Only network
-  failures widen the allowance; a download the source got wrong does not. Monitor-mode Tor / VPN / datacenter rules may
-  use a held list (in its own file), Block rules never. Country database: ranges, IPv4 addresses changing country, and
-  per country in use (allow-only: loses, block: gains more than 10% and at least 65,536 IPv4 addresses), per update and
-  over 30 days (20% per country, 5% of all IPv4, against a stored copy from 30 days ago); a blocked country gains at
-  most a /8 per update and two /8s per 30 days. A held database and its record move as one unit, and accept rechecks
-  the digest of the build itself. Held network lists are stored per content and checked before Monitor rules use
-  them; unused ones are deleted. A damaged list state (not an object) counts as empty. One list update runs at a time.
-- **Every entry of a downloaded list is checked before it is used.** The daily update applied any download above a
-  minimum size, including entries such as `0.0.0.0/0`. Now:
-  - only plain IP / CIDR text is accepted (hex digits, `.`, `:`, `/`): an IPv6 scope id such as `%zone`, a line break
-    or any other character is refused everywhere IPs are read (also the panel's IP lists), so no entry can carry a
-    second, unchecked line into a list file;
-  - entries in special-purpose address space (the IANA IPv4 / IPv6 special-purpose registries: loopback, private,
-    carrier-grade NAT, link-local, documentation, benchmarking, multicast, reserved; and the transition ranges 6to4,
-    Teredo, IPv4-compatible / -mapped / SIIT, NAT64) are dropped and logged;
-  - ranges wider than /8 (IPv4) or /16 (IPv6) are dropped from the Tor, VPN and datacenter block lists, wider than
-    /16 or /32 from the crawler and iCloud Private Relay exemption lists, and a list whose entries merge into such a
-    range is refused (the list in use stays);
-  - country database rows wider than /6 (IPv4) or /12 (IPv6) are dropped; special address space is cut out of a row
-    and the rest of the row is kept (the lookup holds exactly what the country files hold).
+### Fixed
+- **Requests with a JSON, XML or multipart body ModSecurity cannot parse were invisible in the plugin.** A cut-off
+  (incomplete) body is refused by the engine itself with HTTP 500 before any rule runs - in Monitor mode too - so it
+  had no rule id and was not stored; it is now logged as *Blocked* with the new type **Body parse error**. A body found
+  malformed while it is read gets 400 from the parse-error rule in Protection mode (same type); in Monitor mode it is
+  passed on to the site with its body uninspected, and a new log-only rule (4100140) now records that (*Let through*,
+  *Body parse error*). When the OWASP rules also matched, the event keeps the attack and all rule ids. The README and
+  the Monitor-mode tooltip describe both cases.
+- **Downloads failed with `CERTIFICATE_VERIFY_FAILED` on some aaPanel installs** (#4): the panel's Python can be linked
+  to an OpenSSL whose default CA file does not exist, so the country database and every network list failed to
+  download. Downloads now add the system CA bundle (Debian/Ubuntu, RHEL family, SUSE paths) to Python's defaults and
+  fall back to the `certifi` bundle only when no system bundle can be used (none exists, or each one is skipped or
+  does not load); a bundle not owned by root or writable by others is
+  skipped. Certificate and host name checks stay on. Both list logs name the bundle in use, and a failed certificate
+  check says what to do (install `ca-certificates`, or add an HTTPS-inspecting proxy's root certificate; a host name
+  mismatch has its own message) - in Settings for the country database (both sources) and, new, on the VPN &
+  Datacenter page for each network list whose last download failed.
 
 ## [1.7.0] - 2026-12-15
 

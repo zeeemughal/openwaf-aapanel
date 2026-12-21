@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""How much a downloaded IP list may change before the daily update holds it (ported from OpenWAF for Traefik 0.1.4).
+"""How much a downloaded IP list may change before the daily update holds it.
 
 The daily update applies downloads without review, so each one is compared with the list in use. A normal update
 applies by itself; an update that changes far more than normal churn is HELD: the list in use is kept, the reason is
