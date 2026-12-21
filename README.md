@@ -16,9 +16,10 @@ limiting.
 
 ![Dashboard](docs/screenshots/overview.png)
 
-**Quick start:** download `modsec_waf-<version>.zip` from the [latest release](https://github.com/zeeemughal/openwaf-aapanel/releases/latest),
-import it in aaPanel under **App Store → Third-party apps → Import plugin**, open **OpenWAF** and switch it on. It starts in
-Monitor mode, so nothing is blocked until you decide. Details in [Install](#install).
+**Quick start:** download `modsec_waf-<version>.zip` from the
+[latest release](https://github.com/zeeemughal/openwaf-aapanel/releases/latest), import it in aaPanel under
+**App Store → Third-party apps → Import plugin**, open **OpenWAF** and switch it on. It starts in Monitor mode, so
+nothing is blocked until you decide. Details in [Install](#install).
 
 Questions, bugs or ideas: open an [issue](https://github.com/zeeemughal/openwaf-aapanel/issues). Security problems:
 see [SECURITY.md](SECURITY.md). Using Traefik or Dokploy instead of aaPanel? See the sister project
@@ -165,18 +166,8 @@ Attack types include the OWASP categories (SQL injection, XSS, …) and the plug
 OWASP attack rules follow Monitor mode; IP, access, direct-IP, country, VPN/datacenter and rate rules have their own
 actions and block when set to block.
 
-**Multipart file parts with an empty file name.** ModSecurity treats every multipart part that has a `filename`
-parameter as a file, so its content is not checked by the OWASP rules (as for any upload). Browsers send an empty file
-name only for a file input left empty, and then without content; some backends other than PHP read such a part as a
-normal form field (PHP discards it). The plugin logs a request whose file parts with content outnumber those with a
-file name - then at least one part with an empty file name carries data - as *Protocol violation* (rule 4100133,
-*Let through*). It is logged only, never blocked: aaPanel's ModSecurity has no Lua, and without it a rule cannot pair
-each part's file name with its size, so a part that has a file name but no content can hide the signal. A form with an
-empty file input next to a real upload is not logged. "Has a file name" is ModSecurity's reading: an empty `filename`
-followed by a non-empty one counts as named (a second `filename` after a non-empty one is a parse error), and
-`filename*` wins when present - so `filename=""; filename="x"` and `filename=""; filename*=UTF-8''x` with data are not
-logged either, although a backend that reads the first `filename` or ignores `filename*` sees an empty name. PHP never
-reads such parts as form fields.
+**Unusual multipart requests:** rule 4100133 logs multipart requests with unusual file parts as *Protocol violation*
+(*Let through*). It only logs - it never blocks, also in Protection mode - and never stores request text.
 
 **Body parse error:** ModSecurity treats a JSON, XML or multipart request body it cannot parse in two ways:
 - a body that is **cut off** (incomplete - it ends before the JSON, XML or multipart structure does) is refused by the
@@ -413,8 +404,9 @@ Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules: global allow
 ## Update notice
 
 Once a day, after the list update (in its own process, so the lists never show as updating meanwhile), the plugin asks
-GitHub whether a newer release of the plugin exists and, if so, shows a banner on the Overview with a link to its release notes (Dismiss hides it until the next release). It never downloads or installs
-anything, and never touches rules or Apache.
+GitHub whether a newer release of the plugin exists and, if so, shows a banner on the Overview with a link to its
+release notes (Dismiss hides it until the next release). It never downloads or installs anything, and never touches
+rules or Apache.
 
 - **What is sent:** one HTTPS GET to `api.github.com` (certificate checked, no redirects, 10 s for the whole request)
   with a generic User-Agent `openwaf-update-check` - no install id, host name, version or configuration. GitHub sees

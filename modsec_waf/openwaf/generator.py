@@ -438,18 +438,15 @@ MULTIPART_MSG = "Multipart: a file part with an empty file name carries data (lo
 
 
 def multipart_rules() -> list:
-    """ModSecurity treats every multipart part with a `filename` parameter as a file: its content is not a field and the
-    OWASP rules do not inspect it. Some backends (not PHP) read a part with an EMPTY file name as an ordinary form field,
-    and browsers send such a part only for a file input left empty - without content.
+    """Rule 4100133 (logged only): file parts with an empty file name that carry data - browsers send an empty file name
+    only for a file input left empty, without content.
 
     Without Lua (aaPanel's ModSecurity build has none) a rule cannot pair each part's file name with its size, so this
     counts: file parts with a non-empty file name (FILES) and file parts with content (FILES_SIZES > 0). More parts with
     content than parts with a name means at least one part with an empty file name carries data. Logged only (Monitor
     and Protection): a part with a name but no content can hide it, so it is a signal, not a guarantee. A form with an
     empty file input next to a real upload (e.g. PHP's f[]) is not logged. Only counts are logged, never request
-    text. "Has a file name" is ModSecurity's reading (an empty `filename` followed by a non-empty one is named - a
-    second one after a non-empty one is a parse error; `filename*` wins when present), so `filename=""; filename="x"`
-    and `filename=""; filename*=UTF-8''x` count as named (README)."""
+    text. "Has a file name" is ModSecurity's reading of the part header."""
     named, data = "tx.modsec_waf_mp_named", "tx.modsec_waf_mp_data"
     return [
         f'SecAction "id:{rule_id("multipart", 130)},phase:2,t:none,pass,nolog,setvar:{named}=0,setvar:{data}=0"',
