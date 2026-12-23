@@ -80,6 +80,7 @@ echo "PASS  upgrade: Apache rejected the new engine - the previous rule set and 
 # configuration fails too, so the WAF is detached (include removed) - Apache never keeps a rejected configuration
 INC=$D/e2e-include.conf
 echo "# e2e: attached" | sudo tee "$INC" >/dev/null
+sudo systemctl start apache2 # running before the detach case, so the check after it means "still running"
 sudo cp "$A/bin/httpd" "$A/bin/httpd.real"
 sudo tee "$A/bin/httpd" >/dev/null <<SH
 #!/bin/sh
@@ -93,6 +94,11 @@ sudo mv -f "$A/bin/httpd.real" "$A/bin/httpd"
 test "$(readlink $D/crs/current)" = "coreruleset-$PREV_CRS"
 test "$(sudo cat $D/state/crs_version)" = "$PREV_CRS"
 test ! -e "$INC"
+sudo grep -q "WAF detached: protection is OFF" $D/state/build.json
+sudo grep -q "WAF detached: protection is OFF" $D/logs/openwaf.log
+sudo "$A/bin/httpd" -t
+systemctl is-active --quiet apache2 || { echo "FAIL  upgrade: Apache is not running after the WAF was detached"; exit 1; }
+sudo systemctl reset-failed apache2 # the start above must not count towards systemd's start limit for the restarts below
 echo "PASS  upgrade: failed live load - previous rule set restored, WAF detached when its configuration failed too"
 build_engine upgrade
 test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"

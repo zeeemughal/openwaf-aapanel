@@ -188,7 +188,21 @@ def test_apply_if_attached_rolls_back_when_apache_rejects_it(apache, monkeypatch
     config.save(cfg())
     (apache["tmp"] / "fail").write_text("")
     r = engine.apply_if_attached()
-    assert r["status"] is False and "rolled back" in r["msg"]
+    assert r["status"] is False and "rolled back" in r["msg"] and r["rejected"] is True
+    previous_state_intact(apache)
+    assert apache["reloads"] == []
+
+
+def test_apply_if_attached_busy_lock_is_not_a_rejection(apache, monkeypatch):
+    # build_modsec.sh detaches the WAF only when Apache rejects the configuration, never when the lock was busy
+    from openwaf.util import LockTimeout
+
+    def busy(timeout=None):
+        raise LockTimeout("busy")
+
+    monkeypatch.setattr(config, "lock", busy)
+    r = engine.apply_if_attached(lock_timeout=1)
+    assert r["status"] is False and r["busy"] is True and "rejected" not in r
     previous_state_intact(apache)
     assert apache["reloads"] == []
 

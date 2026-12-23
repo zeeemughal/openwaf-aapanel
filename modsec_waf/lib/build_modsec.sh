@@ -144,7 +144,7 @@ build_module() {
         write_state module failed "Apache (aaPanel) not installed"
         return 1
     fi
-    local cur V
+    local cur V rr
     cur=$(cat "$STATE/modsec_version" 2>/dev/null)
     [ -f "$APACHE/modules/mod_security2.so" ] || cur="" # nothing installed: any version is fine
     V=$(pick_version ModSecurity "${MODSEC_VERSION:-}" "$MODSEC_PIN" "$cur" owasp-modsecurity/ModSecurity 2) ||
@@ -207,7 +207,8 @@ build_module() {
         if [ -n "$cur" ]; then echo "$cur" >"$STATE/modsec_version"; else rm -f "$STATE/modsec_version"; fi
         flock -u 9
         reload_restored
-        write_state module failed "ModSecurity $V could not be loaded - kept ${cur:-the previous module}"
+        rr=$(restored_msg $?)
+        write_state module failed "ModSecurity $V could not be loaded - kept ${cur:-the previous module}${rr:+; $rr}"
         return 1
     fi
     rm -f "$mod.prev"
@@ -231,7 +232,8 @@ configtest() {
 
 # apply_live: when the WAF is attached to Apache, load the new module / rule set now - the same apply as the panel's
 # "Regenerate config" (generate, swap, `httpd -t`, roll back on failure, reload). Not attached: nothing to load.
-# Call it without holding fd 9: the apply takes the same lock.
+# Exit 0 loaded (or nothing to load), 3 Apache rejected the configuration (rolled back), 2 the lock was not free in
+# time, 1 another failure. Call it without holding fd 9: the apply takes the same lock.
 apply_live() {
     "$PYBIN" - "$HERE/.." <<'PY'
 import sys
@@ -240,30 +242,61 @@ from openwaf import engine, paths, util
 util.setup_logging(paths.LOG_DIR)
 r = engine.apply_if_attached(lock_timeout=300)
 print(r.get("msg", ""))
-sys.exit(0 if r.get("status") else 1)
+sys.exit(0 if r.get("status") else 3 if r.get("rejected") else 2 if r.get("busy") else 1)
 PY
 }
 
 # reload_restored: the previous module / rule set is back - regenerate the configuration for it and load it (a failed
-# load may have stopped after the new configuration was swapped in). If Apache still rejects it, detach the WAF so
-# Apache keeps starting.
+# load may have stopped after the new configuration was swapped in). Only if Apache's config test rejects it, detach
+# the WAF so Apache keeps starting; a busy lock or another failure leaves the configuration as it is.
+# Returns 0 loaded, 1 WAF detached, 2 not loaded (configuration left as it is).
 reload_restored() {
-    apply_live && return 0
+    local rc
+    apply_live
+    rc=$?
+    [ "$rc" = 0 ] && return 0
+    if [ "$rc" != 3 ]; then
+        say "ERROR: the configuration for the restored engine was not loaded (exit $rc) - it is left as it is"
+        return 2
+    fi
     say "ERROR: Apache rejects the configuration for the restored engine too - detaching the WAF so the sites keep running"
     "$PYBIN" - "$HERE/.." <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
-from openwaf import config, engine, paths, util
-util.setup_logging(paths.LOG_DIR)
-with config.lock(300):
-    engine.detach()
-print("WAF detached: protection is OFF - open the plugin, check Settings > Test Apache config")
+from openwaf import config, engine, panel, paths, util
+log = util.setup_logging(paths.LOG_DIR)
+try:
+    with config.lock(300):
+        engine.detach()
+except util.LockTimeout:
+    print("ERROR: another change is being applied - the WAF was not detached")
+    sys.exit(1)
+msg = "WAF detached: protection is OFF - Apache rejected the configuration after an engine upgrade; open the plugin, check Settings > Test Apache config"
+print(msg)
+try:  # the WAF is detached: a logging problem must not turn that into a failure
+    log.error(msg)
+    panel.write_log(msg)
+except Exception as e:
+    print("could not write the panel log: %s" % e)
 PY
+    rc=$?
+    if [ "$rc" != 0 ]; then
+        say "ERROR: detaching the WAF failed (exit $rc) - see $DATA/logs"
+        return 2
+    fi
+    return 1
+}
+
+restored_msg() { # what: reload_restored's result -> the end of the build state message
+    case "$1" in
+        1) echo "WAF detached: protection is OFF" ;;
+        2) echo "its configuration was not reloaded (see build log)" ;;
+    esac
 }
 
 install_crs() {
     write_state crs running "Installing Core Rule Set"
-    local cur V prev
+    local cur V prev rr
     cur=$(cat "$STATE/crs_version" 2>/dev/null)
     [ -d "$DATA/crs/current/rules" ] || cur=""
     V=$(pick_version "OWASP CRS" "${CRS_VERSION:-}" "$CRS_PIN" "$cur" coreruleset/coreruleset 4) ||
@@ -313,7 +346,8 @@ install_crs() {
         fi
         flock -u 9
         reload_restored
-        write_state crs failed "CRS $V could not be loaded - kept ${cur:-the previous version}"
+        rr=$(restored_msg $?)
+        write_state crs failed "CRS $V could not be loaded - kept ${cur:-the previous version}${rr:+; $rr}"
         return 1
     fi
     # keep the newest 2 versions only (and never the one in use)

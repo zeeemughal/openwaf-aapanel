@@ -3,6 +3,27 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.8.1] - 2026-12-23
+
+### Changed
+- **OWASP CRS 4.32.0** (was 4.31.0), with the fixes for the published advisories GHSA-r5qm-vwh2-5phm and
+  GHSA-xf3w-pvhr-9rj8.
+- **ModSecurity 2.9.17** (was 2.9.15).
+- Upgrading the plugin moves an installed rule set and ModSecurity module that are older than this release's versions
+  to them, the rule set first, and loads them at once while the WAF is on. If Apache rejects the new configuration,
+  the previous rule set / module stay in use. The new ModSecurity module is compiled on the server during the upgrade
+  (missing build packages are installed first), so the upgrade takes longer than usual.
+- With ModSecurity 2.9.17 a cut-off multipart request body is a body parse error: refused with 400 in Protection,
+  passed on to the site and logged in Monitor (it was refused with 500 in both).
+- CRS 4.32.0 split rule 942190: its `exec ... xp_cmdshell` and `select ... user(` checks are now rule 942570. An
+  exclusion for 942190 needs 942570 as well.
+
+### Fixed
+- Rebuilding the ModSecurity module keeps the previous module if Apache does not accept the new one.
+- If neither the new nor the restored rule set / module can be loaded during an upgrade because Apache rejects the
+  configuration, the WAF is detached from Apache so the sites keep running. The build status and the panel log then
+  say "WAF detached: protection is OFF". Waiting for another change to finish never detaches the WAF.
+
 ## [1.8.0] - 2026-12-22
 
 ### Security
