@@ -42,10 +42,15 @@ Install()
 EOF
 	chmod 644 /etc/cron.d/modsec_waf
 
-	# Build the engine in the background (takes a few minutes) unless it is already there
+	# Build the engine in the background (takes a few minutes) unless it is already there. On a plugin upgrade, move an
+	# installed rule set / module that is older than this release's pins to them (lib/versions.sh): each one is switched
+	# in only if Apache accepts it, and loaded at once while the WAF is on.
 	if [ -x $apache/bin/apxs ] && { [ ! -f $apache/modules/mod_security2.so ] || [ ! -d $data_path/crs/current/rules ]; }; then
 		nohup bash $install_path/lib/build_modsec.sh all > $data_path/logs/build.log 2>&1 &
 		echo 'Engine build started in the background - open the plugin to follow progress.'
+	elif [ -x $apache/bin/apxs ] && ! pgrep -f '[m]odsec_waf/lib/build_modsec.sh' >/dev/null 2>&1; then
+		nohup bash $install_path/lib/build_modsec.sh upgrade >> $data_path/logs/build.log 2>&1 &
+		echo 'Engine version check started in the background (Settings > Logs > Engine build).'
 	fi
 	echo '================================================'
 	echo 'The installation is complete'

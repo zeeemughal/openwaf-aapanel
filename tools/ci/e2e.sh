@@ -6,6 +6,9 @@
 #   E2E_ENGINE=debian  (default) the distribution's mod_security2
 #   E2E_ENGINE=pinned  ModSecurity $MODSEC_PIN built from source by the plugin's own lib/build_modsec.sh
 # The OWASP CRS is always installed by lib/build_modsec.sh crs: the pinned version from lib/versions.sh, sha256-checked.
+# Both are installed as an existing install would have them (the previous pins: PREV_* below) and then moved to the pins
+# by `build_modsec.sh upgrade`, what install.sh runs on a plugin upgrade - first with an Apache that rejects the new
+# configuration (the previous versions must stay in place), then for real.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=modsec_waf/lib/versions.sh
@@ -44,16 +47,44 @@ done
 printf '#!/bin/sh\nexec apache2ctl "$@"\n' | sudo tee $A/bin/httpd >/dev/null
 sudo chmod 755 "$A"/bin/*
 sudo mkdir -p $D/crs $D/conf $D/state $D/logs $D/db $D/tmp $D/data
+PREV_MODSEC=2.9.15 PREV_CRS=4.31.0 # the previous pins (their checksums stay in lib/versions.sh)
 if [ "$ENGINE" = pinned ]; then
-    build_engine module
+    build_engine module MODSEC_VERSION=$PREV_MODSEC
     echo "LoadModule security2_module $A/modules/mod_security2.so" | sudo tee /etc/apache2/mods-available/security2.load >/dev/null
 fi
 sudo a2enmod -q security2 unique_id headers >/dev/null
 echo "::endgroup::"
 
-echo "::group::OWASP CRS $CRS_PIN"
-build_engine crs
+echo "::group::upgrade an existing install: OWASP CRS $PREV_CRS -> $CRS_PIN, ModSecurity ($ENGINE)"
+build_engine crs CRS_VERSION=$PREV_CRS
+test "$(readlink $D/crs/current)" = "coreruleset-$PREV_CRS"
+so_before=$(sudo sha256sum "$A/modules/mod_security2.so" 2>/dev/null | cut -d' ' -f1 || true)
+sudo cp "$A/bin/httpd" "$A/bin/httpd.real"
+printf '#!/bin/sh\n[ "$1" = -t ] && { echo "AH00526: Syntax error (e2e)"; exit 1; }\nexec apache2ctl "$@"\n' | sudo tee "$A/bin/httpd" >/dev/null
+if build_engine upgrade; then echo "FAIL  upgrade: went on although Apache rejected the configuration"; exit 1; fi
+sudo mv -f "$A/bin/httpd.real" "$A/bin/httpd"
+test "$(readlink $D/crs/current)" = "coreruleset-$PREV_CRS"
+test "$(sudo cat $D/state/crs_version)" = "$PREV_CRS"
+if [ "$ENGINE" = pinned ]; then
+    test "$(sudo sha256sum "$A/modules/mod_security2.so" | cut -d' ' -f1)" = "$so_before"
+    test "$(sudo cat $D/state/modsec_version)" = "$PREV_MODSEC"
+    test ! -e "$A/modules/mod_security2.so.prev"
+fi
+echo "PASS  upgrade: Apache rejected the new engine - the previous rule set and module stay in place"
+build_engine upgrade
 test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
+test "$(sudo cat $D/state/crs_version)" = "$CRS_PIN"
+if [ "$ENGINE" = pinned ]; then
+    test "$(sudo sha256sum "$A/modules/mod_security2.so" | cut -d' ' -f1)" != "$so_before"
+    test "$(sudo cat $D/state/modsec_version)" = "$MODSEC_PIN"
+    test ! -e "$A/modules/mod_security2.so.prev"
+fi
+build_engine upgrade # up to date: nothing to do
+test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
+echo "PASS  upgrade: moved to OWASP CRS $CRS_PIN$([ "$ENGINE" = pinned ] && echo " and ModSecurity $MODSEC_PIN")"
+echo "::endgroup::"
+
+echo "::group::OWASP CRS $CRS_PIN"
 if build_engine crs CRS_VERSION=invalid; then echo "FAIL  build_modsec.sh accepted an invalid version"; exit 1; fi
 if build_engine crs CRS_VERSION=4.0.0; then echo "FAIL  build_modsec.sh downgraded the CRS"; exit 1; fi
 test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
@@ -113,6 +144,16 @@ sudo apache2ctl -t
 sudo systemctl restart apache2
 
 fail=0
+# the versions Apache actually runs (not the state files): ModSecurity's startup line, and the CRS version in the
+# rule metadata of a blocked request
+if [ "$ENGINE" = pinned ]; then
+    if sudo grep -q "ModSecurity for Apache/$MODSEC_PIN .*configured" /var/log/apache2/error.log; then
+        echo "PASS  Apache runs ModSecurity $MODSEC_PIN"
+    else echo "FAIL  ModSecurity $MODSEC_PIN not loaded: $(sudo grep -o 'ModSecurity for Apache/[0-9.]*' /var/log/apache2/error.log | tail -1)"; fail=1; fi
+fi
+curl -s -o /dev/null -H 'Host: site-a.test' "http://127.0.0.1/?crsver=1%27%20UNION%20SELECT%20password%20FROM%20users--"
+if sudo grep -q "OWASP_CRS/$CRS_PIN" /var/log/apache2/error.log; then echo "PASS  Apache runs OWASP CRS $CRS_PIN"
+else echo "FAIL  OWASP CRS $CRS_PIN not in the rule metadata"; fail=1; fi
 check() { # name expected curl-args...
     local name=$1 want=$2; shift 2
     local got; got=$(curl -s -o /dev/null -w '%{http_code}' "$@")
