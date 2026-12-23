@@ -80,6 +80,7 @@ echo "PASS  upgrade: Apache rejected the new engine - the previous rule set and 
 # configuration fails too, so the WAF is detached (include removed) - Apache never keeps a rejected configuration
 INC=$D/e2e-include.conf
 echo "# e2e: attached" | sudo tee "$INC" >/dev/null
+sudo systemctl start apache2 # running before the detach case, so the check after it means "still running"
 sudo cp "$A/bin/httpd" "$A/bin/httpd.real"
 sudo tee "$A/bin/httpd" >/dev/null <<SH
 #!/bin/sh

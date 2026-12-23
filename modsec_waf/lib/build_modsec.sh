@@ -272,9 +272,12 @@ except util.LockTimeout:
     print("ERROR: another change is being applied - the WAF was not detached")
     sys.exit(1)
 msg = "WAF detached: protection is OFF - Apache rejected the configuration after an engine upgrade; open the plugin, check Settings > Test Apache config"
-log.error(msg)
-panel.write_log(msg)
 print(msg)
+try:  # the WAF is detached: a logging problem must not turn that into a failure
+    log.error(msg)
+    panel.write_log(msg)
+except Exception as e:
+    print("could not write the panel log: %s" % e)
 PY
     rc=$?
     if [ "$rc" != 0 ]; then
