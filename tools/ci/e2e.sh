@@ -60,7 +60,11 @@ build_engine crs CRS_VERSION=$PREV_CRS
 test "$(readlink $D/crs/current)" = "coreruleset-$PREV_CRS"
 so_before=$(sudo sha256sum "$A/modules/mod_security2.so" 2>/dev/null | cut -d' ' -f1 || true)
 sudo cp "$A/bin/httpd" "$A/bin/httpd.real"
-printf '#!/bin/sh\n[ "$1" = -t ] && { echo "AH00526: Syntax error (e2e)"; exit 1; }\nexec apache2ctl "$@"\n' | sudo tee "$A/bin/httpd" >/dev/null
+sudo tee "$A/bin/httpd" >/dev/null <<'SH'
+#!/bin/sh
+[ "$1" = -t ] && { echo "AH00526: Syntax error (e2e)"; exit 1; }
+exec apache2ctl "$@"
+SH
 if build_engine upgrade; then echo "FAIL  upgrade: went on although Apache rejected the configuration"; exit 1; fi
 sudo mv -f "$A/bin/httpd.real" "$A/bin/httpd"
 test "$(readlink $D/crs/current)" = "coreruleset-$PREV_CRS"
