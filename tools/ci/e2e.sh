@@ -93,6 +93,10 @@ sudo mv -f "$A/bin/httpd.real" "$A/bin/httpd"
 test "$(readlink $D/crs/current)" = "coreruleset-$PREV_CRS"
 test "$(sudo cat $D/state/crs_version)" = "$PREV_CRS"
 test ! -e "$INC"
+sudo grep -q "WAF detached: protection is OFF" $D/state/build.json
+sudo grep -q "WAF detached: protection is OFF" $D/logs/openwaf.log
+sudo "$A/bin/httpd" -t
+systemctl is-active --quiet apache2 || { echo "FAIL  upgrade: Apache is not running after the WAF was detached"; exit 1; }
 echo "PASS  upgrade: failed live load - previous rule set restored, WAF detached when its configuration failed too"
 build_engine upgrade
 test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
