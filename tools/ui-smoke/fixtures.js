@@ -5,7 +5,7 @@ var NOW = 1765360800;   /* 2025-12-10 10:00:00 UTC - frozen clock */
 
 var STATUS = {
     version: '1.5.1', webserver: 'apache', apache_installed: true, module_installed: true, module_loaded: true,
-    modsec_version: '2.9.15', crs_installed: true, crs_version: '4.31.0', geo_version: '2025-12-09',
+    modsec_version: '2.9.15', crs_installed: true, crs_version: '4.32.0', geo_version: '2025-12-09',
     geo_name: 'ip-location-db user-country', geo_ready: true, geo_source: 'user', geo_built_source: 'user',
     geo_sources: {
         dbip: { name: 'DB-IP Lite', credit: 'IP Geolocation by DB-IP', link: 'https://db-ip.com', license: 'CC BY 4.0', updates: 'monthly' },
