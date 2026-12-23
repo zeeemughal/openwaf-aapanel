@@ -170,8 +170,9 @@ actions and block when set to block.
 (*Let through*). It only logs - it never blocks, also in Protection mode - and never stores request text.
 
 **Body parse error:** ModSecurity treats a JSON, XML or multipart request body it cannot parse in two ways:
-- a body that is **cut off** (incomplete - it ends before the JSON, XML or multipart structure does) is refused by the
-  engine itself with HTTP 500 before any rule runs, **in Monitor mode too** - logged as *Blocked*;
+- a body that is **cut off** (incomplete - it ends before the JSON or XML structure does) is refused by the
+  engine itself with HTTP 500 before any rule runs, **in Monitor mode too** - logged as *Blocked*. From ModSecurity
+  2.9.17 on, a cut-off multipart body is handled like a malformed one (next point); older versions refuse it with 500;
 - a body found **malformed while it is read** (e.g. a syntax error in the middle of JSON, a broken multipart part
   header) is refused with 400 by the plugin's parse-error rule in Protection mode (*Blocked*), and in **Monitor mode
   passed on to the site with its body uninspected** - logged as *Let through* (rule 4100140).

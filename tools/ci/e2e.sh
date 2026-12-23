@@ -334,33 +334,17 @@ check "multipart: f[] form with an empty input passes"            404 "${MPH[@]}
 check "multipart: 2 named + 1 empty-named with data passes"        404 "${MPH[@]}" --data-binary @/tmp/mp-count "http://127.0.0.1/mp/count"
 check "multipart: documented gap passes"                          404 "${MPH[@]}" --data-binary @/tmp/mp-gap "http://127.0.0.1/mp/gap"
 rm -f /tmp/mp-empty /tmp/mp-fform /tmp/mp-count /tmp/mp-gap
-# measured, not asserted: what this engine answers to multipart bodies that newer ModSecurity releases parse more
-# strictly (Protection site-a / Monitor site-b); the plugin has no rule on MULTIPART_STRICT_ERROR or the mismatch flag
-probe() { # label content-type body-file
-    local a b
-    a=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' -H "Content-Type: $2" --data-binary @"$3" "http://127.0.0.1/mp/probe")
-    b=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-b.test' -H "Content-Type: $2" --data-binary @"$3" "http://127.0.0.1/mp/probe")
-    echo "NOTE  multipart probe ($ENGINE): $1: Protection $a, Monitor $b"
-}
-mpraw() { printf -- '--%s\r\n%s\r\n\r\n%s\r\n--%s--\r\n' "$MPB" "$1" "$2" "$MPB"; }
-mpraw $'Content-Disposition: form-data; name="f"; filename="a.txt"; filename*=UTF-8\'\'b.php' "x" > /tmp/mp-p1
-probe "filename and filename* differ" "multipart/form-data; boundary=$MPB" /tmp/mp-p1
-printf -- '--a=b\r\nContent-Disposition: form-data; name="q"\r\n\r\nv\r\n--a=b--\r\n' > /tmp/mp-p2
-probe "unquoted boundary with =" "multipart/form-data; boundary=a=b" /tmp/mp-p2
-mpraw $'Content-Disposition: form-data; name="q"\rX: y' "v" > /tmp/mp-p3
-probe "bare CR in a part header" "multipart/form-data; boundary=$MPB" /tmp/mp-p3
-mpraw $'Content-Disposition: form-data; name="q"\r\nContent-Type: multipart/mixed; boundary=inner' "v" > /tmp/mp-p4
-probe "nested multipart part" "multipart/form-data; boundary=$MPB" /tmp/mp-p4
-mpraw 'Content-Disposition: form-data; name="a\"b"' "v" > /tmp/mp-p5
-probe "backslash in a part name" "multipart/form-data; boundary=$MPB" /tmp/mp-p5
-rm -f /tmp/mp-p1 /tmp/mp-p2 /tmp/mp-p3 /tmp/mp-p4 /tmp/mp-p5
 # bodies the engine cannot parse (cut off): refused by ModSecurity itself with 500 before phase 2, in Monitor mode too
-# (never passed on uninspected); the collector files them as "Body parse error" (checked in the collector step)
+# (never passed on uninspected); the collector files them as "Body parse error" (checked in the collector step).
+# ModSecurity 2.9.17 (pinned) treats a cut-off multipart body like one malformed while it is read (REQBODY_ERROR):
+# 400 in Protection (site-a), passed on and logged by 4100140 in Monitor (site-b; /cut/m does not exist: 404).
 MP='multipart/form-data; boundary=XyZb18'
+declare -A CUTMP=([site-a.test]=500 [site-b.test]=500)
+[ "$ENGINE" = pinned ] && CUTMP=([site-a.test]=400 [site-b.test]=404)
 for site in site-a.test site-b.test; do
     check "cut-off JSON refused ($site)"      500 -H "Host: $site" -H 'Content-Type: application/json' -d '{"a":"cut' "http://127.0.0.1/cut/j"
     check "cut-off XML refused ($site)"       500 -H "Host: $site" -H 'Content-Type: application/xml' -d '<a>cut' "http://127.0.0.1/cut/x"
-    check "cut-off multipart refused ($site)" 500 -H "Host: $site" -H "Content-Type: $MP" \
+    check "cut-off multipart ($site)" "${CUTMP[$site]}" -H "Host: $site" -H "Content-Type: $MP" \
         --data-binary $'--XyZb18\r\nContent-Disposition: form-data; name="q"\r\n\r\nvalue\r\n' "http://127.0.0.1/cut/m"
     check "complete JSON passes ($site)"      200 -H "Host: $site" -H 'Content-Type: application/json' -d '{"a":"ok"}' "http://127.0.0.1/"
 done
@@ -497,12 +481,20 @@ if not any('[data "3 file parts with content, 2 with a file name"]' in m for m i
     print("FAIL  multipart counting:", logged, rows.get("/mp/gap")); sys.exit(1)
 print("PASS  multipart: counted per part (3 with content, 2 named); the documented gap stays silent")
 # cut-off bodies: one blocked "Body parse error" event per request, in both modes, the kind in the message
-rows = db.execute("SELECT site, uri, action, category, rule_msg FROM events WHERE uri LIKE '/cut/%' ORDER BY id").fetchall()
+# (ModSecurity 2.9.17: a cut-off multipart body is blocked by 200002 in Protection, let through by 4100140 in Monitor)
+rows = db.execute("SELECT site, uri, action, category, rule_msg, rule_id FROM events WHERE uri LIKE '/cut/%' ORDER BY id").fetchall()
+new_mp = "$ENGINE" == "pinned"
+mp_rows = sorted((r[0], r[2], r[3], r[5]) for r in rows if r[1] == "/cut/m")
+if new_mp:
+    rows = [r for r in rows if r[1] != "/cut/m"]
+    if mp_rows != [("site-a.test", "blocked", "Body parse error", "200002"), ("site-b.test", "monitored", "Body parse error", "4100140")]:
+        print("FAIL  cut-off multipart (2.9.17):", mp_rows); sys.exit(1)
 kinds = sorted((r[0], r[1], r[4].split(" ")[0]) for r in rows)
-want = sorted((s, u, k) for s in ("site-a.test", "site-b.test") for u, k in (("/cut/j", "JSON"), ("/cut/x", "XML"), ("/cut/m", "Multipart")))
+cut = (("/cut/j", "JSON"), ("/cut/x", "XML")) + (() if new_mp else (("/cut/m", "Multipart"),))
+want = sorted((s, u, k) for s in ("site-a.test", "site-b.test") for u, k in cut)
 if kinds != want or {(r[2], r[3]) for r in rows} != {("blocked", "Body parse error")}:
     print("FAIL  cut-off bodies:", rows); sys.exit(1)
-print("PASS  cut-off bodies logged as Body parse error in Protection and Monitor:", len(rows))
+print("PASS  cut-off bodies logged as Body parse error in Protection and Monitor:", len(rows), mp_rows if new_mp else "")
 ev = {r[0]: r[1:] for r in db.execute(
     "SELECT uri, action, category, rule_id, rule_ids, network FROM events WHERE uri LIKE '/bad/%' OR uri LIKE '/?bad=%' "
     "OR uri LIKE '/app/x.cgi?bad=%'")}
