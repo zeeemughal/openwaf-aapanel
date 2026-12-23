@@ -98,6 +98,7 @@ sudo grep -q "WAF detached: protection is OFF" $D/state/build.json
 sudo grep -q "WAF detached: protection is OFF" $D/logs/openwaf.log
 sudo "$A/bin/httpd" -t
 systemctl is-active --quiet apache2 || { echo "FAIL  upgrade: Apache is not running after the WAF was detached"; exit 1; }
+sudo systemctl reset-failed apache2 # the start above must not count towards systemd's start limit for the restarts below
 echo "PASS  upgrade: failed live load - previous rule set restored, WAF detached when its configuration failed too"
 build_engine upgrade
 test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
