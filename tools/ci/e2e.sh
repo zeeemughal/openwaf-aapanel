@@ -6,6 +6,9 @@
 #   E2E_ENGINE=debian  (default) the distribution's mod_security2
 #   E2E_ENGINE=pinned  ModSecurity $MODSEC_PIN built from source by the plugin's own lib/build_modsec.sh
 # The OWASP CRS is always installed by lib/build_modsec.sh crs: the pinned version from lib/versions.sh, sha256-checked.
+# Both are installed as an existing install would have them (the previous pins: PREV_* below) and then moved to the pins
+# by `build_modsec.sh upgrade`, what install.sh runs on a plugin upgrade - first with an Apache that rejects the new
+# configuration (the previous versions must stay in place), then for real.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=modsec_waf/lib/versions.sh
@@ -44,16 +47,67 @@ done
 printf '#!/bin/sh\nexec apache2ctl "$@"\n' | sudo tee $A/bin/httpd >/dev/null
 sudo chmod 755 "$A"/bin/*
 sudo mkdir -p $D/crs $D/conf $D/state $D/logs $D/db $D/tmp $D/data
+PREV_MODSEC=2.9.15 PREV_CRS=4.31.0 # the previous pins (their checksums stay in lib/versions.sh)
 if [ "$ENGINE" = pinned ]; then
-    build_engine module
+    build_engine module MODSEC_VERSION=$PREV_MODSEC
     echo "LoadModule security2_module $A/modules/mod_security2.so" | sudo tee /etc/apache2/mods-available/security2.load >/dev/null
 fi
 sudo a2enmod -q security2 unique_id headers >/dev/null
 echo "::endgroup::"
 
-echo "::group::OWASP CRS $CRS_PIN"
-build_engine crs
+echo "::group::upgrade an existing install: OWASP CRS $PREV_CRS -> $CRS_PIN, ModSecurity ($ENGINE)"
+build_engine crs CRS_VERSION=$PREV_CRS
+test "$(readlink $D/crs/current)" = "coreruleset-$PREV_CRS"
+so_before=$(sudo sha256sum "$A/modules/mod_security2.so" 2>/dev/null | cut -d' ' -f1 || true)
+sudo cp "$A/bin/httpd" "$A/bin/httpd.real"
+sudo tee "$A/bin/httpd" >/dev/null <<'SH'
+#!/bin/sh
+[ "$1" = -t ] && { echo "AH00526: Syntax error (e2e)"; exit 1; }
+exec apache2ctl "$@"
+SH
+if build_engine upgrade; then echo "FAIL  upgrade: went on although Apache rejected the configuration"; exit 1; fi
+sudo mv -f "$A/bin/httpd.real" "$A/bin/httpd"
+test "$(readlink $D/crs/current)" = "coreruleset-$PREV_CRS"
+test "$(sudo cat $D/state/crs_version)" = "$PREV_CRS"
+if [ "$ENGINE" = pinned ]; then
+    test "$(sudo sha256sum "$A/modules/mod_security2.so" | cut -d' ' -f1)" = "$so_before"
+    test "$(sudo cat $D/state/modsec_version)" = "$PREV_MODSEC"
+    test ! -e "$A/modules/mod_security2.so.prev"
+fi
+echo "PASS  upgrade: Apache rejected the new engine - the previous rule set and module stay in place"
+# the WAF attached (an include file), and Apache rejects every configuration the plugin generates (conf.bak exists only
+# while an apply is testing its new conf): the live load fails, the previous rule set comes back, its regenerated
+# configuration fails too, so the WAF is detached (include removed) - Apache never keeps a rejected configuration
+INC=$D/e2e-include.conf
+echo "# e2e: attached" | sudo tee "$INC" >/dev/null
+sudo cp "$A/bin/httpd" "$A/bin/httpd.real"
+sudo tee "$A/bin/httpd" >/dev/null <<SH
+#!/bin/sh
+[ "\$1" = -t ] && [ -d $D/conf.bak ] && { echo "AH00526: Syntax error (e2e)"; exit 1; }
+exec apache2ctl "\$@"
+SH
+if out=$(build_engine upgrade OPENWAF_INCLUDE="$INC" 2>&1); then echo "$out"; echo "FAIL  upgrade: a failed live load was reported as done"; exit 1; fi
+echo "$out" | grep -E "ERROR|detached|Upgrading" || true
+grep -q "detaching the WAF" <<<"$out"
+sudo mv -f "$A/bin/httpd.real" "$A/bin/httpd"
+test "$(readlink $D/crs/current)" = "coreruleset-$PREV_CRS"
+test "$(sudo cat $D/state/crs_version)" = "$PREV_CRS"
+test ! -e "$INC"
+echo "PASS  upgrade: failed live load - previous rule set restored, WAF detached when its configuration failed too"
+build_engine upgrade
 test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
+test "$(sudo cat $D/state/crs_version)" = "$CRS_PIN"
+if [ "$ENGINE" = pinned ]; then
+    test "$(sudo sha256sum "$A/modules/mod_security2.so" | cut -d' ' -f1)" != "$so_before"
+    test "$(sudo cat $D/state/modsec_version)" = "$MODSEC_PIN"
+    test ! -e "$A/modules/mod_security2.so.prev"
+fi
+build_engine upgrade # up to date: nothing to do
+test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
+echo "PASS  upgrade: moved to OWASP CRS $CRS_PIN$([ "$ENGINE" = pinned ] && echo " and ModSecurity $MODSEC_PIN")"
+echo "::endgroup::"
+
+echo "::group::OWASP CRS $CRS_PIN"
 if build_engine crs CRS_VERSION=invalid; then echo "FAIL  build_modsec.sh accepted an invalid version"; exit 1; fi
 if build_engine crs CRS_VERSION=4.0.0; then echo "FAIL  build_modsec.sh downgraded the CRS"; exit 1; fi
 test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
@@ -113,6 +167,16 @@ sudo apache2ctl -t
 sudo systemctl restart apache2
 
 fail=0
+# the versions Apache actually runs (not the state files): ModSecurity's startup line, and the CRS version in the
+# rule metadata of a blocked request
+if [ "$ENGINE" = pinned ]; then
+    if sudo grep -q "ModSecurity for Apache/$MODSEC_PIN .*configured" /var/log/apache2/error.log; then
+        echo "PASS  Apache runs ModSecurity $MODSEC_PIN"
+    else echo "FAIL  ModSecurity $MODSEC_PIN not loaded: $(sudo grep -o 'ModSecurity for Apache/[0-9.]*' /var/log/apache2/error.log | tail -1)"; fail=1; fi
+fi
+curl -s -o /dev/null -H 'Host: site-a.test' "http://127.0.0.1/?crsver=1%27%20UNION%20SELECT%20password%20FROM%20users--"
+if sudo grep -q "OWASP_CRS/$CRS_PIN" /var/log/apache2/error.log; then echo "PASS  Apache runs OWASP CRS $CRS_PIN"
+else echo "FAIL  OWASP CRS $CRS_PIN not in the rule metadata"; fail=1; fi
 check() { # name expected curl-args...
     local name=$1 want=$2; shift 2
     local got; got=$(curl -s -o /dev/null -w '%{http_code}' "$@")
@@ -290,12 +354,16 @@ check "multipart: 2 named + 1 empty-named with data passes"        404 "${MPH[@]
 check "multipart: documented gap passes"                          404 "${MPH[@]}" --data-binary @/tmp/mp-gap "http://127.0.0.1/mp/gap"
 rm -f /tmp/mp-empty /tmp/mp-fform /tmp/mp-count /tmp/mp-gap
 # bodies the engine cannot parse (cut off): refused by ModSecurity itself with 500 before phase 2, in Monitor mode too
-# (never passed on uninspected); the collector files them as "Body parse error" (checked in the collector step)
+# (never passed on uninspected); the collector files them as "Body parse error" (checked in the collector step).
+# ModSecurity 2.9.17 (pinned) treats a cut-off multipart body like one malformed while it is read (REQBODY_ERROR):
+# 400 in Protection (site-a), passed on and logged by 4100140 in Monitor (site-b; /cut/m does not exist: 404).
 MP='multipart/form-data; boundary=XyZb18'
+declare -A CUTMP=([site-a.test]=500 [site-b.test]=500)
+[ "$ENGINE" = pinned ] && CUTMP=([site-a.test]=400 [site-b.test]=404)
 for site in site-a.test site-b.test; do
     check "cut-off JSON refused ($site)"      500 -H "Host: $site" -H 'Content-Type: application/json' -d '{"a":"cut' "http://127.0.0.1/cut/j"
     check "cut-off XML refused ($site)"       500 -H "Host: $site" -H 'Content-Type: application/xml' -d '<a>cut' "http://127.0.0.1/cut/x"
-    check "cut-off multipart refused ($site)" 500 -H "Host: $site" -H "Content-Type: $MP" \
+    check "cut-off multipart ($site)" "${CUTMP[$site]}" -H "Host: $site" -H "Content-Type: $MP" \
         --data-binary $'--XyZb18\r\nContent-Disposition: form-data; name="q"\r\n\r\nvalue\r\n' "http://127.0.0.1/cut/m"
     check "complete JSON passes ($site)"      200 -H "Host: $site" -H 'Content-Type: application/json' -d '{"a":"ok"}' "http://127.0.0.1/"
 done
@@ -432,12 +500,20 @@ if not any('[data "3 file parts with content, 2 with a file name"]' in m for m i
     print("FAIL  multipart counting:", logged, rows.get("/mp/gap")); sys.exit(1)
 print("PASS  multipart: counted per part (3 with content, 2 named); the documented gap stays silent")
 # cut-off bodies: one blocked "Body parse error" event per request, in both modes, the kind in the message
-rows = db.execute("SELECT site, uri, action, category, rule_msg FROM events WHERE uri LIKE '/cut/%' ORDER BY id").fetchall()
+# (ModSecurity 2.9.17: a cut-off multipart body is blocked by 200002 in Protection, let through by 4100140 in Monitor)
+rows = db.execute("SELECT site, uri, action, category, rule_msg, rule_id FROM events WHERE uri LIKE '/cut/%' ORDER BY id").fetchall()
+new_mp = "$ENGINE" == "pinned"
+mp_rows = sorted((r[0], r[2], r[3], r[5]) for r in rows if r[1] == "/cut/m")
+if new_mp:
+    rows = [r for r in rows if r[1] != "/cut/m"]
+    if mp_rows != [("site-a.test", "blocked", "Body parse error", "200002"), ("site-b.test", "monitored", "Body parse error", "4100140")]:
+        print("FAIL  cut-off multipart (2.9.17):", mp_rows); sys.exit(1)
 kinds = sorted((r[0], r[1], r[4].split(" ")[0]) for r in rows)
-want = sorted((s, u, k) for s in ("site-a.test", "site-b.test") for u, k in (("/cut/j", "JSON"), ("/cut/x", "XML"), ("/cut/m", "Multipart")))
+cut = (("/cut/j", "JSON"), ("/cut/x", "XML")) + (() if new_mp else (("/cut/m", "Multipart"),))
+want = sorted((s, u, k) for s in ("site-a.test", "site-b.test") for u, k in cut)
 if kinds != want or {(r[2], r[3]) for r in rows} != {("blocked", "Body parse error")}:
     print("FAIL  cut-off bodies:", rows); sys.exit(1)
-print("PASS  cut-off bodies logged as Body parse error in Protection and Monitor:", len(rows))
+print("PASS  cut-off bodies logged as Body parse error in Protection and Monitor:", len(rows), mp_rows if new_mp else "")
 ev = {r[0]: r[1:] for r in db.execute(
     "SELECT uri, action, category, rule_id, rule_ids, network FROM events WHERE uri LIKE '/bad/%' OR uri LIKE '/?bad=%' "
     "OR uri LIKE '/app/x.cgi?bad=%'")}

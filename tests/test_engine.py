@@ -167,3 +167,38 @@ def test_unsecurable_log_directory_refuses_apply(apache, monkeypatch):
     r = engine.apply(cfg(), SITES)
     assert r["status"] is False and "log directory" in r["msg"]
     previous_state_intact(apache)
+
+
+# ---------------------------------------------------------------- new module / rule set (lib/build_modsec.sh)
+
+
+def test_apply_if_attached_loads_the_new_rule_set(apache, monkeypatch):
+    monkeypatch.setattr(paths, "CONFIG_FILE", str(apache["data"] / "config.json"))
+    config.save(cfg())
+    # the rule set just switched in: its crs-setup example names its setup version
+    (apache["data"] / "crs/current/crs-setup.conf.example").write_text('    setvar:tx.crs_setup_version=4320"\n')
+    r = engine.apply_if_attached()
+    assert r == {"status": True, "msg": "ok", "reloaded": True}
+    assert "setvar:tx.crs_setup_version=4320" in (apache["data"] / "conf/crs-setup.conf").read_text()
+    assert apache["reloads"] == [1]
+
+
+def test_apply_if_attached_rolls_back_when_apache_rejects_it(apache, monkeypatch):
+    monkeypatch.setattr(paths, "CONFIG_FILE", str(apache["data"] / "config.json"))
+    config.save(cfg())
+    (apache["tmp"] / "fail").write_text("")
+    r = engine.apply_if_attached()
+    assert r["status"] is False and "rolled back" in r["msg"]
+    previous_state_intact(apache)
+    assert apache["reloads"] == []
+
+
+def test_apply_if_attached_leaves_a_detached_waf_alone(apache, monkeypatch):
+    monkeypatch.setattr(paths, "CONFIG_FILE", str(apache["data"] / "config.json"))
+    config.save(cfg())
+    os.remove(apache["tmp"] / "0.modsec_waf.conf")
+    r = engine.apply_if_attached()
+    assert r["status"] is True and r["reloaded"] is False
+    assert (apache["data"] / "conf/main.conf").read_text() == "# previous\n"
+    assert not (apache["tmp"] / "0.modsec_waf.conf").exists()
+    assert apache["reloads"] == []

@@ -4,11 +4,15 @@
 #   build_modsec.sh module   : build mod_security2.so against aaPanel Apache
 #   build_modsec.sh crs      : install the OWASP Core Rule Set
 #   build_modsec.sh all      : both
+#   build_modsec.sh upgrade  : plugin upgrade (install.sh): move an installed rule set / module that is older than the
+#                              pins in lib/versions.sh to the pins - the rule set first, each step on its own
 #
 # Versions: the pins in lib/versions.sh (the versions CI tests), verified with sha256sum -c. Override with
 # MODSEC_VERSION / CRS_VERSION=<x.y.z> or =latest (explicit opt-in; checked against the published .sha256 where the
 # project publishes one). An installed version is never replaced by an older one unless ALLOW_DOWNGRADE=1.
-# A new CRS is switched in only if `httpd -t` still passes, otherwise the previous one is restored.
+# A new CRS or module is switched in only if `httpd -t` still passes, otherwise the previous one is restored. When the
+# WAF is attached to Apache, the new one is loaded at once (config regenerated, tested, Apache reloaded); if that fails,
+# the configuration and the previous CRS / module are put back.
 #
 # Paths follow openwaf/paths.py (keep the three in sync: paths.py, this file, install.sh):
 #   OPENWAF_DATA (default /www/server/modsec_waf), OPENWAF_APACHE (default /www/server/apache)
@@ -169,23 +173,92 @@ build_module() {
     make -j"$(nproc)" >make.log 2>&1 || { tail -40 make.log; write_state module failed "make failed (see build log)"; return 1; }
     SO=apache2/.libs/mod_security2.so
     [ -f "$SO" ] || { write_state module failed "mod_security2.so not produced"; return 1; }
-    mkdir -p "$APACHE/modules"
-    install -m 755 "$SO" "$APACHE/modules/mod_security2.so.new" &&
-        mv -f "$APACHE/modules/mod_security2.so.new" "$APACHE/modules/mod_security2.so"
-    mkdir -p "$DATA/conf"
-    cp -f unicode.mapping "$DATA/conf/unicode.mapping" 2>/dev/null
+    local mod=$APACHE/modules/mod_security2.so had=0
+    mkdir -p "$APACHE/modules" "$DATA/conf"
+    install -m 755 "$SO" "$mod.new" || { write_state module failed "Could not install mod_security2.so"; return 1; }
+    # switch under the plugin's lock (no apply in between) and keep it only if Apache still accepts the configuration
+    # (running Apache keeps the file it loaded: a rename never changes it)
+    exec 9>>"$LOCK"
+    flock -w 300 9 || { rm -f "$mod.new"; write_state module failed "Another change is being applied - try again"; return 1; }
+    if [ -f "$mod" ]; then
+        cp -pf "$mod" "$mod.prev" || { flock -u 9; rm -f "$mod.new"; write_state module failed "Could not keep the previous module"; return 1; }
+        had=1
+    fi
+    mv -f "$mod.new" "$mod"
+    if ! configtest; then
+        say "ERROR: Apache rejects the configuration with ModSecurity $V - the previous module stays in use"
+        restore_module "$had"
+        flock -u 9
+        write_state module failed "ModSecurity $V failed the Apache config test - kept ${cur:-the previous module}"
+        return 1
+    fi
     echo "$V" >"$STATE/modsec_version"
+    flock -u 9
+    cp -f unicode.mapping "$DATA/conf/unicode.mapping" 2>/dev/null
+    if ! apply_live; then
+        say "ERROR: the configuration for ModSecurity $V could not be loaded - the previous module is restored"
+        exec 9>>"$LOCK"
+        if ! flock -w 300 9; then
+            say "ERROR: another change is being applied - ModSecurity $V stays installed, the WAF configuration is unchanged"
+            write_state module failed "ModSecurity $V could not be loaded (see build log)"
+            return 1
+        fi
+        restore_module "$had"
+        if [ -n "$cur" ]; then echo "$cur" >"$STATE/modsec_version"; else rm -f "$STATE/modsec_version"; fi
+        flock -u 9
+        reload_restored
+        write_state module failed "ModSecurity $V could not be loaded - kept ${cur:-the previous module}"
+        return 1
+    fi
+    rm -f "$mod.prev"
     # signature of the Apache build this module was compiled for (checked by the watchdog)
     printf '%s|%s|%s' "$("$APACHE/bin/httpd" -v 2>/dev/null | head -1)" "$(stat -c %Y "$APACHE/bin/httpd" 2>/dev/null)" \
         "$(stat -c %s "$APACHE/bin/httpd" 2>/dev/null)" >"$STATE/httpd_sig_built"
-    say "Installed $APACHE/modules/mod_security2.so (ModSecurity $V)"
+    say "Installed $mod (ModSecurity $V)"
     write_state module ok "ModSecurity $V"
+}
+
+restore_module() { # had-a-previous-module(0/1): put the kept module back (or remove the new one if there was none)
+    local mod=$APACHE/modules/mod_security2.so
+    if [ "$1" = 1 ]; then mv -f "$mod.prev" "$mod"; else rm -f "$mod"; fi
 }
 
 configtest() {
     [ -x "$APACHE/bin/httpd" ] || return 0 # no Apache yet: nothing that could break
     "$APACHE/bin/httpd" -t 2>&1 | tail -5
     "$APACHE/bin/httpd" -t >/dev/null 2>&1
+}
+
+# apply_live: when the WAF is attached to Apache, load the new module / rule set now - the same apply as the panel's
+# "Regenerate config" (generate, swap, `httpd -t`, roll back on failure, reload). Not attached: nothing to load.
+# Call it without holding fd 9: the apply takes the same lock.
+apply_live() {
+    "$PYBIN" - "$HERE/.." <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from openwaf import engine, paths, util
+util.setup_logging(paths.LOG_DIR)
+r = engine.apply_if_attached(lock_timeout=300)
+print(r.get("msg", ""))
+sys.exit(0 if r.get("status") else 1)
+PY
+}
+
+# reload_restored: the previous module / rule set is back - regenerate the configuration for it and load it (a failed
+# load may have stopped after the new configuration was swapped in). If Apache still rejects it, detach the WAF so
+# Apache keeps starting.
+reload_restored() {
+    apply_live && return 0
+    say "ERROR: Apache rejects the configuration for the restored engine too - detaching the WAF so the sites keep running"
+    "$PYBIN" - "$HERE/.." <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from openwaf import config, engine, paths, util
+util.setup_logging(paths.LOG_DIR)
+with config.lock(300):
+    engine.detach()
+print("WAF detached: protection is OFF - open the plugin, check Settings > Test Apache config")
+PY
 }
 
 install_crs() {
@@ -226,19 +299,55 @@ install_crs() {
     fi
     echo "$V" >"$STATE/crs_version"
     flock -u 9
+    if ! apply_live; then
+        say "ERROR: the configuration for CRS $V could not be loaded - the previous rule set is restored"
+        exec 9>>"$LOCK"
+        if ! flock -w 300 9; then
+            say "ERROR: another change is being applied - CRS $V stays installed, the WAF configuration is unchanged"
+            write_state crs failed "CRS $V could not be loaded (see build log)"
+            return 1
+        fi
+        if [ -n "$prev" ] && [ -d "$prev" ]; then
+            ln -sfn "$prev" current.new && mv -Tf current.new current
+            echo "$cur" >"$STATE/crs_version"
+        fi
+        flock -u 9
+        reload_restored
+        write_state crs failed "CRS $V could not be loaded - kept ${cur:-the previous version}"
+        return 1
+    fi
     # keep the newest 2 versions only (and never the one in use)
     find . -maxdepth 1 -type d -name 'coreruleset-*' ! -name "coreruleset-$V" -printf '%T@ %f\n' | sort -rn |
         tail -n +2 | cut -d' ' -f2- | while read -r old; do rm -rf -- "./$old"; done
-    say "CRS $V ready in $DATA/crs/current - click 'Regenerate config' to load it"
+    say "CRS $V installed in $DATA/crs/current (loaded at once while the WAF is on)"
     write_state crs ok "CRS $V"
+}
+
+# upgrade: what a plugin upgrade brings - an installed rule set / module older than its pin moves to the pin. Nothing
+# installed is left alone (installing is the panel's job), and so is a newer version installed on purpose.
+upgrade_engine() {
+    local rc=0 cur
+    cur=$(cat "$STATE/crs_version" 2>/dev/null)
+    if [ -d "$DATA/crs/current/rules" ] && [ -n "$cur" ] && version_lt "$cur" "$CRS_PIN"; then
+        say "Upgrading OWASP CRS $cur -> $CRS_PIN"
+        (install_crs) || rc=1
+    fi
+    cur=$(cat "$STATE/modsec_version" 2>/dev/null)
+    if [ -f "$APACHE/modules/mod_security2.so" ] && [ -n "$cur" ] && version_lt "$cur" "$MODSEC_PIN"; then
+        say "Upgrading ModSecurity $cur -> $MODSEC_PIN"
+        (build_module) || rc=1
+    fi
+    [ "$rc" = 0 ] && say "Engine is up to date (ModSecurity $(cat "$STATE/modsec_version" 2>/dev/null), OWASP CRS $(cat "$STATE/crs_version" 2>/dev/null))"
+    return $rc
 }
 
 case "$1" in
     module) build_module ;;
     crs) install_crs ;;
     all) build_module && install_crs ;;
+    upgrade) upgrade_engine ;;
     *)
-        echo "usage: $0 module|crs|all"
+        echo "usage: $0 module|crs|all|upgrade"
         exit 2
         ;;
 esac

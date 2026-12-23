@@ -206,6 +206,19 @@ def apply(cfg: dict, sites: dict | None = None, lock_timeout: float | None = Non
         return err("Another change is being applied right now - try again in a moment")
 
 
+def apply_if_attached(lock_timeout: float | None = None) -> dict:
+    """After a new module or rule set was switched in (lib/build_modsec.sh): load it at once if the WAF is attached to
+    Apache - the generated rules depend on the installed versions, so regenerate, test, reload, roll back on failure.
+    Not attached: nothing to load (status True, nothing reloaded); the next apply picks the new engine up."""
+    try:
+        with config.lock(config.LOCK_TIMEOUT if lock_timeout is None else lock_timeout):
+            if not os.path.exists(paths.INCLUDE_FILE):
+                return {"status": True, "msg": "The WAF is not attached to Apache - nothing to load", "reloaded": False}
+            return _apply(config.load(), None)
+    except LockTimeout:
+        return err("Another change is being applied right now - try again in a moment")
+
+
 def _apply(cfg, sites):
     if not apache_installed():
         return err("Apache is not installed")
