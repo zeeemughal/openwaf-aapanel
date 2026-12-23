@@ -75,6 +75,25 @@ if [ "$ENGINE" = pinned ]; then
     test ! -e "$A/modules/mod_security2.so.prev"
 fi
 echo "PASS  upgrade: Apache rejected the new engine - the previous rule set and module stay in place"
+# the WAF attached (an include file), and Apache rejects every configuration the plugin generates (conf.bak exists only
+# while an apply is testing its new conf): the live load fails, the previous rule set comes back, its regenerated
+# configuration fails too, so the WAF is detached (include removed) - Apache never keeps a rejected configuration
+INC=$D/e2e-include.conf
+echo "# e2e: attached" | sudo tee "$INC" >/dev/null
+sudo cp "$A/bin/httpd" "$A/bin/httpd.real"
+sudo tee "$A/bin/httpd" >/dev/null <<SH
+#!/bin/sh
+[ "\$1" = -t ] && [ -d $D/conf.bak ] && { echo "AH00526: Syntax error (e2e)"; exit 1; }
+exec apache2ctl "\$@"
+SH
+if out=$(build_engine upgrade OPENWAF_INCLUDE="$INC" 2>&1); then echo "$out"; echo "FAIL  upgrade: a failed live load was reported as done"; exit 1; fi
+echo "$out" | grep -E "ERROR|detached|Upgrading" || true
+grep -q "detaching the WAF" <<<"$out"
+sudo mv -f "$A/bin/httpd.real" "$A/bin/httpd"
+test "$(readlink $D/crs/current)" = "coreruleset-$PREV_CRS"
+test "$(sudo cat $D/state/crs_version)" = "$PREV_CRS"
+test ! -e "$INC"
+echo "PASS  upgrade: failed live load - previous rule set restored, WAF detached when its configuration failed too"
 build_engine upgrade
 test "$(readlink $D/crs/current)" = "coreruleset-$CRS_PIN"
 test "$(sudo cat $D/state/crs_version)" = "$CRS_PIN"

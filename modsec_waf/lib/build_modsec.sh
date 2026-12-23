@@ -198,11 +198,15 @@ build_module() {
     if ! apply_live; then
         say "ERROR: the configuration for ModSecurity $V could not be loaded - the previous module is restored"
         exec 9>>"$LOCK"
-        flock -w 300 9
+        if ! flock -w 300 9; then
+            say "ERROR: another change is being applied - ModSecurity $V stays installed, the WAF configuration is unchanged"
+            write_state module failed "ModSecurity $V could not be loaded (see build log)"
+            return 1
+        fi
         restore_module "$had"
         if [ -n "$cur" ]; then echo "$cur" >"$STATE/modsec_version"; else rm -f "$STATE/modsec_version"; fi
-        configtest >/dev/null
         flock -u 9
+        reload_restored
         write_state module failed "ModSecurity $V could not be loaded - kept ${cur:-the previous module}"
         return 1
     fi
@@ -237,6 +241,23 @@ util.setup_logging(paths.LOG_DIR)
 r = engine.apply_if_attached(lock_timeout=300)
 print(r.get("msg", ""))
 sys.exit(0 if r.get("status") else 1)
+PY
+}
+
+# reload_restored: the previous module / rule set is back - regenerate the configuration for it and load it (a failed
+# load may have stopped after the new configuration was swapped in). If Apache still rejects it, detach the WAF so
+# Apache keeps starting.
+reload_restored() {
+    apply_live && return 0
+    say "ERROR: Apache rejects the configuration for the restored engine too - detaching the WAF so the sites keep running"
+    "$PYBIN" - "$HERE/.." <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from openwaf import config, engine, paths, util
+util.setup_logging(paths.LOG_DIR)
+with config.lock(300):
+    engine.detach()
+print("WAF detached: protection is OFF - open the plugin, check Settings > Test Apache config")
 PY
 }
 
@@ -281,13 +302,17 @@ install_crs() {
     if ! apply_live; then
         say "ERROR: the configuration for CRS $V could not be loaded - the previous rule set is restored"
         exec 9>>"$LOCK"
-        flock -w 300 9
+        if ! flock -w 300 9; then
+            say "ERROR: another change is being applied - CRS $V stays installed, the WAF configuration is unchanged"
+            write_state crs failed "CRS $V could not be loaded (see build log)"
+            return 1
+        fi
         if [ -n "$prev" ] && [ -d "$prev" ]; then
             ln -sfn "$prev" current.new && mv -Tf current.new current
             echo "$cur" >"$STATE/crs_version"
         fi
-        configtest >/dev/null
         flock -u 9
+        reload_restored
         write_state crs failed "CRS $V could not be loaded - kept ${cur:-the previous version}"
         return 1
     fi
