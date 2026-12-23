@@ -289,6 +289,26 @@ check "multipart: f[] form with an empty input passes"            404 "${MPH[@]}
 check "multipart: 2 named + 1 empty-named with data passes"        404 "${MPH[@]}" --data-binary @/tmp/mp-count "http://127.0.0.1/mp/count"
 check "multipart: documented gap passes"                          404 "${MPH[@]}" --data-binary @/tmp/mp-gap "http://127.0.0.1/mp/gap"
 rm -f /tmp/mp-empty /tmp/mp-fform /tmp/mp-count /tmp/mp-gap
+# measured, not asserted: what this engine answers to multipart bodies that newer ModSecurity releases parse more
+# strictly (Protection site-a / Monitor site-b); the plugin has no rule on MULTIPART_STRICT_ERROR or the mismatch flag
+probe() { # label content-type body-file
+    local a b
+    a=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-a.test' -H "Content-Type: $2" --data-binary @"$3" "http://127.0.0.1/mp/probe")
+    b=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: site-b.test' -H "Content-Type: $2" --data-binary @"$3" "http://127.0.0.1/mp/probe")
+    echo "NOTE  multipart probe ($ENGINE): $1: Protection $a, Monitor $b"
+}
+mpraw() { printf -- '--%s\r\n%s\r\n\r\n%s\r\n--%s--\r\n' "$MPB" "$1" "$2" "$MPB"; }
+mpraw $'Content-Disposition: form-data; name="f"; filename="a.txt"; filename*=UTF-8\'\'b.php' "x" > /tmp/mp-p1
+probe "filename and filename* differ" "multipart/form-data; boundary=$MPB" /tmp/mp-p1
+printf -- '--a=b\r\nContent-Disposition: form-data; name="q"\r\n\r\nv\r\n--a=b--\r\n' > /tmp/mp-p2
+probe "unquoted boundary with =" "multipart/form-data; boundary=a=b" /tmp/mp-p2
+mpraw $'Content-Disposition: form-data; name="q"\rX: y' "v" > /tmp/mp-p3
+probe "bare CR in a part header" "multipart/form-data; boundary=$MPB" /tmp/mp-p3
+mpraw $'Content-Disposition: form-data; name="q"\r\nContent-Type: multipart/mixed; boundary=inner' "v" > /tmp/mp-p4
+probe "nested multipart part" "multipart/form-data; boundary=$MPB" /tmp/mp-p4
+mpraw 'Content-Disposition: form-data; name="a\"b"' "v" > /tmp/mp-p5
+probe "backslash in a part name" "multipart/form-data; boundary=$MPB" /tmp/mp-p5
+rm -f /tmp/mp-p1 /tmp/mp-p2 /tmp/mp-p3 /tmp/mp-p4 /tmp/mp-p5
 # bodies the engine cannot parse (cut off): refused by ModSecurity itself with 500 before phase 2, in Monitor mode too
 # (never passed on uninspected); the collector files them as "Body parse error" (checked in the collector step)
 MP='multipart/form-data; boundary=XyZb18'
