@@ -385,14 +385,14 @@ BIG_CN = "36.0.0.0,39.255.255.255,CN\n40.0.0.0,43.255.255.255,CN\n44.0.0.0,47.25
 GB_V6 = "2a01::,2a01:f:ffff:ffff:ffff:ffff:ffff:ffff,GB\n"  # a /28
 
 
-def test_a_blocked_country_losing_its_rows_is_held(geoenv):
+def test_a_country_on_a_block_rule_losing_much_is_held(geoenv):
     geo.build("2026-12-01", gb_csv(1000), "user", watch=(set(), {"GB"}))
     with pytest.raises(geo.Held, match="GB .*loses"):
         geo.build("2026-12-02", fake_csv(), "user", watch=(set(), {"GB"}))
     assert geo.installed()[1] == "2026-12-01"
 
 
-def test_removed_then_added_to_an_allowed_country_is_held(geoenv):
+def test_a_country_on_an_allow_rule_gaining_much_is_held(geoenv):
     geo.build("2026-12-01", gb_csv(1000) + US_12, "user", watch=({"GB"}, set()))
     geo.build("2026-12-02", gb_csv(1000), "user", watch=({"GB"}, set()))  # no rule uses US: applies
     assert geo.installed()[1] == "2026-12-02"
@@ -401,14 +401,14 @@ def test_removed_then_added_to_an_allowed_country_is_held(geoenv):
     assert geo.installed()[1] == "2026-12-02"
 
 
-def test_a_large_allowed_country_cannot_gain_a_slash8_in_one_update(geoenv):
+def test_a_large_country_on_an_allow_rule_cannot_gain_a_slash8_at_once(geoenv):
     us = "50.0.0.0,50.255.255.255,US\n"
     geo.build("2026-12-01", fake_csv() + BIG_CN + us, "user", watch=({"CN"}, set()))
     with pytest.raises(geo.Held, match="CN .*gains"):  # 8% of CN, but a /8
         geo.build("2026-12-02", fake_csv() + BIG_CN + us.replace("US", "CN"), "user", watch=({"CN"}, set()))
 
 
-def test_a_range_kept_in_one_country_and_added_to_another_is_a_gain(geoenv):
+def test_gains_are_counted_on_the_countrys_own_ranges(geoenv):
     us = "82.0.0.0,82.0.255.255,US\n"
     geo.build("2026-12-01", gb_csv(1000) + us, "user", watch=({"GB"}, set()))
     with pytest.raises(geo.Held, match="GB .*gains 65,536 IPv4"):
@@ -417,10 +417,10 @@ def test_a_range_kept_in_one_country_and_added_to_another_is_a_gain(geoenv):
 
 def test_a_watched_country_without_addresses_gets_only_the_floor(geoenv):
     geo.build("2026-12-01", fake_csv(), "user", watch=(set(), {"FR"}))
+    with pytest.raises(geo.Held, match=r"FR .*gains 65,536 IPv4 addresses \(it had no IPv4\)"):  # per update
+        geo.build("2026-12-02", fake_csv() + "82.0.0.0,82.0.255.255,FR\n", "user", watch=(set(), {"FR"}))
     geo.build("2026-12-02", fake_csv() + "82.0.0.0,82.0.0.255,FR\n", "user", watch=(set(), {"FR"}))  # below a /16
     assert geo.installed()[1] == "2026-12-02"
-    with pytest.raises(geo.Held, match="FR .*gains 65,536 IPv4 addresses .*it had no IPv4"):
-        geo.build("2026-12-03", fake_csv() + "82.0.0.0,82.0.255.255,FR\n", "user", watch=(set(), {"FR"}))
 
 
 def test_ipv6_losses_and_gains_of_a_country_in_use_are_held(geoenv):

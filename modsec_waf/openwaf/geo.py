@@ -299,8 +299,9 @@ def _snapshots() -> list:
     return sorted(out)
 
 
-def _snapshot(nets: dict, source: str, now: int, reset: bool = False) -> None:
-    """Keep a reference copy of a database in use (at most every SNAPSHOT_EVERY; `reset`: the only one)."""
+def _snapshot(nets, source: str, now: int, reset: bool = False) -> None:
+    """Keep a reference copy of a database in use (`nets()`: its _nets; at most every SNAPSHOT_EVERY; `reset`: the
+    only one)."""
     snaps = _snapshots()
     if reset:
         for _t, p in snaps:
@@ -311,8 +312,9 @@ def _snapshot(nets: dict, source: str, now: int, reset: bool = False) -> None:
         return
     os.makedirs(_history_dir(), mode=0o700, exist_ok=True)
     data: dict = {"source": source}
+    by_version = nets()
     for v in (4, 6):
-        data[f"v{v}"] = {c: [[f"{x:x}", f"{y:x}"] for x, y in spans] for c, spans in nets[v].items()}
+        data[f"v{v}"] = {c: [[f"{x:x}", f"{y:x}"] for x, y in spans] for c, spans in by_version[v].items()}
     p = os.path.join(_history_dir(), f"{now}.json.gz")
     with open(p + ".tmp", "wb") as f:
         f.write(gzip.compress(json.dumps(data).encode(), mtime=0))
@@ -391,19 +393,25 @@ def change_problem(new_dir: str, source: str, ranges: int, watch: tuple | None) 
     prev = _state("geo_ranges")
     if prev.isdigit() and int(prev) and not (1 - MAX_RANGES_CHANGE) * int(prev) <= ranges <= int(prev) / (1 - MAX_RANGES_CHANGE):
         return f"{ranges} ranges instead of {prev}"
-    limits = COUNTRY_LIMITS[source]
-    watch = watch if watch is not None else (set(), set())
     old, new = _nets(cc_old), _nets(cc_new)
+    now = int(time.time())
+    if not _snapshots() and not os.path.exists(_history_flag()):  # an install from before 1.8: the database in use
+        _snapshot(lambda: old, source, now)  # is the first copy
+    ref = _reference(source, now)
+    problem = _geo_problem(old, new, ref, source, watch if watch is not None else (set(), set()))
+    if problem and ref is not None:  # held: the database in use gets its weekly copy too, so a hold that only the
+        _snapshot(lambda: old, source, now)  # 30-day comparison makes ends once that copy is 30 days old
+    return problem
+
+
+def _geo_problem(old: dict, new: dict, ref: dict | None, source: str, watch: tuple) -> str:
+    limits = COUNTRY_LIMITS[source]
     moved, total = _moved(old[4], new[4])
     if total and moved > MAX_MOVED * total:
         return f"{moved:,} of {total:,} IPv4 addresses changed country"
     problem = _country_problem(old, new, watch, limits["share"], limits["cap"], "")
     if problem:
         return problem
-    now = int(time.time())
-    if not _snapshots() and not os.path.exists(_history_flag()):  # an install from before 1.8: the database in use
-        _snapshot(old, source, now)  # is the first copy
-    ref = _reference(source, now)
     if ref is None:  # a damaged or lost history never widens the limit: held until an admin accepts
         return f"the copies in {_history_dir()} are missing or not readable (the 30-day budget)"
     moved, total = _moved(ref[4], new[4])
@@ -460,7 +468,7 @@ def install(new_dir: str, meta: dict) -> None:
     now = int(time.time())
     if switched:  # a new baseline: shown in Settings; the budget history starts again
         write_json_atomic(paths.STATE_DIR + "/geo_baseline.json", {"time": now, "source": meta["source"]}, mode=0o644)
-    _snapshot(_nets(paths.GEO_DIR + "/cc"), meta["source"], now, reset=switched or accepted)
+    _snapshot(lambda: _nets(paths.GEO_DIR + "/cc"), meta["source"], now, reset=switched or accepted)
     with open(_history_flag(), "w") as f:
         f.write("1")
 
