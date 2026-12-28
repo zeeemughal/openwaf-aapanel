@@ -198,23 +198,27 @@ def build(ym: str, text: str, source: str = "dbip", watch: tuple | None = None, 
 
 
 # ---------------------------------------------------------------- holds (see listguard for the network lists)
-# Calibrated on ip-location-db user-country (daily, 2026-06..12) and DB-IP Lite (monthly, 2025-02..2026-12): the share
-# of a country's IPv4 addresses one update removes is below 1% (p99) for countries of a million addresses or more, but
-# real updates move up to 27% of a large country (DB-IP, GB in one month) and 73% of a small one (user-country, VG).
-# Over 30 days (user-country): countries of 16M+ addresses lost at most 5.1% and gained at most 10.9% (GB 0.6%, PK 2.4%,
-# AE 3.8% removed); above 20% only SC (1M+) and VG (64K+) - offshore registrations. No country gained a quarter of a /8
-# in 30 days. DB-IP publishes monthly (one release per 30 days) and gained up to 3.1 /8 in one release (US; GB 2.1,
-# CA 1.1): a block list with such a country holds those releases for review. All IPv4 changing country: at most 0.2%
-# in 30 days (user-country), 1.9% in three months (DB-IP).
-COUNTRY_MAX_SHARE = 0.10  # per update: a country in use loses (allow) / gains (block) more than this share ...
-COUNTRY_MAX_SHARE_30D = 0.20  # ... or, against the database in use 30 days ago, more than this share ...
-COUNTRY_MIN_ADDRESSES = 65536  # ... and at least this many IPv4 addresses: held
-BLOCK_GAIN_CAP = 2**24  # a blocked country never gains a /8 or more in one update (whatever its size) ...
-BLOCK_GAIN_CAP_30D = 2 * 2**24  # ... or two /8s in 30 days
+# All IPv4 changing country: at most 0.2% in 30 days (user-country), 1.9% in three months (DB-IP).
 MAX_RANGES_CHANGE = 0.5  # far fewer / far more ranges than the database in use: held
 MAX_MOVED = 0.10  # share of all IPv4 addresses that change country in one update: held
 MAX_MOVED_30D = 0.05  # ... against the database in use 30 days ago
-SNAPSHOT_EVERY = 7 * 86400  # a reference copy of the per-country IPv4 ranges at most this often
+COUNTRY_MIN_CHANGE = {4: 2**16, 6: 2**96}  # a country's change below a /16 / a /32 (a usual ISP allocation): normal
+# A country a rule uses that loses or gains more than `share` of an IP version in one update, or `share_30d` against
+# the database in use 30 days ago (and at least COUNTRY_MIN_CHANGE), or `cap` / `cap_30d` or more whatever its size:
+# held. IP versions without a cap are not checked per country. Replayed on public history of both sources, every
+# country in use:
+# - user-country, 60 daily updates and 33 30-day windows (October - December 2026): held only VG and SC (IPv4, small
+#   offshore registrations that change often) and five small countries once each (IPv6); no large country.
+# - DB-IP, 27 monthly releases (August 2024 - December 2026): releases move large parts of countries (GB -27% and CA
+#   -26% of their IPv4, the US up to 3.1 /8s in one release). 30% and four /8s hold 5 of the 27 (VG twice, four small
+#   countries once). Its IPv6 moves very large blocks between countries (DE, NL, BE lose 87 - 99% in a month): no share
+#   or cap tells that from a wrong release, so DB-IP's IPv6 is checked by the ranges check only. One release a month:
+#   the 30-day limits are the same.
+COUNTRY_LIMITS: dict = {
+    "user": {"share": 0.10, "share_30d": 0.20, "cap": {4: 2**24, 6: 2**108}, "cap_30d": {4: 2 * 2**24, 6: 2 * 2**108}},
+    "dbip": {"share": 0.30, "share_30d": 0.30, "cap": {4: 4 * 2**24}, "cap_30d": {4: 4 * 2**24}},
+}
+SNAPSHOT_EVERY = 7 * 86400  # a reference copy of the per-country ranges at most this often
 WINDOW = 30 * 86400
 
 
@@ -263,22 +267,27 @@ def watched(cfg: dict, sites: dict) -> tuple:
     return allow, block
 
 
-def _v4_lines(cc_dir: str, code: str) -> list:
-    try:
-        with open(os.path.join(cc_dir, code + ".txt")) as f:
-            return [ln.strip() for ln in f if ln.strip() and ":" not in ln]
-    except OSError:
-        return []
+def _nets(cc_dir: str) -> dict:
+    """{IP version: {country: merged intervals}} of a cc/ directory."""
+    out: dict = {4: {}, 6: {}}
+    for fn in os.listdir(cc_dir):
+        if fn.endswith(".txt"):
+            with open(os.path.join(cc_dir, fn)) as f:
+                lines = [ln.strip() for ln in f if ln.strip()]
+            for v in (4, 6):
+                out[v][fn[:-4]] = listguard.intervals([ln for ln in lines if (":" in ln) == (v == 6)], v)
+    return out
 
 
-def _v4_all(cc_dir: str) -> dict:
-    """{country: merged IPv4 intervals} of a cc/ directory."""
-    return {fn[:-4]: listguard.intervals(_v4_lines(cc_dir, fn[:-4]), 4) for fn in os.listdir(cc_dir) if fn.endswith(".txt")}
-
-
-# ---- reference copies (the 30-day budget): <state>/list-history/geo/<time>.json.gz = {"source", "v4": {cc: [[a, b]]}}
+# ---- reference copies (the 30-day budget): <state>/list-history/geo/<time>.json.gz =
+# {"source", "v4": {cc: [[a, b]]}, "v6": {cc: [[a, b]]}} (copies kept before 1.8.2 have no "v6")
 def _history_dir() -> str:
     return paths.STATE_DIR + "/list-history/geo"
+
+
+def _history_flag() -> str:
+    """Written once a database was installed with this version: from then on the copies must be there."""
+    return paths.STATE_DIR + "/geo_history"
 
 
 def _snapshots() -> list:
@@ -290,8 +299,9 @@ def _snapshots() -> list:
     return sorted(out)
 
 
-def _snapshot(cc_dir: str, source: str, now: int, reset: bool = False) -> None:
-    """Keep a reference copy of the database now in use (at most every SNAPSHOT_EVERY; `reset`: the only one)."""
+def _snapshot(nets, source: str, now: int, reset: bool = False) -> None:
+    """Keep a reference copy of a database in use (`nets()`: its _nets; at most every SNAPSHOT_EVERY; `reset`: the
+    only one)."""
     snaps = _snapshots()
     if reset:
         for _t, p in snaps:
@@ -301,7 +311,10 @@ def _snapshot(cc_dir: str, source: str, now: int, reset: bool = False) -> None:
     if snaps and now - snaps[-1][0] < SNAPSHOT_EVERY:
         return
     os.makedirs(_history_dir(), mode=0o700, exist_ok=True)
-    data = {"source": source, "v4": {c: [[f"{x:x}", f"{y:x}"] for x, y in v] for c, v in _v4_all(cc_dir).items()}}
+    data: dict = {"source": source}
+    by_version = nets()
+    for v in (4, 6):
+        data[f"v{v}"] = {c: [[f"{x:x}", f"{y:x}"] for x, y in spans] for c, spans in by_version[v].items()}
     p = os.path.join(_history_dir(), f"{now}.json.gz")
     with open(p + ".tmp", "wb") as f:
         f.write(gzip.compress(json.dumps(data).encode(), mtime=0))
@@ -313,8 +326,8 @@ def _snapshot(cc_dir: str, source: str, now: int, reset: bool = False) -> None:
 
 
 def _reference(source: str, now: float):
-    """{country: IPv4 intervals} of the copy in use about 30 days ago (the oldest one when the history is younger),
-    None when there is none (of this source) or it is unreadable."""
+    """{IP version: {country: intervals}} of the copy in use about 30 days ago (the oldest one when the history is
+    younger), None when there is none (of this source) or it is unreadable. A copy kept before 1.8.2 has IPv4 only."""
     snaps = _snapshots()
     older = [x for x in snaps if x[0] <= now - WINDOW]
     pick = older[-1] if older else (snaps[0] if snaps else None)
@@ -325,7 +338,11 @@ def _reference(source: str, now: float):
             data = json.load(f)
         if data.get("source") != source:
             return None
-        return {c: [(int(x, 16), int(y, 16)) for x, y in v] for c, v in data["v4"].items()}
+        return {
+            v: {c: [(int(x, 16), int(y, 16)) for x, y in spans] for c, spans in data[f"v{v}"].items()}
+            for v in (4, 6)
+            if v == 4 or f"v{v}" in data
+        }
     except (OSError, ValueError, EOFError, TypeError, KeyError, AttributeError):
         return None
 
@@ -337,28 +354,38 @@ def _moved(old: dict, new: dict) -> tuple:
     return sum(abs(sn.get(c, 0) - so.get(c, 0)) for c in set(so) | set(sn)) // 2, sum(so.values())
 
 
-def _country_problem(old: dict, new: dict, allow: set, block: set, share: float, cap: int, label: str) -> str:
+def _addresses(count: int, version: int) -> str:
+    return f"{count:,} IPv4 addresses" if version == 4 else f"{listguard.describe_space(count, 6)} of IPv6"
+
+
+def _country_problem(old: dict, new: dict, watch: tuple, share: float, caps: dict, label: str) -> str:
+    """A country a rule uses changes too much ("" = fine): per IP version in `caps` it loses, or gains, more than
+    `share` of its addresses and at least COUNTRY_MIN_CHANGE, or `caps` or more whatever its size. Losses and gains are
+    the country's own addresses before and after: wherever they went or came from."""
+    allow, block = watch
     for code in sorted(allow | block):
-        before, after = old.get(code, []), new.get(code, [])
-        size = listguard.size(before)
-        common = listguard.overlap(before, after)
-        if code in allow:
-            lost = size - common
-            if size and lost >= COUNTRY_MIN_ADDRESSES and lost > share * size:
-                share_text = f"{100 * lost / size:.0f}%{label}"
-                return f"{code} (on an allow list) loses {lost:,} of its {size:,} IPv4 addresses ({share_text})"
-        if code in block:
-            gained = listguard.size(after) - common
-            limit = min(share * size, cap) if size else cap
-            if gained >= COUNTRY_MIN_ADDRESSES and (gained > limit or gained >= cap):
-                return f"{code} (on a block list) gains {gained:,} IPv4 addresses ({listguard.describe_space(gained, 4)}{label})"
+        if code in allow and code in block:
+            rule = "on allow-only and block rules"
+        else:
+            rule = "on an allow-only rule" if code in allow else "on a block rule"
+        for v in sorted(caps):
+            if v not in old:  # a copy kept before 1.8.2 (IPv4 only)
+                continue
+            before, after = old[v].get(code, []), new[v].get(code, [])
+            size = listguard.size(before)
+            common = listguard.overlap(before, after)
+            for verb, count in (("loses", size - common), ("gains", listguard.size(after) - common)):
+                if count >= COUNTRY_MIN_CHANGE[v] and (count > share * size or count >= caps[v]):
+                    part = f"{100 * count / size:.0f}% of its IPv{v}" if size else f"it had no IPv{v}"
+                    return f"{code} ({rule}) {verb} {_addresses(count, v)} ({part}{label})"
     return ""
 
 
 def change_problem(new_dir: str, source: str, ranges: int, watch: tuple | None) -> str:
     """Why the database built in `new_dir` is held ("" = fine). Compared only with a database in use from the SAME
     source (none: the first download - nothing to compare; a switch of the source is the admin's own choice and starts
-    a new baseline): per update, and against the copy in use about 30 days ago (the 30-day budget)."""
+    a new baseline): per update, and against the copy in use about 30 days ago (the 30-day budget). The countries the
+    rules use (`watch`: allow-only, block) are checked in both directions, IPv4 and IPv6, with COUNTRY_LIMITS[source]."""
     cur_source, _ = installed()
     cc_old, cc_new = paths.GEO_DIR + "/cc", new_dir + "/cc"
     if cur_source != source or not os.path.isdir(cc_old):
@@ -366,22 +393,31 @@ def change_problem(new_dir: str, source: str, ranges: int, watch: tuple | None) 
     prev = _state("geo_ranges")
     if prev.isdigit() and int(prev) and not (1 - MAX_RANGES_CHANGE) * int(prev) <= ranges <= int(prev) / (1 - MAX_RANGES_CHANGE):
         return f"{ranges} ranges instead of {prev}"
-    old, new = _v4_all(cc_old), _v4_all(cc_new)
-    moved, total = _moved(old, new)
+    old, new = _nets(cc_old), _nets(cc_new)
+    now = int(time.time())
+    if not _snapshots() and not os.path.exists(_history_flag()):  # an install from before 1.8: the database in use
+        _snapshot(lambda: old, source, now)  # is the first copy
+    ref = _reference(source, now)
+    problem = _geo_problem(old, new, ref, source, watch if watch is not None else (set(), set()))
+    if problem and ref is not None:  # held: the database in use gets its weekly copy too, so a hold that only the
+        _snapshot(lambda: old, source, now)  # 30-day comparison makes ends once that copy is 30 days old
+    return problem
+
+
+def _geo_problem(old: dict, new: dict, ref: dict | None, source: str, watch: tuple) -> str:
+    limits = COUNTRY_LIMITS[source]
+    moved, total = _moved(old[4], new[4])
     if total and moved > MAX_MOVED * total:
         return f"{moved:,} of {total:,} IPv4 addresses changed country"
-    allow, block = watch if watch is not None else (set(), set())
-    problem = _country_problem(old, new, allow, block, COUNTRY_MAX_SHARE, BLOCK_GAIN_CAP, "")
+    problem = _country_problem(old, new, watch, limits["share"], limits["cap"], "")
     if problem:
         return problem
-    ref = _reference(source, time.time())
-    if ref is None:  # no copy yet (an install from before 1.8): the database in use becomes the first one
-        _snapshot(cc_old, source, int(time.time()))
-        return ""
-    moved, total = _moved(ref, new)
+    if ref is None:  # a damaged or lost history never widens the limit: held until an admin accepts
+        return f"the copies in {_history_dir()} are missing or not readable (the 30-day budget)"
+    moved, total = _moved(ref[4], new[4])
     if total and moved > MAX_MOVED_30D * total:
         return f"{moved:,} of {total:,} IPv4 addresses changed country compared with 30 days ago"
-    return _country_problem(ref, new, allow, block, COUNTRY_MAX_SHARE_30D, BLOCK_GAIN_CAP_30D, ", compared with 30 days ago")
+    return _country_problem(ref, new, watch, limits["share_30d"], limits["cap_30d"], ", compared with 30 days ago")
 
 
 class Held(RuntimeError):
@@ -432,7 +468,9 @@ def install(new_dir: str, meta: dict) -> None:
     now = int(time.time())
     if switched:  # a new baseline: shown in Settings; the budget history starts again
         write_json_atomic(paths.STATE_DIR + "/geo_baseline.json", {"time": now, "source": meta["source"]}, mode=0o644)
-    _snapshot(paths.GEO_DIR + "/cc", meta["source"], now, reset=switched or accepted)
+    _snapshot(lambda: _nets(paths.GEO_DIR + "/cc"), meta["source"], now, reset=switched or accepted)
+    with open(_history_flag(), "w") as f:
+        f.write("1")
 
 
 def baseline() -> dict:

@@ -274,16 +274,26 @@ at it (the button is bound to the SHA-256 shown, so a different update is never 
   Only failed downloads (network, server) let the allowance grow - a download the source got wrong does not. Monitor
   mode may already use a held Tor / VPN / datacenter list (it blocks nobody); Block always uses the list in use. Even an
   accepted update may not add more than four /8s (IPv4) / a /20 (IPv6) unless you also confirm "beyond the hard limit";
-- a country database (same source as the one in use) with far fewer or more ranges, more than 10% of all IPv4
-  addresses changing country, or a country your rules use that loses (allow-only rules) or gains (block rules) more
-  than 10% of its IPv4 addresses and at least 65,536 of them. The same over 30 days, against a copy of the per-country
-  IPv4 ranges in use 30 days ago (under `state/list-history/geo/`): more than 5% of all IPv4 addresses, or more than
-  20% of a country your rules use - so a country cannot be shifted a little every day. A blocked country never gains a
-  /8 or more in one update, or two /8s in 30 days, however large it is. These thresholds come from half a year of daily
-  user-country and two years of monthly DB-IP releases: large countries change by well under 1% a day and at most a
-  few percent in 30 days (GB 0.6%, PK 2.4%, AE 3.8%), but single releases do move 25-30% of a country (DB-IP, GB in July
-  2026). The first download, and a switch to the other source, are not compared with anything: every entry is still
-  checked, and Settings shows "new baseline" for 30 days.
+- a country database (same source as the one in use) with far fewer or more ranges, or more than 10% of all IPv4
+  addresses changing country (estimated from the countries' totals; 5% against the database in use 30 days ago), or
+  a country your rules use that loses or gains too much of its addresses, and at least a /16 (IPv4) / a /32 (IPv6). Gains and losses are checked for every
+  country a rule uses, blocked or allowed, IPv4 and IPv6, counted on the country's own ranges before and after:
+
+  | Source | Per update | Against 30 days ago |
+  |---|---|---|
+  | user-country | more than 10%, or a /8 (IPv4) / a /20 (IPv6) or more | more than 20%, or two /8s / two /20s or more |
+  | DB-IP Lite (IPv4 only) | more than 30%, or four /8s or more | the same (one release a month) |
+
+  DB-IP's IPv6 is checked by the ranges check only: its monthly releases move very large IPv6 blocks between
+  countries, so a per-country limit would hold almost every release. The 30-day comparison uses copies of the
+  per-country ranges in use (under `state/list-history/geo/`, at most one a week); if they are missing or cannot be
+  read, updates are held until you accept one. These limits were replayed on public history of both sources: with
+  every country in use, user-country (60 daily updates, October - December 2026) would have been held only for a few
+  small countries that change often; DB-IP (27 monthly releases) moves large parts of some countries at once (GB -27%
+  and CA -26% of their IPv4, the US up to 3.1 /8s in one release), and 5 of its 27 releases would have been held, all
+  for small countries. These checks catch wholesale changes to the countries your rules use; they cannot detect a
+  small range being moved from one country to another. The first download, and a switch to the other source, are not
+  compared with anything: every entry is still checked, and Settings shows "new baseline" for 30 days.
 
 ## VPN & Datacenter
 
