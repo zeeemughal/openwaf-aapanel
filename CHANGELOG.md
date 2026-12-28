@@ -20,7 +20,8 @@ All notable changes to this project are documented here. The format follows
     two /8s / two /20s, against 30 days ago.
   - DB-IP Lite: more than 30% of a country's IPv4, or four /8s or more, per update and against 30 days ago (one
     release a month; its releases move large parts of some countries at once). DB-IP's IPv6 is checked by the ranges
-    check only: its monthly releases move very large IPv6 blocks between countries.
+    check only: its monthly releases move very large IPv6 blocks between countries. These DB-IP limits are wider than
+    in 1.8.1 (10% or a /8 per update, 20% or two /8s over 30 days), calibrated on its monthly releases.
 - The copies for the 30-day comparison (`state/list-history/geo/`) hold IPv4 and IPv6. Copies kept by 1.8.0 / 1.8.1
   hold IPv4 only and are used for IPv4 until they are replaced (about 30 days).
 

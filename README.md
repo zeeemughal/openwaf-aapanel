@@ -275,8 +275,8 @@ at it (the button is bound to the SHA-256 shown, so a different update is never 
   mode may already use a held Tor / VPN / datacenter list (it blocks nobody); Block always uses the list in use. Even an
   accepted update may not add more than four /8s (IPv4) / a /20 (IPv6) unless you also confirm "beyond the hard limit";
 - a country database (same source as the one in use) with far fewer or more ranges, or more than 10% of all IPv4
-  addresses changing country (5% against the database in use 30 days ago), or a country your rules use that loses or
-  gains too much of its addresses, and at least a /16 (IPv4) / a /32 (IPv6). Gains and losses are checked for every
+  addresses changing country (estimated from the countries' totals; 5% against the database in use 30 days ago), or
+  a country your rules use that loses or gains too much of its addresses, and at least a /16 (IPv4) / a /32 (IPv6). Gains and losses are checked for every
   country a rule uses, blocked or allowed, IPv4 and IPv6, counted on the country's own ranges before and after:
 
   | Source | Per update | Against 30 days ago |
