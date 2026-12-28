@@ -214,7 +214,7 @@ COUNTRY_MIN_CHANGE = {4: 2**16, 6: 2**96}  # a country's change below a /16 / a 
 #   countries once). Its IPv6 moves very large blocks between countries (DE, NL, BE lose 87 - 99% in a month): no share
 #   or cap tells that from a wrong release, so DB-IP's IPv6 is checked by the ranges check only. One release a month:
 #   the 30-day limits are the same.
-COUNTRY_LIMITS = {
+COUNTRY_LIMITS: dict = {
     "user": {"share": 0.10, "share_30d": 0.20, "cap": {4: 2**24, 6: 2**108}, "cap_30d": {4: 2 * 2**24, 6: 2 * 2**108}},
     "dbip": {"share": 0.30, "share_30d": 0.30, "cap": {4: 4 * 2**24}, "cap_30d": {4: 4 * 2**24}},
 }
