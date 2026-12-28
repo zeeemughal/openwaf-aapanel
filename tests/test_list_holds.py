@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import shutil
 import threading
 import urllib.error
 
@@ -375,3 +376,102 @@ def test_an_accepted_country_database_starts_the_30_day_budget_again(geoenv):
         ref = json.loads(gzip.decompress(f.read()))
     gb = sum(int(b, 16) - int(a, 16) + 1 for a, b in ref["v4"]["GB"])
     assert gb < 1600 * 256  # the accepted GB (1,500 /24s), not the 2,000 of the database before
+
+
+# ---------------------------------------------------------------- countries in use: gains and losses, IPv4 and IPv6
+
+US_12 = "82.0.0.0,82.15.255.255,US\n"  # a /12 of a country no rule uses
+BIG_CN = "36.0.0.0,39.255.255.255,CN\n40.0.0.0,43.255.255.255,CN\n44.0.0.0,47.255.255.255,CN\n"  # 12 /8s
+GB_V6 = "2a01::,2a01:f:ffff:ffff:ffff:ffff:ffff:ffff,GB\n"  # a /28
+
+
+def test_a_blocked_country_losing_its_rows_is_held(geoenv):
+    geo.build("2026-12-01", gb_csv(1000), "user", watch=(set(), {"GB"}))
+    with pytest.raises(geo.Held, match="GB .*loses"):
+        geo.build("2026-12-02", fake_csv(), "user", watch=(set(), {"GB"}))
+    assert geo.installed()[1] == "2026-12-01"
+
+
+def test_removed_then_added_to_an_allowed_country_is_held(geoenv):
+    geo.build("2026-12-01", gb_csv(1000) + US_12, "user", watch=({"GB"}, set()))
+    geo.build("2026-12-02", gb_csv(1000), "user", watch=({"GB"}, set()))  # no rule uses US: applies
+    assert geo.installed()[1] == "2026-12-02"
+    with pytest.raises(geo.Held, match="GB .*gains"):
+        geo.build("2026-12-03", gb_csv(1000) + US_12.replace("US", "GB"), "user", watch=({"GB"}, set()))
+    assert geo.installed()[1] == "2026-12-02"
+
+
+def test_a_large_allowed_country_cannot_gain_a_slash8_in_one_update(geoenv):
+    us = "50.0.0.0,50.255.255.255,US\n"
+    geo.build("2026-12-01", fake_csv() + BIG_CN + us, "user", watch=({"CN"}, set()))
+    with pytest.raises(geo.Held, match="CN .*gains"):  # 8% of CN, but a /8
+        geo.build("2026-12-02", fake_csv() + BIG_CN + us.replace("US", "CN"), "user", watch=({"CN"}, set()))
+
+
+def test_a_range_kept_in_one_country_and_added_to_another_is_a_gain(geoenv):
+    us = "82.0.0.0,82.0.255.255,US\n"
+    geo.build("2026-12-01", gb_csv(1000) + us, "user", watch=({"GB"}, set()))
+    with pytest.raises(geo.Held, match="GB .*gains 65,536 IPv4"):
+        geo.build("2026-12-02", gb_csv(1000) + us + us.replace("US", "GB"), "user", watch=({"GB"}, set()))
+
+
+def test_a_watched_country_without_addresses_gets_only_the_floor(geoenv):
+    geo.build("2026-12-01", fake_csv(), "user", watch=(set(), {"FR"}))
+    geo.build("2026-12-02", fake_csv() + "82.0.0.0,82.0.0.255,FR\n", "user", watch=(set(), {"FR"}))  # below a /16
+    assert geo.installed()[1] == "2026-12-02"
+    with pytest.raises(geo.Held, match="FR .*gains 65,536 IPv4 addresses .*it had no IPv4"):
+        geo.build("2026-12-03", fake_csv() + "82.0.0.0,82.0.255.255,FR\n", "user", watch=(set(), {"FR"}))
+
+
+def test_ipv6_losses_and_gains_of_a_country_in_use_are_held(geoenv):
+    geo.build("2026-12-01", fake_csv() + GB_V6, "user", watch=({"GB"}, set()))
+    with pytest.raises(geo.Held, match="GB .*loses .*of IPv6"):
+        geo.build("2026-12-02", fake_csv(), "user", watch=({"GB"}, set()))
+
+
+def test_ipv6_gains_of_a_blocked_country_are_held(geoenv):
+    geo.build("2026-12-01", fake_csv(), "user", watch=(set(), {"GB"}))
+    with pytest.raises(geo.Held, match="GB .*gains .*of IPv6"):
+        geo.build("2026-12-02", fake_csv() + GB_V6, "user", watch=(set(), {"GB"}))
+
+
+def test_dbip_limits(geoenv):
+    geo.build("2026-12", gb_csv(2000) + GB_V6, "dbip", watch=({"GB"}, set()))
+    geo.build("2027-01", gb_csv(1500), "dbip", watch=({"GB"}, set()))  # IPv4 -25%, IPv6 -94%: applies
+    assert geo.installed()[1] == "2027-01"
+    with pytest.raises(geo.Held, match="GB .*loses .*IPv4"):
+        geo.build("2027-02", gb_csv(1000), "dbip", watch=({"GB"}, set()))  # -33%
+
+
+def test_a_missing_or_damaged_history_holds_until_accepted(geoenv):
+    geo.build("2026-12-01", gb_csv(1000), "user", watch=({"GB"}, set()))
+    shutil.rmtree(geo._history_dir())
+    with pytest.raises(geo.Held, match="missing or not readable"):
+        geo.build("2026-12-02", gb_csv(1001), "user", watch=({"GB"}, set()))
+    geo.accept(geo.held()["sha256"])  # starts the history again
+    assert geo.installed()[1] == "2026-12-02" and len(geo._snapshots()) == 1
+    with open(geo._snapshots()[0][1], "wb") as f:
+        f.write(b"not gzip")
+    with pytest.raises(geo.Held, match="missing or not readable"):
+        geo.build("2026-12-03", gb_csv(1002), "user", watch=({"GB"}, set()))
+
+
+def test_an_install_from_before_starts_the_history(geoenv):
+    import gzip
+
+    geo.build("2026-12-01", fake_csv() + GB_V6, "user", watch=({"GB"}, set()))
+    os.remove(geo._history_flag())
+    p = geo._snapshots()[0][1]
+    with gzip.open(p, "rt") as f:
+        old = json.load(f)
+    del old["v6"]  # a copy kept before 1.8.2: IPv4 only
+    with open(p, "wb") as f:
+        f.write(gzip.compress(json.dumps(old).encode()))
+    geo.build("2026-12-02", fake_csv() + GB_V6 + "82.0.0.0,82.0.0.255,PK\n", "user", watch=({"GB"}, set()))
+    assert geo.installed()[1] == "2026-12-02"
+    shutil.rmtree(geo._history_dir())  # an install from before 1.8: no copies yet
+    os.remove(geo._history_flag())
+    geo.build("2026-12-03", fake_csv() + GB_V6, "user", watch=({"GB"}, set()))
+    assert geo.installed()[1] == "2026-12-03" and os.path.exists(geo._history_flag())
+    with gzip.open(geo._snapshots()[0][1], "rt") as f:
+        assert "GB" in json.load(f)["v6"]

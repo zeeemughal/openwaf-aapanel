@@ -3,6 +3,27 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.8.2] - 2026-12-28
+
+### Security
+- **The country database update checks gains and losses for every country a rule uses**, blocked or allowed, IPv4
+  and IPv6, per update and against the database in use 30 days ago. A country's change is counted on its own ranges
+  before and after, and needs at least a /16 (IPv4) / a /32 (IPv6) to hold an update. These checks catch wholesale
+  changes to the countries your rules use; they cannot detect a small range being moved from one country to another.
+- If the copies the 30-day comparison uses are missing or cannot be read, a country database update is held until an
+  admin accepts one. The first download, a switch of the source and the first update after upgrading from a version
+  before 1.8 start the copies.
+
+### Changed
+- Country database limits per source, replayed on public history of both sources:
+  - user-country: more than 10% of a country, or a /8 (IPv4) / a /20 (IPv6) or more, per update; more than 20%, or
+    two /8s / two /20s, against 30 days ago.
+  - DB-IP Lite: more than 30% of a country's IPv4, or four /8s or more, per update and against 30 days ago (one
+    release a month; its releases move large parts of some countries at once). DB-IP's IPv6 is checked by the ranges
+    check only: its monthly releases move very large IPv6 blocks between countries.
+- The copies for the 30-day comparison (`state/list-history/geo/`) hold IPv4 and IPv6. Copies kept by 1.8.0 / 1.8.1
+  hold IPv4 only and are used for IPv4 until they are replaced (about 30 days).
+
 ## [1.8.1] - 2026-12-23
 
 ### Changed
