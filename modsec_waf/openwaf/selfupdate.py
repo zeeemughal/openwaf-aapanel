@@ -11,7 +11,8 @@ itself, and the panel request returns at once):
    holds the expected version.
 3. Under the plugin's lock: back up the plugin folder, config.json, conf/, state/, the event database, the Apache
    include and the cron file to <data>/backups/<time>-<installed version>/ (root only; after a successful update
-   the last two are kept; RESTORE.txt says how to go back), copy the new files over the plugin folder (files 600, folders 700), then run `install.sh install`.
+   the last two are kept; RESTORE.txt says how to go back), copy the new files over the plugin folder (files 600,
+   folders 700), then run `install.sh install`.
 
 If anything fails before the copy, nothing has changed. If the copy or install.sh fails, the result says so with the
 backup to restore from (no automatic rollback). The .sha256 comes from the same release as the zip: it detects a broken
