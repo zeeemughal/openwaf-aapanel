@@ -324,8 +324,9 @@ def test_a_copy_failing_partway_says_the_plugin_may_be_partly_updated(box, monke
 
     monkeypatch.setattr(su.shutil, "copyfileobj", flaky)
     r = su.install(NEW, release(make_zip()), current="1.0.0")
-    assert r["status"] == "failed" and "partly updated" in r["msg"] and "RESTORE.txt" in r["msg"]
-    assert "install.sh install` again" in r["msg"] and os.path.isdir(r["backup"])
+    assert r["status"] == "failed" and "partly copied" in r["msg"] and "RESTORE.txt" in r["msg"]
+    assert "click Install again" in r["msg"] and "install.sh install` again" not in r["msg"]  # files are a mix
+    assert os.path.isdir(r["backup"])
     left = [f for _t, _d, fs in os.walk(box / "plugin") for f in fs if f.startswith(".openwaf-new-")]
     assert left == []
 
@@ -344,7 +345,6 @@ def test_zips_with_too_many_entries_or_too_large_are_refused(box, monkeypatch, l
     assert untouched(box)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="needs a step that fails, i.e. not root")
 def test_the_real_install_sh_exits_non_zero_when_a_step_fails(tmp_path):
     import re
     import subprocess
@@ -357,9 +357,11 @@ def test_the_real_install_sh_exits_non_zero_when_a_step_fails(tmp_path):
         assert n == 1
     script = tmp_path / "install.sh"
     script.write_text(text)
+    (tmp_path / "data_path").write_text("a file where the data folder goes")  # mkdir fails, also as root
     r = subprocess.run(["bash", str(script), "install"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
     out = r.stdout.decode()
-    assert r.returncode != 0 and "installation is complete" not in out and "installation failed" in out  # chown root
+    assert r.returncode != 0 and "installation is complete" not in out and "installation failed" in out
+    assert not (tmp_path / "cron_file").exists()  # nothing after the failed step ran
 
 
 def test_refused_while_an_engine_build_runs(box, monkeypatch):
@@ -397,7 +399,10 @@ def test_an_interrupted_update_is_not_shown_as_running(box):
     assert res["status"] == "failed" and "stopped before it finished" in res["msg"] and "partly" not in res["msg"]
     su._save(status="running", version=NEW, msg="Copying", backup="/b", copied=True, **{"from": "1.0.0"})
     res = su.last_result()
-    assert "stopped before it finished" in res["msg"] and "partly updated" in res["msg"] and "/b" in res["msg"]
+    assert "stopped before it finished" in res["msg"] and "partly copied" in res["msg"] and "/b" in res["msg"]
+    assert "install.sh install` again" not in res["msg"]
+    su._save(status="running", version=NEW, msg="install.sh", backup="/b", copied=True, stage="install", **{"from": "1.0.0"})
+    assert "install.sh install` again" in su.last_result()["msg"]
 
 
 # ---------------------------------------------------------------- panel methods

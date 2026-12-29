@@ -442,7 +442,7 @@ and does what a manual upgrade does:
 2. Checks the zip's SHA-256, then every entry of the zip (only files and folders under `modsec_waf/`, no links, no
    absolute paths or `..`) and the version inside it.
 3. Backs up the plugin folder, `config.json`, `conf/`, `state/`, the event database, the Apache include and the cron
-   file to `/www/server/modsec_waf/backups/<time>-<old version>/` (root only; after a successful update the last two backups are kept;
+   file to `/www/server/modsec_waf/backups/<time>-<old version>/` (root only; failed runs keep their backups until an update succeeds, then the last two are kept;
    `RESTORE.txt` there lists the commands to go back), copies the new files into the plugin folder and runs
    `install.sh install`. Within a minute the configuration is applied again (Apache is reloaded), and the engine is
    updated if the new release pins newer versions.
