@@ -28,7 +28,7 @@ sys.path.insert(0, _HERE)
 # names are known to readers and linters; None until the first _bind().
 VERSION = CATEGORIES = None
 anon = collector = config = countries = engine = exempt = geo = panel = paths = preview = rules = stats = tuning = None
-watchdog = ratestate = updatecheck = V = util = None
+watchdog = ratestate = selfupdate = updatecheck = V = util = None
 arg = err = norm_ip = ok = to_bool = to_int = None
 
 
@@ -52,7 +52,7 @@ def _bind():
             del sys.modules[name]
     import openwaf
     from openwaf import anon, collector, config, countries, engine, exempt, geo, panel, paths, preview, rules, stats
-    from openwaf import ratestate, tuning, updatecheck, watchdog
+    from openwaf import ratestate, selfupdate, tuning, updatecheck, watchdog
     from openwaf import validate
     from openwaf import util
 
@@ -70,6 +70,7 @@ def _bind():
         watchdog=watchdog,
         ratestate=ratestate,
         updatecheck=updatecheck,
+        selfupdate=selfupdate,
         countries=countries,
         anon=anon,
         preview=preview,
@@ -184,7 +185,8 @@ class modsec_waf_main:
             "global_monitor_until": cfg.get("monitor_until", 0),
         }
         r.update(watchdog.status())
-        r["update"] = updatecheck.status(bool(cfg.get("update_check", True)), VERSION)
+        r["update"] = updatecheck.status(to_bool(cfg.get("update_check", True)), VERSION)
+        r["update_install"] = selfupdate.last_result()  # the last "Install update" (running / done / failed)
         return r
 
     def dismiss_update(self, args):
@@ -195,6 +197,45 @@ class modsec_waf_main:
             return err(f"Not dismissed: {e}")
         return ok("Dismissed")
 
+    def check_update(self, args):
+        """The "Check now" button: ask GitHub at once (at most once a minute); no request while the update notice is off."""
+        cfg = config.load()
+        enabled = to_bool(cfg.get("update_check", True))
+        r = updatecheck.check_now(enabled)
+        status = updatecheck.status(enabled, VERSION)
+        if r["checked"] and status.get("update_available"):
+            r["msg"] = f"OpenWAF {status['latest']} is available (you run {VERSION})"
+        elif r["checked"] and status.get("ok"):
+            r["msg"] = f"You run the latest release ({VERSION})"
+        out = ok(r["msg"]) if r["checked"] and status.get("ok") else err(r["msg"])
+        out["update"] = status
+        return out
+
+    def install_update(self, args):
+        """The "Install update" button: start lib/self_update.py for the newer release the update check found (`version` must be
+        that release). The admin confirmed it in the UI; the daily check never installs anything."""
+        cfg = config.load()
+        u = updatecheck.status(to_bool(cfg.get("update_check", True)), VERSION)
+        version = arg(args, "version", "") or ""
+        if not u.get("update_available") or u.get("latest") != version:
+            return err('No newer release is known - turn the update notice on and click "Check now" first')
+        if engine.build_running():
+            return err("An engine build is running - try again when it is done")
+        if selfupdate.running():
+            return err("An update is already running")
+        # not emptied here: a second start must not wipe a running update's log (the update empties it once it runs)
+        panel.start_script(selfupdate.SCRIPT, [version], log=selfupdate.log_file(), truncate=False)
+        panel.write_log(f"Started the plugin update from {VERSION} to {version}")
+        return ok(f"Update to {version} started. It takes a few minutes; progress is shown below.")
+
+    def get_update_install(self, args):
+        f = selfupdate.log_file()
+        return {
+            "running": selfupdate.running(),
+            "log": panel.tail(f, 200) if os.path.exists(f) else "",
+            "result": selfupdate.last_result(),
+        }
+
     def install_engine(self, args):
         """Build mod_security2.so and/or download CRS in the background."""
         if not engine.apache_installed():
@@ -203,6 +244,8 @@ class modsec_waf_main:
             )
         if engine.build_running():
             return err("A build is already running")
+        if selfupdate.running():
+            return err("A plugin update is running - try again when it is done")
         what = arg(args, "what", "all")
         if what not in ("all", "module", "crs"):
             what = "all"
@@ -1020,6 +1063,7 @@ class modsec_waf_main:
             "build": paths.BUILD_LOG,
             "geo": paths.GEO_LOG,
             "anon": paths.ANON_LOG,
+            "update": selfupdate.log_file(),
             "apache": engine.apache_error_log(),
         }
         f = files.get(arg(args, "log_name", "build"))

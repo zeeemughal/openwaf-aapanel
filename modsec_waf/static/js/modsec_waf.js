@@ -55,7 +55,7 @@
             },
             error: function (x) {
                 if (load !== null) layer.close(load);
-                layer.msg('Request failed (' + (x.status || 'network') + ')', { icon: 2 });
+                if (!opts.quietError) layer.msg('Request failed (' + (x.status || 'network') + ')', { icon: 2 });
                 if (opts.fail) opts.fail();
             }
         });
@@ -323,15 +323,68 @@
         }
     }
 
-    /* "OpenWAF X.Y.Z is available": only a notice - the link is built from the validated version, never from GitHub's text */
+    /* "OpenWAF X.Y.Z is available": the link is built from the validated version, never from GitHub's text.
+       Nothing is installed without a click on "Install update" (and its confirmation). */
     var VER_RE = /^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$/;
-    function updateAlert(u) {
+    function releaseLink(v) {
+        return '<a class="mw-link" href="' + esc('https://github.com/zeeemughal/openwaf-aapanel/releases/tag/v' + v)
+            + '" target="_blank" rel="noopener noreferrer">release notes</a>';
+    }
+    function installButton(u, inst) {
+        if (!u || !u.update_available || !VER_RE.test(u.latest || '') || (inst && inst.running)) return '';
+        return '<span class="mw-btn sm pri mw-upd-install" data-ver="' + esc(u.latest)
+            + '" data-cur="' + esc(u.current) + '">Install ' + esc(u.latest) + '</span>';
+    }
+    function updateAlert(u, inst) {
+        if (inst && inst.running) {
+            return '<div class="mw-alert info" id="mw-update"><b>Updating OpenWAF to ' + esc(inst.version) + '...</b> '
+                + 'Progress: Settings &rarr; Logs &rarr; Plugin update.</div>';
+        }
         if (!u || !u.update_available || u.dismissed || !VER_RE.test(u.latest || '')) return '';
-        var url = 'https://github.com/zeeemughal/openwaf-aapanel/releases/tag/v' + u.latest;
         return '<div class="mw-alert info" id="mw-update"><b>OpenWAF ' + esc(u.latest) + ' is available</b> (you run '
-            + esc(u.current) + ') - <a class="mw-link" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">release notes</a>. '
-            + 'Update from the plugin\'s release page; nothing is installed automatically. '
+            + esc(u.current) + ') - ' + releaseLink(u.latest) + '. '
+            + installButton(u, inst) + ' '
             + '<span class="mw-btn sm" id="mw-update-dismiss" data-ver="' + esc(u.latest) + '">Dismiss</span></div>';
+    }
+    /* "Install update": confirm, start, then follow the log in Settings (the plugin replaces its own files meanwhile,
+       so a failed poll is retried quietly) */
+    function bindInstall($root) {
+        $root.find('.mw-upd-install').on('click', function () {
+            var v = String($(this).data('ver')), cur = String($(this).data('cur'));
+            if (!VER_RE.test(v)) return;
+            confirmBox('Install <b>OpenWAF ' + esc(v) + '</b> (you run ' + esc(cur) + ')? It is downloaded from the GitHub '
+                + 'release and its SHA-256 is checked; the plugin, its settings and the event database are backed up first. '
+                + '<b>Apache is reloaded</b> and the engine may be rebuilt; this takes a few minutes.', function () {
+                    api('install_update', { version: v }, function (r) { done(r); followInstall(); });
+                });
+        });
+    }
+    function followInstall() {
+        if (state.page !== 'settings') { state.followInstall = true; show('settings'); return; }  /* settings() follows it */
+        var later = function () {  /* one poll at a time, also when Settings is drawn again meanwhile */
+            clearTimeout(state.installTimer);
+            state.installTimer = setTimeout(poll, POLL_MS);
+            state.timers.push(state.installTimer);
+        };
+        var poll = function () {
+            api('get_update_install', {}, function (r) {
+                if (state.page !== 'settings') return;
+                $('#mw-s-log').val('update');
+                $('#mw-s-out').show().text(r.log || 'Starting...').scrollTop(1e9);
+                if (r.running) return later();
+                var res = r.result || {};
+                layer.msg(esc(res.msg || 'Finished - check the log'), { icon: res.status === 'done' ? 1 : 0, time: 8000 });
+                $('#mw-upd-result').html(installNote(res));
+            }, { silent: true, quietError: true, fail: function () { if (state.page === 'settings') later(); } });
+        };
+        later();
+    }
+    function installNote(inst) {
+        if (!inst || !inst.status) return '';
+        if (inst.running) return '<div class="mw-help mw-m0">Updating to ' + esc(inst.version) + '... ' + esc(inst.msg) + '</div>';
+        var when = inst.time ? esc(new Date(inst.time * 1000).toLocaleString()) + ': ' : '';
+        return '<div class="mw-help mw-m0' + (inst.status === 'failed' ? ' mw-fail-text' : '') + '">Last plugin update ' + when
+            + esc(inst.msg) + '</div>';
     }
 
     function renderOverview(st) {
@@ -341,7 +394,7 @@
             if (st.enabled && st.acme_warning) h += acmeAlert(st.acme_warning);
             if (st.enabled && (st.monitor_open || []).length) h += monitorOpenAlert(st.monitor_open);
             if ((st.exempt_paths_dropped || []).length) h += droppedAlert(st.exempt_paths_dropped);
-            h += updateAlert(st.update);
+            h += updateAlert(st.update, st.update_install);
             if (!st.enabled) {
                 h += '<div class="mw-alert warn">The WAF is installed but <b>switched off</b>. No requests are inspected. '
                     + '<span class="mw-btn pri sm" id="mw-turn-on">Turn on</span></div>';
@@ -407,6 +460,7 @@
             $('#mw-update-dismiss').on('click', function () {
                 api('dismiss_update', { version: $(this).data('ver') }, function (r) { done(r, overview); });
             });
+            bindInstall($body);
             $('#mw-turn-on').on('click',
                 function () { api('set_enabled', { enabled: 1 }, function (r) { done(r, function () { renderOverview(st); }); }); });
             $('#mw-sw-enabled').on('click', function () {
@@ -1910,11 +1964,18 @@
             if (el && el.scrollIntoView) el.scrollIntoView();
         }
     }
-    function updateCheckNote(u) {
-        if (!u || !u.enabled || !u.checked_at) return '';
-        return '<div class="mw-help mw-m0">Last check ' + esc(new Date(u.checked_at * 1000).toLocaleString()) + ': '
-            + (u.ok ? 'latest release ' + esc(u.latest || '-') : '<span class="mw-fail-text">could not check (' + esc(u.error) + ')</span>')
-            + '</div>';
+    /* Settings: last check (also for a dismissed version), "Check now", "Install X.Y.Z" and the last update's result */
+    function updateCheckNote(u, inst) {
+        var h = '';
+        if (u && u.enabled && u.checked_at) {
+            h += '<div class="mw-help mw-m0">Last check ' + esc(new Date(u.checked_at * 1000).toLocaleString()) + ': '
+                + (u.ok ? 'latest release ' + esc(u.latest || '-') : '<span class="mw-fail-text">could not check (' + esc(u.error) + ')</span>')
+                + (u.update_available && VER_RE.test(u.latest || '') ? ' - newer than this one (' + esc(u.current) + '), '
+                    + releaseLink(u.latest) : '')
+                + '</div>';
+        }
+        h += '<div class="mw-bar mw-m0"><span class="mw-btn sm" id="mw-upd-check">Check now</span>' + installButton(u, inst) + '</div>';
+        return h + '<div id="mw-upd-result">' + installNote(inst) + '</div>';
     }
 
     function settings() {
@@ -1947,9 +2008,10 @@
                     + formRow('Update notice', '<label><input type="checkbox" id="mw-s-upd"' + (cfg.update_check !== false ? ' checked' : '')
                         + '> Check once a day whether a newer OpenWAF release exists</label>'
                         + tip('One HTTPS request a day to api.github.com with a generic User-Agent (no install id, host name or '
-                            + 'settings); GitHub sees the server\'s IP address. It only shows a notice on the Overview - nothing is '
-                            + 'downloaded or installed. Off: no request at all.')
-                        + updateCheckNote(st.update))
+                            + 'settings); GitHub sees the server\'s IP address. It only shows a notice on the Overview; '
+                            + '"Check now" asks at once (at most once a minute). An update is installed only when you click '
+                            + '"Install" and confirm. Off: no request at all.')
+                        + updateCheckNote(st.update, st.update_install))
                     + formRow('', '<span class="mw-btn pri" id="mw-s-save">Save</span>')
                     + '</div>'
                     + exemptCard(cfg, st)
@@ -1970,7 +2032,8 @@
                     + '<div class="mw-help">Rebuild the module after Apache is reinstalled or upgraded from the App Store.</div>'
                     + '<div class="mw-sub">Logs</div><div class="mw-bar">'
                     + select('class="mw-select" id="mw-s-log"', [['build', 'Engine build'],
-                        ['geo', 'Country database'], ['anon', 'VPN & datacenter lists'], ['apache', 'Apache error log']])
+                        ['geo', 'Country database'], ['anon', 'VPN & datacenter lists'], ['update', 'Plugin update'],
+                        ['apache', 'Apache error log']])
                     + '<span class="mw-btn" id="mw-s-show">Show</span></div>'
                     + '<pre class="mw-pre" id="mw-s-out" style="display:none"></pre>';
                 $body.html(h);
@@ -1979,6 +2042,18 @@
                     api('set_enabled', { enabled: on ? 1 : 0 }, function (r) { done(r, settings); });
                 });
                 bindExemptCard(cfg);
+                bindInstall($body);
+                $('#mw-upd-check').on('click', function () {
+                    if (!st.update || !st.update.enabled) {
+                        layer.msg('The update notice is off: turn it on and save first (no request was made)', { icon: 0 });
+                        return;
+                    }
+                    api('check_update', {}, function (r) { done(r, settings); }, { fail: function (r) { if (r) settings(); } });
+                });
+                if ((st.update_install && st.update_install.running) || state.followInstall) {
+                    state.followInstall = false;
+                    followInstall();
+                }
                 $('#mw-s-save').on('click', function () {
                     var dip = $('#mw-s-dip').is(':checked');
                     var go = function () {

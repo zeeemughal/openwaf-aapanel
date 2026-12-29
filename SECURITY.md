@@ -19,6 +19,13 @@ login, cross-site scripting in the plugin UI, a way to make Apache fail to start
 Out of scope: vulnerabilities in ModSecurity, the OWASP Core Rule Set, aaPanel itself or Apache — please report those to
 their projects. Rule bypasses that work against the default OWASP CRS belong to the CRS project.
 
+## Updates
+
+*Install update* (see the README) downloads the release zip and its `.sha256` file from this repository's GitHub
+release over verified HTTPS. The `.sha256` comes from the same release, so the check detects a damaged download, not
+a tampered release: it gives the same trust as downloading the zip by hand. Nothing is installed without an admin's
+click and confirmation.
+
 ## Supported versions
 
 Only the latest release receives security fixes.

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Update notice: the daily list job starts lib/update_check.py (its own process), which asks GitHub at most once a day
 whether a newer OpenWAF for aaPanel release exists. It only TELLS the admin (Overview banner, Settings) - it never
-downloads or installs anything, and never re-applies rules or reloads Apache.
+downloads or installs anything, and never re-applies rules or reloads Apache. "Check now" (check_now) asks at once,
+at most once a minute. Installing is a separate step an admin starts (openwaf.selfupdate).
 
 What is sent: one HTTPS GET to api.github.com (TLS verified with the plugin's CA context, no redirects followed, one
 10 s deadline for the whole request including the name lookup) with a generic User-Agent - no install id, host name,
@@ -25,6 +26,7 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, NamedTuple
 
@@ -39,6 +41,8 @@ MAX_BYTES = 64 * 1024  # a real answer is ~20 KB; anything larger is refused
 CHUNK = 8192
 MIN_INTERVAL = 20 * 3600  # the daily job asks at most this often (a manual run of lib/lists.py does not ask again)
 JITTER = 900.0  # random delay before the request, so installations do not all ask at the same minute
+COOLDOWN = 60  # "Check now" asks at most this often (GitHub's unauthenticated rate limit is shared per IP address)
+MAX_REDIRECTS = 3  # downloads only (openwaf.selfupdate): GitHub sends release assets to its asset host
 MAX_TIME = 2.0**53  # larger "timestamps" in a state file are damage, not time
 
 _NUM = r"(0|[1-9][0-9]{0,5})"
@@ -64,11 +68,37 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _get(url: str, headers: dict, cap: int) -> Response:
+def redirect_allowed(url: str, hosts: tuple) -> bool:
+    """A redirect target we follow: https, one of `hosts`, the default port, no user info."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        port = u.port
+    except ValueError:
+        return False
+    return u.scheme == "https" and (u.hostname or "") in hosts and port in (None, 443) and not u.username and not u.password
+
+
+class _HostRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows at most MAX_REDIRECTS redirects, each to an allowed host only (anything else = could not download)."""
+
+    max_redirections = MAX_REDIRECTS
+
+    def __init__(self, hosts: tuple) -> None:
+        super().__init__()
+        self.hosts = hosts
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        if not redirect_allowed(newurl, self.hosts):
+            fp.close()
+            raise CheckError("redirected to an unexpected address")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _get(url: str, headers: dict, cap: int, hosts: tuple = ()) -> Response:
     from .util import tls_context
 
     tls = urllib.request.HTTPSHandler(context=tls_context()[0])  # verifies the certificate and host name
-    opener = urllib.request.build_opener(_NoRedirect(), tls)
+    opener = urllib.request.build_opener(_HostRedirect(hosts) if hosts else _NoRedirect(), tls)
     request = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with opener.open(request, timeout=TIMEOUT) as response:
@@ -88,15 +118,16 @@ def _get(url: str, headers: dict, cap: int) -> Response:
             return Response(error.code)
 
 
-def https_get(url: str, headers: dict, timeout: float = TIMEOUT, cap: int = MAX_BYTES) -> Response:
-    """GET `url` over verified TLS, no redirects, body capped at `cap` bytes, the WHOLE request (name lookup included)
-    within `timeout` seconds: it runs in a worker thread that is abandoned at the deadline. HTTP errors (403, 429, ...)
-    come back as a Response; anything else raises. Tests pass their own fetcher (and block this one)."""
+def https_get(url: str, headers: dict, timeout: float = TIMEOUT, cap: int = MAX_BYTES, hosts: tuple = ()) -> Response:
+    """GET `url` over verified TLS, body capped at `cap` bytes, the WHOLE request (name lookup included) within
+    `timeout` seconds: it runs in a worker thread that is abandoned at the deadline. No redirects, unless `hosts` names
+    the hosts a redirect may go to. HTTP errors (403, 429, ...) come back as a Response; anything else raises. Tests
+    pass their own fetcher (and block this one)."""
     result: dict = {}
 
     def work() -> None:
         try:
-            result["ok"] = _get(url, headers, cap)
+            result["ok"] = _get(url, headers, cap, hosts)
         except BaseException as error:  # noqa: BLE001 - handed to the caller
             result["error"] = error
 
@@ -250,6 +281,35 @@ def run(
     with contextlib.suppress(OSError):
         _write(state_path(), new)
     return new
+
+
+def lock_path() -> str:
+    return os.path.join(paths.STATE_DIR, "update_check.lock")
+
+
+def check_now(enabled: bool, fetcher: Fetcher | None = None, now: float | None = None) -> dict:
+    """The "Check now" button: one request at once (no daily interval, no random delay), but at most one per COOLDOWN
+    seconds and one at a time. Returns {"checked": bool, "msg": "..."}; the result is read with status(). Nothing when
+    disabled (no request)."""
+    from .util import FileLock, LockTimeout
+
+    if not enabled:
+        return {"checked": False, "msg": "The update notice is off (Settings) - no request was made"}
+    try:
+        with FileLock.get(lock_path()).hold(0):
+            now = time.time() if now is None else now
+            state = _read(state_path())
+            last = _number(state.get("checked_at"))
+            if last <= now and now - last < COOLDOWN:  # a check time in the future (clock was ahead) never blocks it
+                return {"checked": False, "msg": "Checked less than a minute ago - try again in a minute"}
+            new = check(state, fetcher or https_get, now)
+            with contextlib.suppress(OSError):
+                _write(state_path(), new)
+    except LockTimeout:
+        return {"checked": False, "msg": "A check is already running"}
+    if not new["ok"]:
+        return {"checked": True, "msg": "Could not check: " + new["error"]}
+    return {"checked": True, "msg": "Latest release: " + (new["latest"] or "-")}
 
 
 def dismissed() -> str:

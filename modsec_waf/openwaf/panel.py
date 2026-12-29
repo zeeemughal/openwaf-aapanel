@@ -37,10 +37,11 @@ def script_running(name: str) -> bool:
     return any(line.strip().isdigit() for line in out.splitlines())  # pids only: an error message is not a match
 
 
-def start_script(name: str, args: Sequence[str] = (), log: str | None = None) -> None:
-    """Start lib/<name> detached (own session, survives the panel), output to `log` (no shell, no symlink following)."""
+def start_script(name: str, args: Sequence[str] = (), log: str | None = None, truncate: bool = True) -> None:
+    """Start lib/<name> detached (own session, survives the panel), output to `log` (no shell, no symlink following;
+    emptied first unless `truncate` is False)."""
     exe = ["bash"] if name.endswith(".sh") else [paths.PANEL_PY]
-    out = open_log(log, truncate=True) if log else subprocess.DEVNULL
+    out = open_log(log, truncate=truncate) if log else subprocess.DEVNULL
     try:
         subprocess.Popen(
             exe + [os.path.join(paths.PLUGIN_DIR, "lib", name), *args],
