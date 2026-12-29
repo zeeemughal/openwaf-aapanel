@@ -10,8 +10,8 @@ itself, and the panel request returns at once):
    and folders under modsec_waf/, no absolute paths, no `..`, no links) into a root-only staging folder, and that it
    holds the expected version.
 3. Under the plugin's lock: back up the plugin folder, config.json, conf/, state/, the event database, the Apache
-   include and the cron file to <data>/backups/<time>-<version>/ (root only, the last two kept; RESTORE.txt says how to
-   go back), copy the new files over the plugin folder (files 600, folders 700), then run `install.sh install`.
+   include and the cron file to <data>/backups/<time>-<installed version>/ (root only; after a successful update
+   the last two are kept; RESTORE.txt says how to go back), copy the new files over the plugin folder (files 600, folders 700), then run `install.sh install`.
 
 If anything fails before the copy, nothing has changed. If the copy or install.sh fails, the result says so with the
 backup to restore from (no automatic rollback). The .sha256 comes from the same release as the zip: it detects a broken
@@ -113,10 +113,18 @@ def last_result() -> dict:
     out["running"] = running()
     if out["status"] == "running" and not out["running"]:  # the process ended without a result (killed, reboot)
         out["status"] = "failed"
-        where = "; backup: " + out["backup"] if out["backup"] else ""
         last = out["msg"] or "-"
-        out["msg"] = f"The update stopped before it finished (last step: {last}). See Settings > Logs > Plugin update{where}."
+        out["msg"] = f"The update stopped before it finished (last step: {last}). See Settings > Logs > Plugin update."
+        if st.get("copied") is True:
+            out["msg"] += " " + partly_updated(out["from"], out["backup"])
     return out
+
+
+def partly_updated(current: str, backup_dir: str) -> str:
+    return (
+        f"The plugin may be partly updated: run `bash {paths.PLUGIN_DIR}/install.sh install` again, or restore {current} "
+        f"from the backup {backup_dir} (named after the version it was taken from; see RESTORE.txt there)."
+    )
 
 
 def _save(**state) -> None:
@@ -293,7 +301,8 @@ def _copy_db(src: str, dst: str) -> None:
 
 def restore_text(dest: str, current: str, version: str) -> str:
     return (
-        f"OpenWAF backup taken before the update from {current} to {version}.\n"
+        f"OpenWAF backup taken before the update from {current} to {version} (the folder is named after {current}, the\n"
+        "version it holds).\n"
         f"To go back to {current}, as root:\n"
         f"  cp -a {dest}/plugin/. {paths.PLUGIN_DIR}/\n"
         f"  cp -a {dest}/config.json {paths.CONFIG_FILE}\n"
@@ -305,6 +314,8 @@ def restore_text(dest: str, current: str, version: str) -> str:
 
 
 def prune_backups(keep: int = KEEP) -> None:
+    """Keep the newest `keep` backups. Called only after a successful update: failed retries never remove the backup
+    of the version that last worked."""
     with contextlib.suppress(OSError):
         names = sorted(n for n in os.listdir(backup_root()) if re.match(r"\A[0-9]{8}-[0-9]{6}-", n))
         for n in names[:-keep] if keep else names:
@@ -341,6 +352,15 @@ def copy_plugin(src: str, dst: str) -> None:
                 dirs.remove(name)
 
 
+def remove_leftovers() -> None:
+    """Temp files of a copy that was interrupted (killed, reboot)."""
+    for top, _dirs, files in os.walk(paths.PLUGIN_DIR):
+        for name in files:
+            if name.startswith(".openwaf-new-"):
+                with contextlib.suppress(OSError):
+                    os.unlink(os.path.join(top, name))
+
+
 def installed_version() -> str:
     try:
         with open(os.path.join(paths.PLUGIN_DIR, "openwaf", "__init__.py"), encoding="utf-8") as f:
@@ -353,11 +373,16 @@ def installed_version() -> str:
 # ---------------------------------------------------------------- the whole update
 
 
-def install(version: str, fetcher: Fetcher | None = None, current: str = VERSION) -> dict:
+def install(version: str, fetcher: Fetcher | None = None, current: str = VERSION, new_log: bool = False) -> dict:
     """Run the update to `version` (lib/self_update.py). Returns the final state; never raises for a failed step.
-    A second run while one is running ends at once without touching the state."""
+    A second run while one is running ends at once without touching the state or the log (`new_log`: the log on
+    stdout is emptied only once this run holds the update lock)."""
     try:
         with FileLock.get(lock_file()).hold(0):
+            if new_log:
+                with contextlib.suppress(OSError, ValueError):
+                    sys.stdout.flush()
+                    os.ftruncate(sys.stdout.fileno(), 0)
             return _install(version, fetcher, current)
     except LockTimeout:
         log("Another plugin update is running - this one ends")
@@ -365,8 +390,7 @@ def install(version: str, fetcher: Fetcher | None = None, current: str = VERSION
 
 
 def _install(version: str, fetcher: Fetcher | None, current: str) -> dict:
-    base = {"version": version, "from": current, "backup": ""}
-    copied = False
+    base: dict = {"version": version, "from": current, "backup": "", "copied": False}
 
     def step(msg: str) -> None:
         log(msg)
@@ -374,6 +398,7 @@ def _install(version: str, fetcher: Fetcher | None, current: str) -> dict:
 
     staging = ""
     try:
+        remove_leftovers()
         if not is_newer(version, current):
             raise UpdateError(f"{version} is not newer than the installed {current}")
         zip_url, sha_url = asset_urls(version)
@@ -395,10 +420,9 @@ def _install(version: str, fetcher: Fetcher | None, current: str) -> dict:
                 raise UpdateError("an engine build is running - try again when it is done")
             step("Backing up the plugin, its settings, state and event database")
             base["backup"] = backup(current, version)
-            prune_backups()
             log(f"Backup: {base['backup']}")
+            base["copied"] = True
             step(f"Copying OpenWAF {version} into {paths.PLUGIN_DIR}")
-            copied = True
             copy_plugin(new_plugin, paths.PLUGIN_DIR)
             step("Running install.sh install")
             sys.stdout.flush()
@@ -415,11 +439,11 @@ def _install(version: str, fetcher: Fetcher | None, current: str) -> dict:
         if now != version:
             raise UpdateError(f"after the copy the plugin reports version {now or 'unknown'}")
     except LockTimeout:
-        return _failed(base, "another change is being applied - try again in a few minutes", copied)
+        return _failed(base, "another change is being applied - try again in a few minutes")
     except UpdateError as e:
-        return _failed(base, str(e), copied)
+        return _failed(base, str(e))
     except Exception as e:  # noqa: BLE001 - always end with a result the admin can see
-        return _failed(base, f"{type(e).__name__}: {e}", copied)
+        return _failed(base, f"{type(e).__name__}: {e}")
     finally:
         if staging:
             shutil.rmtree(staging, ignore_errors=True)
@@ -428,6 +452,7 @@ def _install(version: str, fetcher: Fetcher | None, current: str) -> dict:
         "the background (Settings > Logs > Engine build); the configuration is applied again within a minute. "
         "Reload this page."
     )
+    prune_backups()  # only now: the new version works, so older backups may go
     log(msg)
     panel.write_log(f"Plugin updated from {current} to {version} (backup {base['backup']})")
     final = dict(base, status="done", msg=msg)
@@ -435,12 +460,9 @@ def _install(version: str, fetcher: Fetcher | None, current: str) -> dict:
     return final
 
 
-def _failed(base: dict, why: str, copied: bool) -> dict:
-    if copied:
-        msg = (
-            f"Update to {base['version']} FAILED after the new files were copied: {why}. The plugin may be partly "
-            f"updated: restore {base['from']} from the backup {base['backup']} (see RESTORE.txt there)."
-        )
+def _failed(base: dict, why: str) -> dict:
+    if base["copied"]:
+        msg = f"Update to {base['version']} FAILED after the copy started: {why}. " + partly_updated(base["from"], base["backup"])
     else:
         msg = f"Update to {base['version']} failed, nothing was changed: {why}"
     log(msg)
@@ -454,5 +476,5 @@ def main(argv: list) -> int:
     if len(argv) != 2:
         print("usage: self_update.py X.Y.Z")
         return 2
-    r = install(argv[1])
+    r = install(argv[1], new_log=True)
     return 0 if r.get("status") in ("done", "busy") else 1

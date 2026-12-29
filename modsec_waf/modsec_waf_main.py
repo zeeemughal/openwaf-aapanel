@@ -185,7 +185,7 @@ class modsec_waf_main:
             "global_monitor_until": cfg.get("monitor_until", 0),
         }
         r.update(watchdog.status())
-        r["update"] = updatecheck.status(bool(cfg.get("update_check", True)), VERSION)
+        r["update"] = updatecheck.status(to_bool(cfg.get("update_check", True)), VERSION)
         r["update_install"] = selfupdate.last_result()  # the last "Install update" (running / done / failed)
         return r
 
@@ -200,8 +200,9 @@ class modsec_waf_main:
     def check_update(self, args):
         """The "Check now" button: ask GitHub at once (at most once a minute); no request while the update notice is off."""
         cfg = config.load()
-        r = updatecheck.check_now(to_bool(cfg.get("update_check", True)))
-        status = updatecheck.status(bool(cfg.get("update_check", True)), VERSION)
+        enabled = to_bool(cfg.get("update_check", True))
+        r = updatecheck.check_now(enabled)
+        status = updatecheck.status(enabled, VERSION)
         if r["checked"] and status.get("update_available"):
             r["msg"] = f"OpenWAF {status['latest']} is available (you run {VERSION})"
         elif r["checked"] and status.get("ok"):
@@ -214,7 +215,7 @@ class modsec_waf_main:
         """The "Install update" button: start lib/self_update.py for the newer release the update check found (`version` must be
         that release). The admin confirmed it in the UI; the daily check never installs anything."""
         cfg = config.load()
-        u = updatecheck.status(bool(cfg.get("update_check", True)), VERSION)
+        u = updatecheck.status(to_bool(cfg.get("update_check", True)), VERSION)
         version = arg(args, "version", "") or ""
         if not u.get("update_available") or u.get("latest") != version:
             return err('No newer release is known - turn the update notice on and click "Check now" first')
@@ -222,7 +223,8 @@ class modsec_waf_main:
             return err("An engine build is running - try again when it is done")
         if selfupdate.running():
             return err("An update is already running")
-        panel.start_script(selfupdate.SCRIPT, [version], log=selfupdate.log_file())
+        # not emptied here: a second start must not wipe a running update's log (the update empties it once it runs)
+        panel.start_script(selfupdate.SCRIPT, [version], log=selfupdate.log_file(), truncate=False)
         panel.write_log(f"Started the plugin update from {VERSION} to {version}")
         return ok(f"Update to {version} started. It takes a few minutes; progress is shown below.")
 

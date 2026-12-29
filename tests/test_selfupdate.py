@@ -296,8 +296,70 @@ def test_a_successful_update_backs_up_then_copies_and_runs_install_sh(box):
 def test_install_sh_failing_after_the_copy_says_so_with_the_backup(box):
     data = make_zip(files={"modsec_waf/install.sh": "#!/bin/bash\nexit 3\n"})
     r = su.install(NEW, release(data), current="1.0.0")
-    assert r["status"] == "failed" and "FAILED after the new files were copied" in r["msg"] and "exit code 3" in r["msg"]
-    assert r["backup"] and r["backup"] in r["msg"] and os.path.isdir(r["backup"])
+    assert r["status"] == "failed" and "FAILED after the copy started" in r["msg"] and "exit code 3" in r["msg"]
+    assert r["backup"] and r["backup"] in r["msg"] and os.path.isdir(r["backup"]) and "install.sh install` again" in r["msg"]
+
+
+def test_backups_are_pruned_only_after_a_successful_update(box):
+    data = make_zip(files={"modsec_waf/install.sh": "#!/bin/bash\nexit 3\n"})
+    first = su.install(NEW, release(data), current="1.0.0")["backup"]  # the clean backup of the working version
+    for _ in range(3):  # failed retries (one second apart: backups are named by the second)
+        time.sleep(1.05)
+        assert su.install(NEW, release(data), current="1.0.0")["status"] == "failed"
+    assert os.path.isdir(first) and len(os.listdir(su.backup_root())) == 4
+    time.sleep(1.05)
+    assert su.install(NEW, release(make_zip()), current="1.0.0")["status"] == "done"
+    assert len(os.listdir(su.backup_root())) == su.KEEP
+
+
+def test_a_copy_failing_partway_says_the_plugin_may_be_partly_updated(box, monkeypatch):
+    real, n = su.shutil.copyfileobj, []
+
+    def flaky(src, dst, *a):
+        if "/update/" in str(getattr(src, "name", "")):  # copy_plugin reads the staged files (not the backup)
+            n.append(1)
+        if len(n) == 2:
+            raise OSError(28, "No space left on device")
+        return real(src, dst, *a)
+
+    monkeypatch.setattr(su.shutil, "copyfileobj", flaky)
+    r = su.install(NEW, release(make_zip()), current="1.0.0")
+    assert r["status"] == "failed" and "partly updated" in r["msg"] and "RESTORE.txt" in r["msg"]
+    assert "install.sh install` again" in r["msg"] and os.path.isdir(r["backup"])
+    left = [f for _t, _d, fs in os.walk(box / "plugin") for f in fs if f.startswith(".openwaf-new-")]
+    assert left == []
+
+
+def test_the_next_run_removes_temp_files_of_an_interrupted_copy(box):
+    (box / "plugin" / "openwaf" / ".openwaf-new-abc").write_text("half")
+    su.install(NEW, release(b"x", sha="0" * 64), current="1.0.0")
+    assert not (box / "plugin" / "openwaf" / ".openwaf-new-abc").exists()
+
+
+@pytest.mark.parametrize("limit", ["ENTRIES_MAX", "UNZIPPED_MAX"])
+def test_zips_with_too_many_entries_or_too_large_are_refused(box, monkeypatch, limit):
+    monkeypatch.setattr(su, limit, 3 if limit == "ENTRIES_MAX" else 40)
+    r = su.install(NEW, release(make_zip()), current="1.0.0")
+    assert r["status"] == "failed" and ("too many entries" in r["msg"] or "too large when extracted" in r["msg"])
+    assert untouched(box)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="needs a step that fails, i.e. not root")
+def test_the_real_install_sh_exits_non_zero_when_a_step_fails(tmp_path):
+    import re
+    import subprocess
+
+    src = os.path.join(os.path.dirname(PKG), "install.sh")
+    with open(src) as f:
+        text = f.read()
+    for var in ("install_path", "data_path", "include_file", "apache", "cron_file"):  # everything under tmp_path
+        text, n = re.subn(rf"^{var}=.*$", f"{var}={tmp_path}/{var}", text, flags=re.M)
+        assert n == 1
+    script = tmp_path / "install.sh"
+    script.write_text(text)
+    r = subprocess.run(["bash", str(script), "install"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+    out = r.stdout.decode()
+    assert r.returncode != 0 and "installation is complete" not in out and "installation failed" in out  # chown root
 
 
 def test_refused_while_an_engine_build_runs(box, monkeypatch):
@@ -330,9 +392,12 @@ def test_not_enough_disk_space_changes_nothing(box, monkeypatch):
 
 
 def test_an_interrupted_update_is_not_shown_as_running(box):
-    su._save(status="running", version=NEW, msg="Copying", backup="/b", **{"from": "1.0.0"})
+    su._save(status="running", version=NEW, msg="Downloading", backup="", copied=False, **{"from": "1.0.0"})
     res = su.last_result()
-    assert res["status"] == "failed" and "stopped before it finished" in res["msg"] and "/b" in res["msg"]
+    assert res["status"] == "failed" and "stopped before it finished" in res["msg"] and "partly" not in res["msg"]
+    su._save(status="running", version=NEW, msg="Copying", backup="/b", copied=True, **{"from": "1.0.0"})
+    res = su.last_result()
+    assert "stopped before it finished" in res["msg"] and "partly updated" in res["msg"] and "/b" in res["msg"]
 
 
 # ---------------------------------------------------------------- panel methods
@@ -343,7 +408,9 @@ def main(box, monkeypatch):
     openwaf._loaded_stamp = max(os.path.getmtime(os.path.join(PKG, f)) for f in os.listdir(PKG) if f.endswith(".py"))
     mod = importlib.import_module("modsec_waf_main")
     started = []
-    monkeypatch.setattr(panel, "start_script", lambda name, args=(), log=None: started.append((name, list(args), log)))
+    monkeypatch.setattr(
+        panel, "start_script", lambda name, args=(), log=None, truncate=True: started.append((name, list(args), log, truncate))
+    )
     monkeypatch.setattr(engine, "build_running", lambda: False)
     obj = mod.modsec_waf_main()
     obj.started, obj.module = started, mod
@@ -364,7 +431,7 @@ def test_install_update_starts_only_the_known_newer_release(main, monkeypatch):
     known(NEW)
     uc.dismiss(NEW)  # dismissing hides the banner, not the install
     r = main.install_update({"version": NEW})
-    assert r["status"] and main.started == [("self_update.py", [NEW], su.log_file())]
+    assert r["status"] and main.started == [("self_update.py", [NEW], su.log_file(), False)]  # a running log is kept
 
 
 def test_install_update_needs_the_update_notice_on(main):

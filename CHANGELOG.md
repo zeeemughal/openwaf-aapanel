@@ -9,10 +9,15 @@ All notable changes to this project are documented here. The format follows
 - **Install update**: when a newer release is known, the Overview banner and Settings offer *Install X.Y.Z*. After a
   confirmation the plugin downloads the release zip and its `.sha256` from GitHub (addresses built by the plugin,
   redirects only to GitHub's hosts, size limits), checks the SHA-256 and every zip entry, backs up the plugin, its
-  settings, state and event database to `/www/server/modsec_waf/backups/` (the last two kept, with `RESTORE.txt`),
-  copies the new files and runs `install.sh install`. Progress: Settings → Logs → *Plugin update*. Never automatic.
+  settings, state and event database to `/www/server/modsec_waf/backups/` (the last two kept after a successful
+  update, with `RESTORE.txt`), copies the new files and runs `install.sh install`. Progress: Settings → Logs →
+  *Plugin update*. Never automatic.
 - **Check now** (Settings): checks for a new release at once, at most once a minute; the result is shown even for a
   dismissed version. No request while the update notice is off.
+
+### Changed
+- `install.sh install` exits with an error when a step fails (folders, permissions, the cron file) instead of always
+  reporting success.
 
 ## [1.8.2] - 2026-12-28
 
