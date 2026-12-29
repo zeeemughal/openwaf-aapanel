@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Install update**: when a newer release is known, the Overview banner and Settings offer *Install X.Y.Z*. After a
+  confirmation the plugin downloads the release zip and its `.sha256` from GitHub (addresses built by the plugin,
+  redirects only to GitHub's hosts, size limits), checks the SHA-256 and every zip entry, backs up the plugin, its
+  settings, state and event database to `/www/server/modsec_waf/backups/` (the last two kept, with `RESTORE.txt`),
+  copies the new files and runs `install.sh install`. Progress: Settings → Logs → *Plugin update*. Never automatic.
+- **Check now** (Settings): checks for a new release at once, at most once a minute; the result is shown even for a
+  dismissed version. No request while the update notice is off.
+
 ## [1.8.2] - 2026-12-28
 
 ### Security

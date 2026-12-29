@@ -103,7 +103,7 @@ def test_the_whole_request_has_one_deadline(monkeypatch):
 
     release = threading.Event()
 
-    def hang(url, headers, cap):  # a name lookup, TLS handshake or trickling server that does not finish
+    def hang(url, headers, cap, hosts=()):  # a name lookup, TLS handshake or trickling server that does not finish
         release.wait(5)
         return uc.Response(200, b"{}")
 

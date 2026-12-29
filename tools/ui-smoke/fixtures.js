@@ -14,6 +14,8 @@ var STATUS = {
     },
     update: { enabled: true, current: '1.8.0', latest: '1.9.0', update_available: true, dismissed: false,
         release_url: 'https://github.com/zeeemughal/openwaf-aapanel/releases/tag/v1.9.0', checked_at: NOW - 3600, ok: true, error: '' },
+    update_install: { status: 'done', version: '1.8.0', from: '1.7.0', time: NOW - 86400, running: false,
+        backup: '/www/server/modsec_waf/backups/20251209-100000-1.7.0', msg: 'OpenWAF 1.8.0 installed' },
     geo_error: '', geo_held: { source: 'user', version: '2026-12-18', sha256: 'cd'.repeat(32), since: NOW - 86400,
         problem: 'GB (on an allow list) loses 30,000,000 of its 140,000,000 IPv4 addresses (21%)' }, geo_running: false, building: false, build: { module: { status: 'ok', msg: 'ModSecurity 2.9.15', time: NOW } },
     enabled: true, enabled_setting: true, mode: 'detect', paranoia: 1, include_present: true, db_size: 5242880, log_max_mb: 1024,
@@ -226,7 +228,10 @@ function responses(variant) {
         get_access_rules: ACCESS, get_text_log: { log: 'line 1\nline 2' },
         get_build_log: { running: false, log: 'build output', status: st }, config_test: { status: true, msg: 'Syntax OK' },
         lookup_ip: { ip: '203.0.113.7', country: 'GB' }, export_logs: { status: true, msg: '/tmp/x.csv' },
-        preview_block: PREVIEW, get_slow: SLOW, preview_field_exclusion: FIELD_PREVIEW
+        preview_block: PREVIEW, get_slow: SLOW, preview_field_exclusion: FIELD_PREVIEW,
+        check_update: { status: true, msg: 'OpenWAF 1.9.0 is available (you run 1.8.0)', update: st.update },
+        install_update: { status: true, msg: 'Update to 1.9.0 started.' },
+        get_update_install: { running: false, log: 'update output', result: st.update_install }
     };
 }
 

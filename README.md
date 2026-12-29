@@ -85,7 +85,8 @@ see [SECURITY.md](SECURITY.md). Using Traefik or Dokploy instead of aaPanel? See
   update that changes far more than normal is held for your review while the list in use stays (see
   [Country database](#country-database) and [VPN & Datacenter](#vpn--datacenter)).
 - **Update notice** – a banner on the Overview when a newer release exists (one request a day to GitHub; can be
-  turned off, see [Update notice](#update-notice)).
+  turned off), *Check now* in Settings, and *Install update*: one click (and a confirmation) downloads the release,
+  checks its SHA-256, backs up and upgrades (see [Update notice](#update-notice)).
 - **Log database size cap** (default 1 GB) and retention in days.
 - **Clean uninstall** – the plugin detaches from Apache first, then removes everything it installed.
 
@@ -123,7 +124,8 @@ see [SECURITY.md](SECURITY.md). Using Traefik or Dokploy instead of aaPanel? See
    *create exclusion*.
 6. Switch sites (or everything) to **Protection** mode.
 
-**Upgrade:** import the newer zip the same way. Settings and logs are kept, older settings are migrated.
+**Upgrade:** click *Install update* in the Overview banner or in Settings (see [Install update](#install-update)), or
+import the newer zip the same way. Settings and logs are kept, older settings are migrated.
 
 **Uninstall:** App Store → OpenWAF → Uninstall. The plugin detaches itself from Apache first, then removes the module,
 its data and its cron jobs.
@@ -415,8 +417,10 @@ Browser ─▶ Apache ─▶ ModSecurity 2 ─┬─ OpenWAF rules: global allow
 
 Once a day, after the list update (in its own process, so the lists never show as updating meanwhile), the plugin asks
 GitHub whether a newer release of the plugin exists and, if so, shows a banner on the Overview with a link to its
-release notes (Dismiss hides it until the next release). It never downloads or installs anything, and never touches
-rules or Apache.
+release notes (Dismiss hides it until the next release). The check itself never downloads or installs anything, and
+never touches rules or Apache. **Check now** (Settings) asks at once - at most once a minute, because GitHub's limit for
+unauthenticated requests is shared by everything behind the same IP address - and shows the result in Settings even for
+a dismissed version.
 
 - **What is sent:** one HTTPS GET to `api.github.com` (certificate checked, no redirects, 10 s for the whole request)
   with a generic User-Agent `openwaf-update-check` - no install id, host name, version or configuration. GitHub sees
@@ -424,7 +428,31 @@ rules or Apache.
 - **What is used from the answer:** only the version (`vX.Y.Z`, strictly checked) and its date; the link is built by
   the plugin, never taken from the answer.
 - **Turning it off:** Settings → *Update notice*, or `"update_check": false` in the configuration - then no request is
-  made at all. A settings file that cannot be read also means no request.
+  made at all (also not by *Check now*). A settings file that cannot be read also means no request.
+
+### Install update
+
+When a newer release is known, the banner and Settings show **Install X.Y.Z**. Nothing is installed without that
+click and its confirmation. The update runs in the background (Settings → Logs → *Plugin update* shows its progress)
+and does what a manual upgrade does:
+
+1. Downloads `modsec_waf-X.Y.Z.zip` and `modsec_waf-X.Y.Z.zip.sha256` from the GitHub release. The addresses are built
+   by the plugin from the version (only a version newer than the installed one); redirects are followed only to
+   GitHub's own hosts; both files have a size limit.
+2. Checks the zip's SHA-256, then every entry of the zip (only files and folders under `modsec_waf/`, no links, no
+   absolute paths or `..`) and the version inside it.
+3. Backs up the plugin folder, `config.json`, `conf/`, `state/`, the event database, the Apache include and the cron
+   file to `/www/server/modsec_waf/backups/<time>-<old version>/` (root only; the last two backups are kept;
+   `RESTORE.txt` there lists the commands to go back), copies the new files into the plugin folder and runs
+   `install.sh install`. Within a minute the configuration is applied again (Apache is reloaded), and the engine is
+   updated if the new release pins newer versions.
+
+It is refused while an engine build or another update runs, and waits for other changes to finish. If a step before
+the copy fails, nothing has changed. If `install.sh` fails after the copy, the result says so with the backup to
+restore from; there is no automatic rollback. Reload the plugin page after an update.
+
+The `.sha256` file comes from the same release as the zip: it detects a damaged download, not a tampered release -
+the same trust as downloading the zip yourself.
 
 ## Limitations
 
