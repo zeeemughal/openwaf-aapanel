@@ -124,10 +124,7 @@ def last_result() -> dict:
 def partly_updated(current: str, backup_dir: str, files_copied: bool) -> str:
     """What to do after a failure once the copy started. While the copy runs the files are a mix: restore the backup
     (or click Install again if it is still offered). Once all files are in place, running install.sh again also works."""
-    restore = (
-        f"restore {current} from the backup {backup_dir} (named after the version it was taken from; see RESTORE.txt "
-        "there)"
-    )
+    restore = f"restore {current} from the backup {backup_dir} (named after the version it was taken from; see RESTORE.txt there)"
     if files_copied:
         return f"The plugin may be partly updated: run `bash {paths.PLUGIN_DIR}/install.sh install` again, or {restore}."
     return f"The plugin files may be partly copied: {restore}, or click Install again if it is still offered."
