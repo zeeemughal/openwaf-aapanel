@@ -198,7 +198,7 @@ class modsec_waf_main:
         return ok("Dismissed")
 
     def check_update(self, args):
-        """"Check now": ask GitHub at once (at most once a minute); no request while the update notice is off."""
+        """The "Check now" button: ask GitHub at once (at most once a minute); no request while the update notice is off."""
         cfg = config.load()
         r = updatecheck.check_now(to_bool(cfg.get("update_check", True)))
         status = updatecheck.status(bool(cfg.get("update_check", True)), VERSION)
@@ -211,7 +211,7 @@ class modsec_waf_main:
         return out
 
     def install_update(self, args):
-        """"Install update": start lib/self_update.py for the newer release the update check found (`version` must be
+        """The "Install update" button: start lib/self_update.py for the newer release the update check found (`version` must be
         that release). The admin confirmed it in the UI; the daily check never installs anything."""
         cfg = config.load()
         u = updatecheck.status(bool(cfg.get("update_check", True)), VERSION)
