@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.8.3] - 2026-12-30
+
+### Upgrade notes
+- This is the last upgrade by zip import: from 1.8.3 on, **Settings → Check now → Install update** installs newer
+  releases from the panel (the `.sha256` comes from the same GitHub release: it detects a damaged download, not a
+  tampered release - see SECURITY.md).
+
 ### Added
 - **Install update**: when a newer release is known, the Overview banner and Settings offer *Install X.Y.Z*. After a
   confirmation the plugin downloads the release zip and its `.sha256` from GitHub (addresses built by the plugin,
